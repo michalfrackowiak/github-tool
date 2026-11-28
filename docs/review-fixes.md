@@ -117,7 +117,7 @@ The reviewer explicitly cleared `planner.py` slice propagation, `crawler.py` pro
 |---|---|
 | `plan_keyword()` was the one planner entry point that did not accept or forward `in_readme`/`include_forks`, so any caller using it (it is part of the module's public surface and is unit-tested) silently dropped the `in:readme` / `fork:true` qualifiers that `plan_slices()`, `compose_query()`, and `Crawler.plan_profile()` all propagate | `plan_keyword()` now takes `in_readme`/`include_forks` and forwards them to every generated slice; a regression test asserts both qualifiers appear in all slices |
 
-Cross-module re-check confirmed the CLI, web, crawler, and planner agree on `in_readme`, `include_forks`, `fork:true`, and `in:readme`; templates have no `|safe`/autoescape-off and the sparkline escapes its label; `Settings` redacts the token and LLM key; CSV export neutralizes formula injection. No other material defects found; suite is 235 tests, 0 skipped/xfailed.
+Cross-module re-check confirmed the CLI, web, crawler, and planner agree on `in_readme`, `include_forks`, `fork:true`, and `in:readme`; templates have no `|safe`/autoescape-off and the sparkline escapes its label; `Settings` redacts the token and LLM key; CSV export neutralizes formula injection. No other material defects found; suite is 242 tests, 0 skipped/xfailed.
 
 ## PR #1 review round (Phase 11)
 
@@ -132,7 +132,7 @@ The PR review recorded zero hard standards violations and these spec/judgement f
 | Failed API searches skipped history, conflicting with "every executed search is saved" | Web and CLI now record failed searches with `result_count=0` through shared `search_history.record_best_effort()`; tests assert the entry is created and search errors still surface |
 | Replay regression test only inspected the `/saved` link, never followed it | Test now extracts and GETs the replay URL, asserting the original repo renders; add regression tests for curated profiles and phase advancement |
 
-This round also extracted crawl orchestration from `web/app.py` into `web/crawl.py` (Divergent Change), removing ~120 lines of worker code from the routes module. Suite is 235 tests, 0 skipped/xfailed, 87% coverage.
+This round also extracted crawl orchestration from `web/app.py` into `web/crawl.py` (Divergent Change), removing ~120 lines of worker code from the routes module. Suite is 242 tests, 0 skipped/xfailed, 87% coverage.
 
 ## Remaining operator actions (not code defects)
 

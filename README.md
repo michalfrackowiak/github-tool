@@ -29,6 +29,19 @@ python scripts\validate_phase0.py --json docs\phase0-results.json
 
 The script never prints the token or `Authorization` header, and writes the keyword map from code on every run.
 
+## Windows desktop executable (single file)
+
+Build a self-contained launcher for the local web UI:
+
+```powershell
+python -m pip install -e ".[exe]"
+python scripts\build_exe.py
+```
+
+Double-click `dist\github-tool-web.exe`. It binds **only** `127.0.0.1`, picks port 8000 (or the next free port), and opens the browser automatically. Press Ctrl+C in the console window to stop it. `GITHUB_TOOL_DB`, `GITHUB_TOOL_OFFLINE`, and `GITHUB_TOOL_PORT` still apply; if no token is in the environment, the launcher reads `gh auth token` in-process (never printed or written to disk) so an existing `gh` login works. Public data works without a token at lower rate limits.
+
+For development without building, `python -m github_tool.launcher` does the same thing.
+
 ## Configuration
 
 The app reads the **process environment**. `.env.example` is a template only — there is no automatic `.env` loader.
@@ -38,6 +51,7 @@ The app reads the **process environment**. `.env.example` is a template only —
 | `GITHUB_TOKEN` / `GH_TOKEN` | API token; optional for public data | unset |
 | `GITHUB_TOOL_DB` | SQLite database path | `~/.github-tool/github-tool.db` |
 | `GITHUB_TOOL_OFFLINE` | `1` disables all network access | unset |
+| `GITHUB_TOOL_PORT` | Port for the desktop launcher (falls back to a free port) | 8000 |
 | `GITHUB_TOOL_LLM_URL` | OpenAI-compatible endpoint for extraction | unset |
 | `GITHUB_TOOL_LLM_KEY` | LLM API key | unset |
 | `GITHUB_TOOL_LLM_MODEL` | LLM model name | unset |
@@ -122,7 +136,7 @@ Details: [`docs/rate-limits.md`](docs/rate-limits.md) · validation evidence: [`
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**235 tests pass, 0 skipped/xfailed (87% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner, crawler resume/dedupe, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI, scheduler, logging redaction, the web UI (including auto-saved search history and the bounded crawl trigger), and both extraction-audit scripts.
+**242 tests pass, 0 skipped/xfailed (87% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner, crawler resume/dedupe, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI, scheduler, logging redaction, the web UI (including auto-saved search history and the bounded crawl trigger), the desktop launcher, and both extraction-audit scripts.
 
 Install the development tooling with `python -m pip install -e ".[dev]"` (or `python -m pip install -r requirements.txt`). GitHub Actions (`.github/workflows/ci.yml`) runs `ruff check .` and the test suite with coverage on pushes and pull requests targeting `main`.
 
