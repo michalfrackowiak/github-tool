@@ -1,4 +1,4 @@
-.PHONY: test lint format coverage build docker-run clean
+.PHONY: test lint format coverage build exe docker-run clean
 
 test:
 	python -m pytest -q
@@ -14,6 +14,9 @@ coverage:
 
 build:
 	docker build -t github-tool .
+
+exe:
+	python scripts/build_exe.py
 
 docker-run:
 	docker run --rm -v $(PWD)/data:/data github-tool
