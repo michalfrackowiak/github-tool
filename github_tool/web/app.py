@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import html
 from pathlib import Path
 import threading
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 import uuid
 from urllib.parse import quote, urlencode
 
@@ -24,7 +24,7 @@ from markupsafe import Markup
 
 from ..config import Settings
 from ..db import Database
-from ..export import REPO_COLUMNS, TREND_COLUMNS, to_csv, to_markdown
+from ..export import REPO_COLUMNS, TREND_COLUMNS, TREND_RATE_FIELDS, to_csv, to_markdown
 from ..github import GitHubClient, GitHubError, OfflineError
 from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
 from ..links import generate_links
@@ -376,9 +376,16 @@ def _local_match_count(
     )
 
 
-def _trend_export_rows(rows: list[TrendRow], window: int) -> list[dict[str, Any]]:
-    return [
-        {
+def _trend_export_rows(rows: list[TrendRow], window: int, rates: bool = False) -> list[dict[str, Any]]:
+    """Rows for the trend exports.
+
+    ``rates`` adds the per-day columns for the fixed 1d/7d/30d reference
+    windows, mirroring the rate columns the page shows; an incomplete window
+    exports an empty string instead of a guess.
+    """
+    out: list[dict[str, Any]] = []
+    for i, r in enumerate(rows, start=1):
+        row: dict[str, Any] = {
             "rank": i,
             "full_name": r.repo.full_name,
             "url": r.repo.url,
@@ -396,8 +403,237 @@ def _trend_export_rows(rows: list[TrendRow], window: int) -> list[dict[str, Any]
             "is_new": r.is_new,
             "license": r.repo.license or "",
         }
-        for i, r in enumerate(rows, start=1)
-    ]
+        if rates:
+            for key, days in TREND_RATE_FIELDS:
+                velocity = r.velocity_for(days)
+                row[key] = "" if velocity is None else velocity
+        out.append(row)
+    return out
+
+
+# Leaderboards are ranked by the same ``trends.leaderboards()`` call the page
+# renders, so the two cannot drift. The column tuple lives here, next to the
+# imports from export.py, which owns only the shared repo/trend column tuples.
+LEADERBOARD_COLUMNS = (
+    "category",
+    "period",
+    "rank",
+    "full_name",
+    "url",
+    "language",
+    "stars",
+    "gain",
+    "complete",
+)
+
+# The plural form of ``/trends``' window: several boards per page instead of
+# one ranking. Keys map to WINDOW_DAYS values exactly like ``/trends`` does.
+LEADERBOARD_PERIOD_KEYS: dict[str, int] = dict(WINDOW_DAYS)
+LEADERBOARD_CATEGORY_KEYS: dict[str, str] = {
+    "languages": "language",
+    "keywords": "keyword",
+}
+LEADERBOARD_TOP_OPTIONS: tuple[int, ...] = (5, 10, 25, 50)
+
+
+def _split_csv_param(request: Request, key: str) -> list[str]:
+    """Query values for ``key``, accepting repeats and comma-separated lists.
+
+    Both spellings mean the same thing (``?periods=7d&periods=30d`` and
+    ``?periods=7d,30d``), so the form can use whichever reads better.
+    """
+    values: list[str] = []
+    for raw in request.query_params.getlist(key):
+        for part in raw.split(","):
+            part = part.strip()
+            if part:
+                values.append(part)
+    return values
+
+
+def _leaderboard_period_keys(request: Request, *, strict: bool) -> list[str] | None:
+    """Valid ``periods`` keys, or ``None`` when one is unknown and strict."""
+    keys = _split_csv_param(request, "periods")
+    if not keys:
+        return ["today", "7d", "30d"]
+    valid: list[str] = []
+    for key in keys:
+        if key in LEADERBOARD_PERIOD_KEYS:
+            if key not in valid:
+                valid.append(key)
+        elif strict:
+            return None
+    return valid or ["today", "7d", "30d"]
+
+
+def _leaderboard_category_keys(request: Request, *, strict: bool) -> list[str] | None:
+    """Valid ``categories`` keys, or ``None`` when one is unknown and strict."""
+    keys = _split_csv_param(request, "categories")
+    if not keys:
+        return ["languages"]
+    valid: list[str] = []
+    for key in keys:
+        if key in LEADERBOARD_CATEGORY_KEYS:
+            if key not in valid:
+                valid.append(key)
+        elif strict:
+            return None
+    return valid or ["languages"]
+
+
+def _window_is_complete(row: TrendRow, window: int) -> bool:
+    """Whether a window is backed by complete star history.
+
+    Mirrors ``TrendRow``'s own rule (``has_data`` when the engine tracked it,
+    otherwise any window present in ``gains``) so the page and the export agree
+    on which gains are partial rather than a full window's worth.
+    """
+    if row.has_data is None:
+        return window in row.gains
+    return bool(row.has_data.get(window, False))
+
+
+def _invalid_leaderboard_param(
+    request: Request,
+    *,
+    param: str,
+    unknown: Sequence[str],
+    valid: Sequence[str],
+) -> HTMLResponse:
+    """400 for a leaderboard value the form cannot produce.
+
+    The no-silent-coercion rule from ``/trends?window=60d``: a board ranked by
+    a window or dimension the form does not show would be a lie, so the valid
+    values are listed instead.
+    """
+    return templates.TemplateResponse(
+        request,
+        "error.html",
+        _context(
+            request,
+            message=(
+                f"Unknown leaderboard {param}: "
+                f"{', '.join(repr(value) for value in unknown)}. "
+                f"Valid values: {', '.join(valid)}."
+            ),
+        ),
+        status_code=400,
+    )
+
+
+def _leaderboard_sections(
+    database: Database,
+    *,
+    period_keys: Sequence[str],
+    category_keys: Sequence[str],
+    top: int,
+    filters: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Render model for every requested leaderboard section.
+
+    One owner of the ``leaderboards()`` call, so the export cannot rank a
+    different set, order, or grouping than the page above it. Each dimension
+    makes its own engine call (one candidate pool plus one bulk window read
+    each), which is the price of the page and the export sharing exactly one
+    ranking path. Categories are ordered by their pool, biggest first, so a
+    category the user cannot fill comes last instead of pushing real ones off
+    the screen.
+    """
+    from ..trends import leaderboards
+
+    periods = [LEADERBOARD_PERIOD_KEYS[key] for key in period_keys]
+    sections: list[dict[str, Any]] = []
+    for key in ("languages", "keywords"):
+        if key not in category_keys:
+            continue
+        dimension = LEADERBOARD_CATEGORY_KEYS[key]
+        boards = leaderboards(
+            database,
+            periods=periods,
+            category=dimension,
+            top=top,
+            **filters,
+        )
+        by_category: dict[str, dict[int, dict[str, Any]]] = {}
+        for board in boards:
+            by_category.setdefault(board["category"], {})[board["period"]] = board
+        names = set(by_category)
+        if dimension == "keyword":
+            # A keyword the index knows about but that matches no repo is still
+            # listed, with an honest "no repos indexed" instead of vanishing.
+            names |= set(database.keyword_counts())
+
+        def pool_of(name: str) -> int:
+            boards_for_name = by_category.get(name)
+            if not boards_for_name:
+                return 0
+            return next(iter(boards_for_name.values()))["pool"]
+
+        def entries_for(name: str, days: int) -> list[dict[str, Any]]:
+            board = by_category.get(name, {}).get(days)
+            return [
+                {
+                    "rank": rank,
+                    "repo": row.repo,
+                    "gain": row.gain(days),
+                    "complete": _window_is_complete(row, days),
+                }
+                for rank, row in (board["entries"] if board else [])
+            ]
+
+        ordered = [
+            {
+                "category": name,
+                "pool": pool_of(name),
+                "periods": [
+                    {
+                        "key": period_key,
+                        "label": WINDOW_LABELS[period_key],
+                        "days": LEADERBOARD_PERIOD_KEYS[period_key],
+                        "entries": entries_for(
+                            name, LEADERBOARD_PERIOD_KEYS[period_key]
+                        ),
+                    }
+                    for period_key in period_keys
+                ],
+            }
+            for name in sorted(names, key=lambda n: (-pool_of(n), n))
+        ]
+        sections.append(
+            {
+                "key": key,
+                "title": "Languages" if dimension == "language" else "Keywords",
+                # Language is the grouping dimension for language boards, so it
+                # is only a column where it is not already the section title.
+                "show_language": dimension == "keyword",
+                "boards": ordered,
+            }
+        )
+    return sections
+
+
+def _leaderboard_export_rows(sections: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Export rows for every rendered board, in the page's own order."""
+    rows: list[dict[str, Any]] = []
+    for section in sections:
+        for board in section["boards"]:
+            for period in board["periods"]:
+                for entry in period["entries"]:
+                    repo = entry["repo"]
+                    rows.append(
+                        {
+                            "category": board["category"],
+                            "period": period["days"],
+                            "rank": entry["rank"],
+                            "full_name": repo.full_name,
+                            "url": repo.url,
+                            "language": repo.language or "",
+                            "stars": repo.stars,
+                            "gain": entry["gain"],
+                            "complete": entry["complete"],
+                        }
+                    )
+    return rows
 
 
 # A job that will never advance again: the outcome sentence replaces the live
@@ -685,6 +921,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         keyword = request.query_params.get("keyword") or None
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
+        # Growth per day/week/month are fixed reference windows, so they mean
+        # the same thing whatever window the user ranked by.
+        rates = request.query_params.get("rates") == "1"
         max_fork_ratio = _ratio_param(request)
         active_within = _optional_int_param(request, "active_within")
         min_gain = _optional_int_param(request, "min_gain")
@@ -724,6 +963,11 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         # reinstate the export's default of 50, so it always travels.
         if min_gain is not None:
             params["min_gain"] = min_gain
+        # The rate columns are opt-in, so they only ride along when the page
+        # actually shows them: the export must not advertise a filter nobody
+        # applied, and must not drop one that was.
+        if rates:
+            params["rates"] = "1"
         if include_archived:
             params["archived"] = "1"
         if include_forks:
@@ -746,6 +990,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 window=window,
                 window_key=window_key,
                 sort=sort,
+                rates=rates,
                 language=language,
                 min_stars=min_stars,
                 license_name=license_name,
@@ -757,6 +1002,107 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 min_gain=min_gain if min_gain is not None else 0,
                 limit=limit,
                 error=error,
+                export_csv=export_csv,
+                export_md=export_md,
+                export_json=export_json,
+            ),
+        )
+
+    @app.get("/leaderboards", response_class=HTMLResponse)
+    def leaderboards_page(request: Request) -> HTMLResponse:
+        # Periods and categories are plural here, and an unknown value is
+        # refused exactly like /trends?window=60d: silently coercing it would
+        # rank by a window (or a dimension) the form does not show.
+        period_keys = _leaderboard_period_keys(request, strict=True)
+        if period_keys is None:
+            return _invalid_leaderboard_param(
+                request,
+                param="period",
+                unknown=[
+                    key
+                    for key in _split_csv_param(request, "periods")
+                    if key not in LEADERBOARD_PERIOD_KEYS
+                ],
+                valid=WINDOW_DAYS,
+            )
+        category_keys = _leaderboard_category_keys(request, strict=True)
+        if category_keys is None:
+            return _invalid_leaderboard_param(
+                request,
+                param="category",
+                unknown=[
+                    key
+                    for key in _split_csv_param(request, "categories")
+                    if key not in LEADERBOARD_CATEGORY_KEYS
+                ],
+                valid=LEADERBOARD_CATEGORY_KEYS,
+            )
+        top = _int_param(request, "top", 10, 1, 50)
+        min_stars = _int_param(request, "min_stars", 50, 0)
+        license_name = request.query_params.get("license") or None
+        include_archived = request.query_params.get("archived") == "1"
+        include_forks = request.query_params.get("forks") == "1"
+        max_fork_ratio = _ratio_param(request)
+        active_within = _optional_int_param(request, "active_within")
+        min_gain = _optional_int_param(request, "min_gain")
+        # Keyword is the grouping dimension when categories=keywords, so it is
+        # not also a filter here: using it for both would double-narrow.
+        sections = _leaderboard_sections(
+            database,
+            period_keys=period_keys,
+            category_keys=category_keys,
+            top=top,
+            filters={
+                "min_stars": min_stars,
+                "license": license_name,
+                "include_archived": include_archived,
+                "include_forks": include_forks,
+                "max_fork_ratio": max_fork_ratio,
+                "active_within_days": active_within,
+                "min_gain": min_gain if min_gain is not None else 0,
+            },
+        )
+        params: dict[str, Any] = {
+            "periods": period_keys,
+            "categories": category_keys,
+            "top": top,
+            # ``min_stars`` always travels: dropping 0 would reinstate the
+            # engine's default of 50 and silently drop small repos.
+            "min_stars": min_stars,
+            "license": license_name or "",
+            "archived": "1" if include_archived else "",
+            "forks": "1" if include_forks else "",
+            "max_fork_ratio": max_fork_ratio if max_fork_ratio is not None else "",
+            "active_within": active_within if active_within is not None else "",
+            # Opt-in like on /trends: an unset min_gain is the engine default.
+            "min_gain": min_gain if min_gain is not None else "",
+        }
+        qs = _qs(params)
+        export_csv = f"/export.csv?leaderboards=1&{qs}"
+        export_md = f"/export.md?leaderboards=1&{qs}"
+        export_json = f"/export.json?leaderboards=1&{qs}"
+        boards = sum(len(section["boards"]) for section in sections)
+        return templates.TemplateResponse(
+            request,
+            "leaderboards.html",
+            _context(
+                request,
+                nav="leaderboards",
+                sections=sections,
+                boards=boards,
+                period_keys=period_keys,
+                category_keys=category_keys,
+                period_options=WINDOWS,
+                category_options=LEADERBOARD_CATEGORY_KEYS,
+                top=top,
+                top_options=LEADERBOARD_TOP_OPTIONS,
+                min_stars=min_stars,
+                license_name=license_name,
+                include_archived=include_archived,
+                include_forks=include_forks,
+                max_fork_ratio=max_fork_ratio,
+                active_within=active_within,
+                min_gain=min_gain,
                 export_csv=export_csv,
                 export_md=export_md,
                 export_json=export_json,
@@ -1064,7 +1410,35 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 min_gain=_optional_int_param(request, "min_gain") or 0,
                 limit=_int_param(request, "limit", 1000, 1, 5000),
             )
-            return _trend_export_rows(rows, window), f"Trending {window_key}", TREND_COLUMNS
+            # Whatever the page's export links carry, this implements: with
+            # rates=1 the per-day columns are populated, without it they stay
+            # empty rather than guessed.
+            rates = request.query_params.get("rates") == "1"
+            return _trend_export_rows(rows, window, rates), f"Trending {window_key}", TREND_COLUMNS
+        if request.query_params.get("leaderboards") == "1":
+            # Same parse, same ranking call, same shaping as the page: an
+            # unrecognised value is dropped here (never a 500) and the page
+            # refuses it, so the export links can only ever carry valid ones.
+            period_keys = _leaderboard_period_keys(request, strict=False)
+            category_keys = _leaderboard_category_keys(request, strict=False)
+            assert period_keys is not None and category_keys is not None
+            top = _int_param(request, "top", 10, 1, 50)
+            sections = _leaderboard_sections(
+                database,
+                period_keys=period_keys,
+                category_keys=category_keys,
+                top=top,
+                filters={
+                    "min_stars": _int_param(request, "min_stars", 50, 0),
+                    "license": license_name,
+                    "include_archived": include_archived,
+                    "include_forks": include_forks,
+                    "max_fork_ratio": _ratio_param(request),
+                    "active_within_days": _optional_int_param(request, "active_within"),
+                    "min_gain": _optional_int_param(request, "min_gain") or 0,
+                },
+            )
+            return _leaderboard_export_rows(sections), "Leaderboards", LEADERBOARD_COLUMNS
         langs = [lang for lang in request.query_params.getlist("language") if lang]
         row_limit = _int_param(request, "limit", 1000, 1, 5000)
         min_stars = _int_param(request, "min_stars", 0, 0)

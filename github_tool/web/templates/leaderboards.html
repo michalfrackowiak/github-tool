@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Boards · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Leaderboards</h1>
+<p class="muted">Top {{ top }} most-gained repos per category, per period, from your local star history. Same engine and same ranking as <a href="/trends">Trends</a>.</p>
+
+<form class="toolbar" method="get" action="/leaderboards">
+  <div class="checks">
+    <span class="muted small">Periods</span>
+    {% for key, label, days in period_options %}
+    <label class="check"><input type="checkbox" name="periods" value="{{ key }}" {% if key in period_keys %}checked{% endif %}> {{ label }}</label>
+    {% endfor %}
+  </div>
+  <div class="checks">
+    <span class="muted small">Categories</span>
+    {% for key, dimension in category_options.items() %}
+    <label class="check"><input type="checkbox" name="categories" value="{{ key }}" {% if key in category_keys %}checked{% endif %}> {{ key|capitalize }}</label>
+    {% endfor %}
+  </div>
+  <label>Top
+    <select name="top">
+      {% for value in top_options %}<option value="{{ value }}" {% if top == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Min stars <input type="number" name="min_stars" value="{{ min_stars }}" min="0" step="10"></label>
+  <label>Min gain <input type="number" name="min_gain" value="{{ min_gain if min_gain is not none else '' }}" min="0" step="1" placeholder="0"></label>
+  <label>License <input type="text" name="license" value="{{ license_name or '' }}" placeholder="MIT"></label>
+  <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
+  <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>
+  <label>Max fork/star <input type="number" name="max_fork_ratio" value="{{ max_fork_ratio if max_fork_ratio is not none else '' }}" min="0" step="0.1" placeholder="any"></label>
+  <label>Active within (days) <input type="number" name="active_within" value="{{ active_within if active_within is not none else '' }}" min="0" step="1" placeholder="any"></label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+<div class="toolbar spread">
+  <div><strong>{{ boards }}</strong> categories · top {{ top }} · {{ period_keys|join(", ") }}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+{% if boards %}
+{% for section in sections %}
+<h2>{{ section.title }}</h2>
+{% if section.boards %}
+{% for board in section.boards %}
+<div class="group">
+  <h3>{{ board.category }} <span class="muted small">· {{ board.pool }} repo{{ '' if board.pool == 1 else 's' }} indexed</span></h3>
+  {% if board.pool == 0 %}
+  <p class="muted">No repos indexed for this category.</p>
+  {% else %}
+  <div class="board-periods">
+    {% for period in board.periods %}
+    <div>
+      <h4>{{ period.label }}</h4>
+      {% if period.entries %}
+      <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th scope="col">#</th><th scope="col">Repository</th>{% if section.show_language %}<th scope="col">Language</th>{% endif %}<th scope="col">Stars</th><th scope="col">Gain</th></tr>
+        </thead>
+        <tbody>
+          {% for entry in period.entries %}
+          <tr>
+            <td class="num">{{ entry.rank }}</td>
+            <td><a href="/repo/{{ entry.repo.full_name }}"><strong>{{ entry.repo.full_name }}</strong></a>
+              <div class="muted small">{{ entry.repo.description or "" }}</div></td>
+            {% if section.show_language %}<td>{{ entry.repo.language or "—" }}</td>{% endif %}
+            <td class="num">{{ "{:,}".format(entry.repo.stars) }}</td>
+            <td class="num gain">+{{ "{:,}".format(entry.gain) }}
+              {% if not entry.complete %}<span class="badge" title="Star history does not cover the whole window, so this gain is not a full {{ period.days }}-day gain">partial</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}
+      <p class="muted">No repos qualify for this period.</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endfor %}
+{% else %}
+<p class="muted">No {% if section.key == "keywords" %}keywords{% else %}languages{% endif %} indexed yet.</p>
+{% endif %}
+{% endfor %}
+{% else %}
+<div class="empty">
+  <p>No leaderboards yet.</p>
+  <p class="muted">No repos match the current filters. Populate the index, then backfill star history:</p>
+  <pre><code>python -m github_tool crawl --profile ai
+python -m github_tool backfill --min-stars {{ min_stars }}
+python -m github_tool snapshot</code></pre>
+</div>
+{% endif %}
+{% endblock %}

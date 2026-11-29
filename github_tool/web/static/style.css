@@ -158,6 +158,11 @@ td.gain { color: var(--gain); font-weight: 700; }
 td.desc { color: var(--muted); max-width: 380px; }
 table.compact th, table.compact td { padding: 7px 9px; font-size: 13px; }
 
+/* Leaderboards: one small table per period side by side, wrapping on narrow
+   screens instead of forcing a horizontal scroll of the whole page. */
+.board-periods { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-items: start; }
+.board-periods h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+
 .stats { display: flex; gap: 28px; flex-wrap: wrap; margin: 0; }
 .stats div { display: flex; flex-direction: column; }
 .stats dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; }

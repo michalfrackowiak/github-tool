@@ -124,6 +124,35 @@ epos_by_ids), and
 Measured on the 29.5k-repo index: /search local browse 7.4s -> 1.0s,
 /trends most_gained 21.7s -> 6.4s.
 
+
+## Subtask 6 — Round 4: leaderboards, rates, extended views (`feat/ui-round-4`)
+
+From a fourth independent review pass. The review measured the live index
+(29.6k repos, no star history yet) and found a correctness bug that blocked
+the whole round.
+
+- [x] 6.1 P0 `limit` pre-filtered the trend candidate pool by star count, so
+      "most gained" ranked only among the most starred repos. The cap now
+      applies after ranking, exactly like `min_gain`. Regression test pins an
+      80-star repo with a 70-star gain above a 50,000-star repo with none.
+- [x] 6.2 Velocity rates: `TrendRow.velocity_for(window)` (stars per day, `None`
+      for incomplete windows), displayed as `+/day (1d)`, `+/week (7d)`,
+      `+/month (30d)` — fixed reference windows, so the columns mean the same
+      thing on every screen. `--rates` on the CLI, `rates=1` on the page, and
+      `per_day_1d/7d/30d` in both export builders.
+- [x] 6.3 `GET /leaderboards` (+ template, nav entry, export): top-10 most-gained
+      repos per category per period, grouped by language or by the keywords a
+      repo was crawled under. One candidate pool, one `bulk_trend_windows` call,
+      one `compute_trend_row` per repo, then in-memory slicing per
+      (category, period) reusing `_sorted_rows` — so the incomplete-data
+      invariant is inherited, never reimplemented. Invalid `periods`/`categories`
+      return 400 with the valid values, never a silent coercion.
+
+Measured on the live index (cold/warm): `/leaderboards` default 18s cold,
+~5s warm; `/trends` ~5s. Both are dominated by SQLite cold I/O over the whole
+eligible pool, which a process-local memo cannot fix (the first read is the one
+that has to touch disk), so no cache was added — see the loop notes.
+
 ## Loop
 
 Repeat: run crawl in background → review → plan → implement (subagents) → verify →

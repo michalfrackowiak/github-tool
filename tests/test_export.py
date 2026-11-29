@@ -86,6 +86,14 @@ def test_csv_trend_rows_use_explicit_trend_columns():
     assert parsed[1][6] == "10"
 
 
+def test_trend_columns_include_the_rate_windows():
+    for key in ("per_day_1d", "per_day_7d", "per_day_30d"):
+        assert key in TREND_COLUMNS
+    # The rate columns sit with the other growth metrics, before is_new/license.
+    assert TREND_COLUMNS.index("acceleration") < TREND_COLUMNS.index("per_day_1d")
+    assert TREND_COLUMNS.index("per_day_30d") < TREND_COLUMNS.index("is_new")
+
+
 def test_markdown_trend_rows_use_explicit_trend_columns():
     rows = [
         {

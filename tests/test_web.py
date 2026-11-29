@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import html
@@ -13,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from github_tool.github import GitHubError
 from github_tool.models import RateLimit, ReadmeResult, Repo, SearchPage, StarDay
-from github_tool.web.app import create_app, run_crawl_job
+from github_tool.web.app import LEADERBOARD_COLUMNS, create_app, run_crawl_job
 
 
 def _today():
@@ -23,6 +25,14 @@ def _today():
 def _plain_text(markup: str) -> str:
     """Visible text only: drop tags and collapse whitespace."""
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", markup))
+
+
+def _trend_row_text(page: str, full_name: str) -> str:
+    """Visible text of the one trends row that links to ``full_name``."""
+    for row in re.findall(r"<tr>.*?</tr>", page, re.S):
+        if full_name in row:
+            return _plain_text(row)
+    raise AssertionError(f"{full_name} is not rendered on the trends page")
 
 
 class FakeClient:
@@ -180,6 +190,95 @@ def test_trends_export_includes_new_filter_params(web, db, make_repo):
     assert "min_gain=0" in export_url
     assert "limit=10" in export_url
     assert client.get(export_url).status_code == 200
+
+
+def test_trends_rates_columns_show_fixed_window_velocities(web, db, make_repo):
+    today = _today()
+    # A complete 30-day history: 70 stars in 7 days, then 1/day for 23 more.
+    db.upsert_repo(make_repo(250, "acme/complete-30", stars=1000))
+    db.save_star_days(
+        250,
+        [StarDay(today - timedelta(days=o), 10) for o in range(7)]
+        + [StarDay(today - timedelta(days=o), 1) for o in range(7, 30)],
+    )
+    # Only 7 of the 30 days are stored: that rate must stay a dash, not a guess.
+    db.upsert_repo(make_repo(251, "acme/partial-30", stars=1000))
+    db.save_star_days(251, [StarDay(today - timedelta(days=o), 10) for o in range(7)])
+    # Snapshot-only history can decrease, so the rate must carry its own sign.
+    db.upsert_repo(make_repo(252, "acme/shrinking", stars=90))
+    db.save_snapshot(252, 100, 0, today - timedelta(days=7))
+    db.save_snapshot(252, 90, 0, today)
+
+    client = web(client=FakeClient())
+    page = client.get("/trends?window=30d&rates=1&min_stars=0")
+
+    assert page.status_code == 200
+    for header in ("+/day (1d)", "+/week (7d)", "+/month (30d)"):
+        assert header in page.text
+    assert 'name="rates" value="1" checked' in page.text
+    assert "rates: fixed 1d / 7d / 30d windows" in _plain_text(page.text)
+
+    complete = _trend_row_text(page.text, "acme/complete-30")
+    partial = _trend_row_text(page.text, "acme/partial-30")
+    shrinking = _trend_row_text(page.text, "acme/shrinking")
+
+    assert "+10.00" in complete and "+3.10" in complete
+    # Relative growth and acceleration are also unknown for the partial repo,
+    # so three columns render a dash: none of them is a guessed rate.
+    assert partial.count("—") == 3 and "+10.00" in partial
+    assert "+3.10" not in partial
+    assert "-1.43" in shrinking and "+-" not in shrinking
+
+    # The export links carry the toggle, and the export returns the same values.
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
+    ]
+    assert hrefs, "trend export buttons must stay linked"
+    for href in hrefs:
+        assert "rates=1" in href
+        assert client.get(href).status_code == 200
+
+    csv_body = client.get(next(h for h in hrefs if h.startswith("/export.csv?"))).text
+    csv_rows = {row["full_name"]: row for row in csv.DictReader(io.StringIO(csv_body))}
+    assert csv_rows["acme/complete-30"]["per_day_1d"] == "10.0"
+    assert csv_rows["acme/complete-30"]["per_day_30d"] == "3.1"
+    assert csv_rows["acme/partial-30"]["per_day_30d"] == ""
+    # Signed numbers are guarded against spreadsheet formulas, so keep the prefix.
+    assert csv_rows["acme/shrinking"]["per_day_7d"] == "'-1.43"
+
+    payload = client.get(next(h for h in hrefs if h.startswith("/export.json?"))).json()
+    json_rows = {row["full_name"]: row for row in payload["rows"]}
+    assert json_rows["acme/complete-30"]["per_day_7d"] == 10.0
+    assert json_rows["acme/complete-30"]["per_day_30d"] == 3.1
+    assert json_rows["acme/partial-30"]["per_day_30d"] == ""
+    assert json_rows["acme/shrinking"]["per_day_7d"] == -1.43
+
+
+def test_trends_page_without_rates_hides_the_rate_columns(web, db, make_repo):
+    today = _today()
+    db.upsert_repo(make_repo(253, "acme/no-rates", stars=1000))
+    db.save_star_days(253, [StarDay(today - timedelta(days=o), 10) for o in range(30)])
+
+    client = web(client=FakeClient())
+    page = client.get("/trends?window=30d&min_stars=0")
+
+    assert page.status_code == 200
+    # The toggle is always offered, but the columns are not.
+    assert 'name="rates"' in page.text
+    assert 'name="rates" value="1" checked' not in page.text
+    assert "+/day (1d)" not in page.text
+
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
+    ]
+    assert hrefs
+    for href in hrefs:
+        assert "rates=1" not in href
+        assert client.get(href).status_code == 200
+    csv_body = client.get(next(h for h in hrefs if h.startswith("/export.csv?"))).text
+    assert "acme/no-rates" in csv_body
 
 
 def test_repo_page_sanitises_readme_and_extracts_install_command(web, db, make_repo):
@@ -1323,4 +1422,244 @@ def test_copy_state_is_styled_in_css():
     ).read_text(encoding="utf-8")
 
     assert ".copy[data-copied]" in css
+
+
+# ---------------------------------------------------------------------------
+# Round 4: /leaderboards (top-N boards per category, per day/week/month).
+# ---------------------------------------------------------------------------
+
+
+def _seed_leaderboard_index(db, make_repo):
+    """Two languages plus one repo crawled under two keywords."""
+    famous = make_repo(240, "acme/famous", stars=50_000, language="Python")
+    rising = make_repo(241, "acme/rising", stars=80, language="Python")
+    gopher = make_repo(242, "acme/gopher", stars=120, language="Go")
+    for repo in (famous, rising, gopher):
+        db.upsert_repo(repo)
+    db.set_keywords(rising.id, ["rag", "llm"])
+    today = _today()
+    # +5 today, +25 over 7 days, +48 over 30 days.
+    for offset, gain in enumerate((5, 7, 9, 1, 1, 1, 1)):
+        db.save_star_days(rising.id, [StarDay(today - timedelta(days=offset), gain)])
+    for offset in range(7, 30):
+        db.save_star_days(rising.id, [StarDay(today - timedelta(days=offset), 1)])
+    return famous, rising, gopher
+
+
+def test_leaderboards_page_shows_pool_size_and_one_table_per_period(web, db, make_repo):
+    famous, rising, _gopher = _seed_leaderboard_index(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/leaderboards")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    # The pool is honest: every indexed language is listed with its own count.
+    assert "Python · 2 repos indexed" in text
+    assert "Go · 1 repo indexed" in text
+    for label in ("Today", "Last 7 days", "Last 30 days"):
+        assert label in text
+    # Each period table shows the gain for that period only.
+    assert "+5" in text and "+25" in text and "+48" in text
+    assert rising.full_name in text
+    # The famous repo has no star history, so it never outranks the rising one.
+    assert text.index(rising.full_name) < text.index(famous.full_name)
+    assert "2 categories" in text
+
+
+def test_leaderboards_page_rejects_unknown_period_and_category(web, db):
+    client = web(client=FakeClient())
+
+    periods = client.get("/leaderboards?periods=60d")
+    assert periods.status_code == 400
+    text = _plain_text(periods.text)
+    assert "Unknown leaderboard period" in text
+    assert "60d" in text
+    for key in ("today", "7d", "30d", "90d", "365d"):
+        assert key in text
+
+    categories = client.get("/leaderboards?categories=langs")
+    assert categories.status_code == 400
+    text = _plain_text(categories.text)
+    assert "Unknown leaderboard category" in text
+    assert "langs" in text
+    assert "languages" in text and "keywords" in text
+
+    # A valid selection still renders, whether repeated or comma-separated.
+    for query in ("?periods=today&periods=7d", "?periods=today,7d"):
+        assert client.get(f"/leaderboards{query}").status_code == 200
+
+
+def test_leaderboards_top_is_bounded(web, db, make_repo):
+    _seed_leaderboard_index(db, make_repo)
+    client = web(client=FakeClient())
+
+    assert client.get("/leaderboards?top=0").status_code == 200
+    assert client.get("/leaderboards?top=999").status_code == 200
+    assert client.get("/leaderboards?top=abc").status_code == 200
+    page = client.get("/leaderboards?top=1").text
+    assert "top 1" in _plain_text(page)
+
+
+def test_leaderboards_empty_index_recommends_a_crawl_and_backfill(web, db):
+    client = web(client=FakeClient())
+
+    response = client.get("/leaderboards")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "No leaderboards yet" in text
+    assert "python -m github_tool crawl --profile ai" in text
+    assert "python -m github_tool backfill --min-stars 50" in text
+    assert "python -m github_tool snapshot" in text
+
+
+def test_leaderboards_keyword_boards_carry_a_language_column(web, db, make_repo):
+    _seed_leaderboard_index(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/leaderboards?categories=keywords")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "Keywords" in text
+    assert "rag" in text and "llm" in text
+    # Grouping by keyword, so language is a column rather than the heading.
+    assert '<th scope="col">Language</th>' in response.text
+    assert "acme/rising" in text
+    assert "Python" in text
+    assert "1 repo indexed" in text
+
+
+def test_leaderboards_language_boards_have_no_language_column(web, db, make_repo):
+    _seed_leaderboard_index(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/leaderboards")
+
+    assert response.status_code == 200
+    # Language is the section heading there, so repeating it per row is noise.
+    assert '<th scope="col">Language</th>' not in response.text
+
+
+def test_leaderboards_empty_keyword_board_is_listed_rather_than_hidden(web, db, make_repo):
+    # The keyword is in the index, but its only repo is below min_stars.
+    db.upsert_repo(make_repo(243, "acme/tiny", stars=10), keyword="rag")
+    client = web(client=FakeClient())
+
+    response = client.get("/leaderboards?categories=keywords")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "rag" in text
+    assert "No repos indexed for this category" in text
+
+
+def test_leaderboards_nav_link_marks_the_current_page(web):
+    client = web(client=FakeClient())
+
+    boards = client.get("/leaderboards").text
+
+    assert 'aria-current="page"' in _nav_link(boards, "/leaderboards")
+    assert "aria-current" not in _nav_link(boards, "/trends")
+    assert re.search(r'<a href="/leaderboards"[^>]*>Boards</a>', boards)
+
+
+def test_leaderboards_export_matches_the_page_rows(web, db, make_repo):
+    """Page and export come from the same leaderboards() call, in one order."""
+    _seed_leaderboard_index(db, make_repo)
+    client = web(client=FakeClient())
+
+    page = client.get("/leaderboards")
+    export_url = html.unescape(
+        re.search(r'href="(/export\.json\?[^"]+)"', page.text).group(1)
+    )
+    hrefs = [
+        href
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
+    ]
+    assert hrefs, "leaderboard export buttons must stay linked"
+
+    payload = client.get(export_url).json()
+    assert payload["title"] == "Leaderboards"
+    rows = payload["rows"]
+    assert rows, "the seeded index must rank something"
+
+    # Same grouping and order the page renders: category, then period, then rank.
+    expected = [
+        ("Python", 1, 1, "acme/rising"),
+        ("Python", 1, 2, "acme/famous"),
+        ("Python", 7, 1, "acme/rising"),
+        ("Python", 7, 2, "acme/famous"),
+        ("Python", 30, 1, "acme/rising"),
+        ("Python", 30, 2, "acme/famous"),
+        ("Go", 1, 1, "acme/gopher"),
+        ("Go", 7, 1, "acme/gopher"),
+        ("Go", 30, 1, "acme/gopher"),
+    ]
+    assert [
+        (row["category"], row["period"], row["rank"], row["full_name"]) for row in rows
+    ] == expected
+
+    # The engine itself agrees, so the export cannot drift from the ranking.
+    from github_tool.trends import leaderboards
+
+    boards = leaderboards(db, periods=(1, 7, 30), category="language")
+    assert [
+        (
+            row["category"],
+            row["period"],
+            row["rank"],
+            row["full_name"],
+            row["gain"],
+        )
+        for row in rows
+    ] == [
+        (
+            board["category"],
+            board["period"],
+            rank,
+            row.repo.full_name,
+            row.gain(board["period"]),
+        )
+        for board in boards
+        for rank, row in board["entries"]
+    ]
+
+
+def test_leaderboards_export_keeps_its_columns_when_empty(web, db):
+    client = web(client=FakeClient())
+
+    csv_response = client.get("/export.csv?leaderboards=1")
+    assert csv_response.status_code == 200
+    assert csv_response.text.splitlines()[0] == ",".join(LEADERBOARD_COLUMNS)
+
+    md_response = client.get("/export.md?leaderboards=1")
+    assert md_response.status_code == 200
+    assert "_No rows." in md_response.text
+
+    # An unrecognised period or category is dropped by the export, not answered
+    # with a 500: the page refuses those, and its links only carry valid ones.
+    assert client.get("/export.csv?leaderboards=1&periods=60d").status_code == 200
+    assert client.get("/export.csv?leaderboards=1&categories=langs").status_code == 200
+    assert client.get("/export.json?leaderboards=1&periods=365d").status_code == 200
+
+
+def test_leaderboards_export_carries_the_page_filters(web, db, make_repo):
+    _seed_leaderboard_index(db, make_repo)
+    client = web(client=FakeClient())
+
+    page = client.get("/leaderboards?min_stars=100&license=mit&top=1").text
+    export_url = html.unescape(
+        re.search(r'href="(/export\.csv\?[^"]+)"', page).group(1)
+    )
+    assert "min_stars=100" in export_url
+    assert "license=mit" in export_url
+    assert "top=1" in export_url
+
+    response = client.get(export_url)
+    assert response.status_code == 200
+    # The 80-star repo is below the page's min_stars, so it is not exported.
+    assert "acme/gopher" in response.text
+    assert "acme/rising" not in response.text
 

@@ -52,6 +52,88 @@ def test_trends_empty_state_returns_zero(tmp_path, capsys):
     assert "No rows" in out
 
 
+def test_trends_rates_flag_adds_rate_columns(tmp_path, capsys, make_repo):
+    from datetime import timedelta
+
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    db_path = tmp_path / "rates.db"
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    database.upsert_repo(make_repo(810, "acme/complete-30", stars=1000))
+    database.save_star_days(
+        810,
+        [StarDay(today - timedelta(days=o), 10) for o in range(7)]
+        + [StarDay(today - timedelta(days=o), 1) for o in range(7, 30)],
+    )
+    database.upsert_repo(make_repo(811, "acme/partial-30", stars=1000))
+    database.save_star_days(811, [StarDay(today - timedelta(days=o), 10) for o in range(7)])
+
+    assert (
+        main(
+            [
+                "trends",
+                "--db",
+                str(db_path),
+                "--window",
+                "30d",
+                "--min-stars",
+                "0",
+                "--rates",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    rows = {row["full_name"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["acme/complete-30"]["per_day_1d"] == 10.0
+    assert rows["acme/complete-30"]["per_day_7d"] == 10.0
+    assert rows["acme/complete-30"]["per_day_30d"] == 3.1
+    assert rows["acme/partial-30"]["per_day_7d"] == 10.0
+    # A partial 30-day window exports an empty cell, never a guess.
+    assert rows["acme/partial-30"]["per_day_30d"] == ""
+
+    assert (
+        main(["trends", "--db", str(db_path), "--window", "30d", "--min-stars", "0", "--rates"]) == 0
+    )
+    table = capsys.readouterr().out
+    for header in ("+/day (1d)", "+/week (7d)", "+/month (30d)"):
+        assert header in table
+    assert "+3.10" in table
+    assert "—" in table
+
+    # Without the flag the table keeps its previous width and the JSON keys.
+    assert (
+        main(["trends", "--db", str(db_path), "--window", "30d", "--min-stars", "0"]) == 0
+    )
+    plain = capsys.readouterr().out
+    assert "+/day (1d)" not in plain
+
+    assert (
+        main(
+            ["trends", "--db", str(db_path), "--window", "30d", "--min-stars", "0", "--json"]
+        )
+        == 0
+    )
+    plain_rows = json.loads(capsys.readouterr().out)
+    assert plain_rows[0].keys() == {
+        "rank",
+        "full_name",
+        "url",
+        "language",
+        "stars",
+        "forks",
+        "gain",
+        "fork_ratio",
+        "relative_growth",
+        "acceleration",
+        "is_new",
+        "license",
+    }
+
+
 def test_export_trends_uses_trend_columns(tmp_path, capsys):
     from github_tool.export import TREND_COLUMNS
 

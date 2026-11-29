@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timedelta
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 from .github import OssInsightResult
 from .models import Repo, StarDay, TrendRow, parse_datetime, utc_today
@@ -418,6 +418,138 @@ def get_trending(
     if limit is not None:
         rows = rows[:limit]
     return rows
+
+
+LEADERBOARD_CATEGORIES: tuple[str, ...] = ("language", "keyword")
+
+
+def _leaderboard_groups(
+    rows: list[TrendRow],
+    category: str,
+    keyword_members: Mapping[int, Sequence[str]],
+) -> dict[str, list[TrendRow]]:
+    """Bucket ranked rows by the requested leaderboard dimension.
+
+    A repo without a language lands in "(none)" rather than being dropped, and
+    a repo crawled under several keywords appears under each of them: the group
+    is the grouping dimension, not a filter.
+    """
+    groups: dict[str, list[TrendRow]] = {}
+    if category == "language":
+        for row in rows:
+            groups.setdefault(row.repo.language or "(none)", []).append(row)
+        return groups
+    for row in rows:
+        for slug in keyword_members.get(row.repo.id) or ():
+            groups.setdefault(slug, []).append(row)
+    return groups
+
+
+def leaderboards(
+    db,
+    *,
+    periods: Sequence[int] = (1, 7, 30),
+    category: str = "language",
+    top: int = 10,
+    min_stars: int = 50,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    license: str | None = None,
+    max_fork_ratio: float | None = None,
+    active_within_days: int | None = None,
+    min_gain: int = 0,
+    today: date | None = None,
+    keyword_members: Mapping[int, Sequence[str]] | None = None,
+) -> list[dict]:
+    """Top-``top`` most-gained boards per category and per period.
+
+    One candidate pool, one bulk window read, one ``compute_trend_row`` per
+    repo: every board on the page shares that work instead of re-querying per
+    group. Ranking reuses ``_sorted_rows(..., "most_gained", period)`` and then
+    caps at ``top`` — the same order as ``get_trending``, so the incomplete-data
+    invariant is inherited rather than reimplemented. ``top`` is applied after
+    ranking for the same reason ``get_trending``'s ``limit`` is: capping the
+    candidate pool first would rank by star count and drop a fast-growing small
+    repo.
+
+    ``category="language"`` groups by ``repo.language or "(none)"``;
+    ``category="keyword"`` groups by the keywords a repo was crawled under, so a
+    repo can appear in several keyword boards. Returns one dict per
+    (category, period): ``category``, ``period``, ``pool`` (how many repos are
+    in that group), and ``entries`` as ``(rank, TrendRow)`` pairs.
+    """
+    if category not in LEADERBOARD_CATEGORIES:
+        raise ValueError(
+            f"category must be one of {LEADERBOARD_CATEGORIES}, got {category!r}"
+        )
+    wanted_periods = list(dict.fromkeys(int(p) for p in periods))
+    if not wanted_periods:
+        raise ValueError(f"periods must list at least one of {WINDOWS_DAYS}")
+    for period in wanted_periods:
+        if period not in WINDOWS_DAYS:
+            raise ValueError(f"period must be one of {WINDOWS_DAYS}, got {period!r}")
+    if top < 1:
+        raise ValueError("top must be at least 1")
+    if min_gain < 0:
+        raise ValueError("min_gain must be non-negative")
+    if max_fork_ratio is not None and (
+        not math.isfinite(max_fork_ratio) or max_fork_ratio < 0
+    ):
+        raise ValueError("max_fork_ratio must be a finite non-negative number")
+    if active_within_days is not None and active_within_days < 0:
+        raise ValueError("active_within_days must be non-negative")
+
+    today = _today(today)
+    repos = _candidates(
+        db,
+        min_stars=min_stars,
+        include_archived=include_archived,
+        include_forks=include_forks,
+        license=license,
+        max_fork_ratio=max_fork_ratio,
+    )
+    if active_within_days is not None:
+        cutoff = today - timedelta(days=active_within_days)
+        repos = [
+            r for r in repos
+            if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
+        ]
+    by_id = db.bulk_trend_windows(
+        [r.id for r in repos],
+        WINDOWS_DAYS,
+        today,
+        {r.id: _parse_date(r.created_at) for r in repos},
+    )
+    rows = [
+        compute_trend_row(db, repo, today=today, windows=by_id.get(repo.id))
+        for repo in repos
+    ]
+    # Keyword grouping needs every (repo, keyword) pair, which is a different
+    # question from the single-keyword candidate filter; the caller may already
+    # hold that map, so it can be injected instead of re-read. Language boards
+    # never read it.
+    members = keyword_members
+    if members is None and category == "keyword":
+        members = db.keyword_membership()
+    groups = _leaderboard_groups(rows, category, members or {})
+
+    boards: list[dict] = []
+    for name in sorted(groups, key=lambda group: (-len(groups[group]), group)):
+        group_rows = groups[name]
+        for period in wanted_periods:
+            ranked = _sorted_rows(group_rows, "most_gained", period)
+            ranked = [r for r in ranked if r.gain(period) >= min_gain]
+            boards.append(
+                {
+                    "category": name,
+                    "period": period,
+                    "pool": len(group_rows),
+                    "entries": [
+                        (rank, row) for rank, row in enumerate(ranked[:top], start=1)
+                    ],
+                }
+            )
+    return boards
 
 
 def discover_hints(

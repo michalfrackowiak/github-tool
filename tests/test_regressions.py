@@ -252,11 +252,20 @@ def test_window_derived_metrics_follow_selected_window():
     assert row.acceleration_for(7) == pytest.approx(round((700 / 7) / (1390 / 30), 3))
     assert row.acceleration_for(30) == pytest.approx(round((1390 / 30) / (2000 / 90), 3))
     assert row.acceleration_for(365) is None
+    # Per-day rates work on any window the row carries, hand-built included.
+    assert row.velocity_for(1) == 100.0
+    assert row.velocity_for(7) == 100.0
+    assert row.velocity_for(30) == pytest.approx(round(1390 / 30, 2))
+    assert row.velocity_for(14) is None  # never measured
 
-    exported = _trend_export_rows([row], window=30)
+    exported = _trend_export_rows([row], window=30, rates=True)
     assert exported[0]["gain"] == 1390
     assert exported[0]["relative_growth"] == pytest.approx(227.87)
     assert exported[0]["acceleration"] == pytest.approx(round((1390 / 30) / (2000 / 90), 3))
+    assert exported[0]["per_day_1d"] == 100.0
+    assert exported[0]["per_day_30d"] == pytest.approx(round(1390 / 30, 2))
+    # Without the flag the rate keys stay out of the export entirely.
+    assert "per_day_7d" not in _trend_export_rows([row], window=30)[0]
 
 
 def test_trends_page_shows_window_aware_relative_growth(db, settings, make_repo):
@@ -339,9 +348,14 @@ def test_incomplete_window_has_no_growth_or_acceleration(db, make_repo):
     assert row.gain(30) == 70
     assert row.relative_growth_for(30) is None
     assert row.acceleration_for(30) is None
-    out = _trend_export_rows([row], window=30)[0]
+    # A partial 30-day window must not produce a plausible-looking daily rate.
+    assert row.velocity_for(30) is None
+    assert row.velocity_for(7) == 10.0
+    out = _trend_export_rows([row], window=30, rates=True)[0]
     assert out["relative_growth"] == ""
     assert out["acceleration"] == ""
+    assert out["per_day_7d"] == 10.0
+    assert out["per_day_30d"] == ""
 
 
 def test_incomplete_windows_sort_below_complete_windows():

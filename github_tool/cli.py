@@ -13,6 +13,7 @@ from typing import Any
 
 from .config import Settings
 from .db import Database
+from .export import TREND_RATE_FIELDS
 from .github import GitHubClient, GitHubError, OfflineError
 from .keywords import KEYWORDS, PROFILES, WINDOW_LABELS, get_keyword, write_keyword_map
 from .links import generate_links
@@ -81,31 +82,39 @@ def _table(headers: list[str], rows: list[list[Any]], widths: list[int] | None =
     return "\n".join(lines)
 
 
-def _trend_export_rows(rows: list[Any], window: int = 7) -> list[dict[str, Any]]:
+def _velocity_cell(velocity: float | None) -> str:
+    """Signed per-day rate, or an em dash when the window is incomplete."""
+    return "—" if velocity is None else f"{velocity:+.2f}"
+
+
+def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) -> list[dict[str, Any]]:
     out = []
     for rank, row in enumerate(rows, start=1):
-        out.append(
-            {
-                "rank": rank,
-                "full_name": row.repo.full_name,
-                "url": row.repo.url,
-                "language": row.repo.language or "",
-                "stars": row.repo.stars,
-                "forks": row.repo.forks,
-                "gain": row.gain(window),
-                "fork_ratio": round(row.repo.forks / max(row.repo.stars, 1), 3),
-                "relative_growth": (
-                    "" if row.relative_growth_for(window) is None
-                    else row.relative_growth_for(window)
-                ),
-                "acceleration": (
-                    "" if row.acceleration_for(window) is None
-                    else row.acceleration_for(window)
-                ),
-                "is_new": row.is_new,
-                "license": row.repo.license or "",
-            }
-        )
+        exported: dict[str, Any] = {
+            "rank": rank,
+            "full_name": row.repo.full_name,
+            "url": row.repo.url,
+            "language": row.repo.language or "",
+            "stars": row.repo.stars,
+            "forks": row.repo.forks,
+            "gain": row.gain(window),
+            "fork_ratio": round(row.repo.forks / max(row.repo.stars, 1), 3),
+            "relative_growth": (
+                "" if row.relative_growth_for(window) is None
+                else row.relative_growth_for(window)
+            ),
+            "acceleration": (
+                "" if row.acceleration_for(window) is None
+                else row.acceleration_for(window)
+            ),
+            "is_new": row.is_new,
+            "license": row.repo.license or "",
+        }
+        if rates:
+            for key, days in TREND_RATE_FIELDS:
+                velocity = row.velocity_for(days)
+                exported[key] = "" if velocity is None else velocity
+        out.append(exported)
     return out
 
 
@@ -280,10 +289,14 @@ def cmd_trends(args: argparse.Namespace) -> int:
         min_gain=args.min_gain,
     )
     if args.json:
-        print(json.dumps(_trend_export_rows(rows, window), indent=2))
+        print(json.dumps(_trend_export_rows(rows, window, rates=args.rates), indent=2))
         return 0
-    table_rows = [
-        [
+    # The rate columns are fixed 1d/7d/30d reference windows, independent of the
+    # window the user ranked by.
+    rate_windows = (1, 7, 30) if args.rates else ()
+    table_rows = []
+    for i, r in enumerate(rows, start=1):
+        cells: list[Any] = [
             i,
             r.repo.full_name,
             r.repo.language or "-",
@@ -293,11 +306,18 @@ def cmd_trends(args: argparse.Namespace) -> int:
             if r.relative_growth_for(window) is None
             else f"{r.relative_growth_for(window):.1f}%",
             "-" if r.acceleration_for(window) is None else f"{r.acceleration_for(window):.2f}",
-            "new" if r.is_new else "",
         ]
-        for i, r in enumerate(rows, start=1)
-    ]
-    print(_table(["#", "Repository", "Language", "Stars", f"Gain {window}d", "Growth", "Accel", ""], table_rows, [4, 42, 14, 10, 12, 9, 7, 5]))
+        cells.extend(_velocity_cell(r.velocity_for(days)) for days in rate_windows)
+        cells.append("new" if r.is_new else "")
+        table_rows.append(cells)
+    headers = ["#", "Repository", "Language", "Stars", f"Gain {window}d", "Growth", "Accel"]
+    widths = [4, 42, 14, 10, 12, 9, 7]
+    if args.rates:
+        headers += ["+/day (1d)", "+/week (7d)", "+/month (30d)"]
+        widths += [11, 13, 14]
+    headers.append("")
+    widths.append(5)
+    print(_table(headers, table_rows, widths))
     if not rows:
         print("\nNo rows. Crawl/backfill first: python -m github_tool crawl && python -m github_tool backfill")
     return 0
@@ -575,6 +595,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
     p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for the selected window")
     p.add_argument("--limit", type=int, default=30, help="Maximum rows to show")
+    p.add_argument("--rates", action="store_true", help="Add stars-per-day columns for the fixed 1d, 7d and 30d windows")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p.set_defaults(func=cmd_trends)
 

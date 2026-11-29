@@ -9,7 +9,7 @@ import pytest
 from github_tool import trends
 from github_tool.db import Database
 from github_tool.github import OssInsightResult
-from github_tool.models import Repo, StarDay
+from github_tool.models import Repo, StarDay, TrendRow
 
 
 TODAY = date(2026, 11, 24)
@@ -121,6 +121,73 @@ def test_compute_trend_row_without_data_has_no_derived_metrics(db):
     assert row.relative_growth is None
     assert row.acceleration is None
     assert row.is_new is False
+
+
+# ------------------------------------------------------------------- velocity
+def test_velocity_for_tracks_complete_windows(db):
+    repo = make_repo(1400, "acme/velocity", stars=1000)
+    db.upsert_repo(repo)
+    # Only 7 of the 30 days are stored, so the 30-day rate has no honest value.
+    seed_week(db, repo.id, 10)
+
+    row = trends.compute_trend_row(db, repo, today=TODAY)
+
+    assert row.velocity_for(1) == 10.0
+    assert row.velocity_for(7) == 10.0
+    assert row.velocity_for(30) is None
+    assert row.velocity_for(90) is None
+    assert row.velocity_for(0) is None
+    assert row.velocity_for(-7) is None
+
+
+def test_velocity_for_divides_the_window_gain_by_the_window(db):
+    repo = make_repo(1401, "acme/velocity-full", stars=1000)
+    db.upsert_repo(repo)
+    seed_daily(db, repo.id, {offset: 10 for offset in range(7)})
+    seed_daily(db, repo.id, {offset: 1 for offset in range(7, 30)})
+
+    row = trends.compute_trend_row(db, repo, today=TODAY)
+
+    assert row.gain(30) == 93
+    assert row.velocity_for(30) == round(93 / 30, 2)
+    assert row.velocity_for(7) == 10.0
+    assert row.velocity_for(1) == 10.0
+
+
+def test_velocity_for_counts_repos_created_inside_the_window(db):
+    # The engine treats a repo born inside the window as fully covered, and the
+    # new badge on the row is unaffected by the velocity columns.
+    created = (TODAY - timedelta(days=5)).isoformat() + "T00:00:00Z"
+    repo = make_repo(1402, "acme/born-inside", stars=100, created_at=created)
+    db.upsert_repo(repo)
+    seed_daily(db, repo.id, {offset: 4 for offset in range(5)})
+
+    row = trends.compute_trend_row(db, repo, today=TODAY)
+
+    assert row.is_new is True
+    assert row.velocity_for(30) == round(20 / 30, 2)
+
+
+def test_velocity_for_handles_hand_built_rows_and_negative_gains():
+    repo = Repo(
+        id=1410,
+        full_name="acme/shrinking",
+        url="https://github.com/acme/shrinking",
+        stars=2000,
+    )
+    row = TrendRow(
+        repo=repo,
+        gains={1: -12, 7: -70, 30: 1390},
+        relative_growth=53.85,
+        acceleration=2.158,
+        is_new=False,
+    )
+
+    assert row.velocity_for(1) == -12.0
+    assert row.velocity_for(7) == -10.0
+    assert row.velocity_for(30) == round(1390 / 30, 2)
+    # A window the caller never measured has no rate, even with has_data=None.
+    assert row.velocity_for(90) is None
 
 
 # --------------------------------------------------------------------- sorts
@@ -530,3 +597,209 @@ def test_star_series_fills_gaps_and_clamps_at_zero(db):
     assert len(series) == 3
     assert all(value >= 0 for _day, value in series)
     assert series[-1] == (TODAY.isoformat(), 10)
+
+
+# --------------------------------------------------------------- leaderboards
+def test_leaderboards_top_n_includes_a_fast_growing_small_repo(db):
+    """The cap is applied after ranking, not to the candidate pool."""
+    famous = make_repo(180, "acme/famous", stars=50_000)
+    rising = make_repo(181, "acme/rising", stars=80)
+    db.upsert_repo(famous)
+    db.upsert_repo(rising)
+    seed_week(db, rising.id, 10)  # 70 stars gained; famous gains nothing
+    # Enough equal-gain repos that the top-10 cap actually bites.
+    for i in range(12):
+        filler = make_repo(200 + i, f"acme/filler{i}", stars=100)
+        db.upsert_repo(filler)
+        seed_week(db, filler.id, 5)
+
+    boards = trends.leaderboards(db, periods=(7,), top=10, today=TODAY)
+
+    assert [board["category"] for board in boards] == ["Python"]
+    python = boards[0]
+    assert python["pool"] == 14
+    names = [row.repo.full_name for _, row in python["entries"]]
+    assert "acme/rising" in names
+    assert "acme/famous" not in names
+    assert len(names) == 10
+    assert [rank for rank, _ in python["entries"]] == list(range(1, 11))
+
+
+def test_leaderboards_returns_one_board_per_period_and_ranks_by_gain(db):
+    rising = make_repo(182, "acme/rising", stars=200)
+    steady = make_repo(183, "acme/steady", stars=200)
+    db.upsert_repo(rising)
+    db.upsert_repo(steady)
+    seed_daily(db, rising.id, {0: 12})
+    seed_daily(db, steady.id, {0: 3, 1: 3, 2: 3, 3: 3, 4: 3, 5: 3, 6: 3})
+
+    boards = trends.leaderboards(db, periods=(1, 7), today=TODAY)
+
+    assert [(board["category"], board["period"]) for board in boards] == [
+        ("Python", 1),
+        ("Python", 7),
+    ]
+    assert [row.repo.full_name for _, row in boards[0]["entries"]] == [
+        "acme/rising",
+        "acme/steady",
+    ]
+
+
+def test_leaderboards_groups_by_language_and_reports_the_pool(db):
+    python = make_repo(184, "acme/py", stars=100)
+    gopher = make_repo(185, "acme/go", stars=100, language="Go")
+    gopher2 = make_repo(186, "acme/go2", stars=100, language="Go")
+    for repo in (python, gopher, gopher2):
+        db.upsert_repo(repo)
+    seed_week(db, python.id, 5)
+
+    boards = trends.leaderboards(db, periods=(7,), today=TODAY)
+
+    # Biggest pool first, then alphabetical, so the order is deterministic.
+    assert [board["category"] for board in boards] == ["Go", "Python"]
+    assert [board["pool"] for board in boards] == [2, 1]
+
+
+def test_leaderboards_puts_repos_without_a_language_in_their_own_group(db):
+    unlabelled = make_repo(187, "acme/plain", stars=100, language=None)
+    db.upsert_repo(unlabelled)
+
+    boards = trends.leaderboards(db, periods=(7,), min_stars=50, today=TODAY)
+
+    assert [board["category"] for board in boards] == ["(none)"]
+    assert boards[0]["pool"] == 1
+
+
+def test_leaderboards_keyword_groups_let_one_repo_appear_twice(db):
+    shared = make_repo(188, "acme/shared", stars=100)
+    rag_only = make_repo(189, "acme/rag", stars=100)
+    db.upsert_repo(shared)
+    db.upsert_repo(rag_only)
+    db.set_keywords(shared.id, ["rag", "llm"])
+    db.set_keywords(rag_only.id, ["rag"])
+    seed_week(db, shared.id, 10)
+
+    boards = trends.leaderboards(db, category="keyword", periods=(7,), today=TODAY)
+
+    by_category = {board["category"]: board for board in boards}
+    assert by_category["rag"]["pool"] == 2
+    assert by_category["llm"]["pool"] == 1
+    assert [row.repo.full_name for _, row in by_category["rag"]["entries"]] == [
+        "acme/shared",
+        "acme/rag",
+    ]
+    assert [row.repo.full_name for _, row in by_category["llm"]["entries"]] == [
+        "acme/shared",
+    ]
+    # The same row is ranked in several keyword boards.
+    assert by_category["rag"]["entries"][0][1] is by_category["llm"]["entries"][0][1]
+
+
+def test_leaderboards_applies_the_shared_trend_filters(db):
+    small = make_repo(190, "acme/small", stars=10)
+    licensed = make_repo(191, "acme/apache", stars=100, license="Apache-2.0")
+    stale = make_repo(192, "acme/stale", stars=100, pushed_at="2026-01-01T00:00:00Z")
+    for repo in (small, licensed, stale):
+        db.upsert_repo(repo)
+    seed_week(db, small.id, 50)
+    seed_week(db, licensed.id, 20)
+    seed_week(db, stale.id, 20)
+
+    boards = trends.leaderboards(db, periods=(7,), min_stars=50, license="mit", today=TODAY)
+    assert [board["pool"] for board in boards] == [1]
+
+    active = trends.leaderboards(
+        db, periods=(7,), min_stars=50, active_within_days=30, today=TODAY
+    )
+    assert {row.repo.full_name for _, row in active[0]["entries"]} == {"acme/apache"}
+
+
+def test_leaderboards_min_gain_drops_rows_below_the_floor(db):
+    strong = make_repo(193, "acme/strong", stars=100)
+    weak = make_repo(194, "acme/weak", stars=100)
+    db.upsert_repo(strong)
+    db.upsert_repo(weak)
+    seed_week(db, strong.id, 10)
+    seed_week(db, weak.id, 1)
+
+    boards = trends.leaderboards(db, periods=(7,), min_gain=10, min_stars=0, today=TODAY)
+
+    assert [row.repo.full_name for _, row in boards[0]["entries"]] == ["acme/strong"]
+
+
+def test_leaderboards_rejects_unknown_periods_and_categories(db):
+    with pytest.raises(ValueError):
+        trends.leaderboards(db, periods=(3,), today=TODAY)
+    with pytest.raises(ValueError):
+        trends.leaderboards(db, periods=(), today=TODAY)
+    with pytest.raises(ValueError):
+        trends.leaderboards(db, category="topic", today=TODAY)
+    with pytest.raises(ValueError):
+        trends.leaderboards(db, top=0, today=TODAY)
+    with pytest.raises(ValueError):
+        trends.leaderboards(db, min_gain=-1, today=TODAY)
+
+
+def test_leaderboards_reads_all_windows_in_one_bulk_query(db):
+    for i in range(4):
+        repo = make_repo(1500 + i, f"acme/bulk{i}", stars=100)
+        db.upsert_repo(repo)
+    original = db.bulk_trend_windows
+    calls: list[list[int]] = []
+
+    def counted(repo_ids, *args, **kwargs):
+        calls.append(list(repo_ids))
+        return original(repo_ids, *args, **kwargs)
+
+    db.bulk_trend_windows = counted
+    try:
+        boards = trends.leaderboards(db, periods=(1, 7, 30), min_stars=0, today=TODAY)
+    finally:
+        db.bulk_trend_windows = original
+
+    # One bulk read feeds every category board and every period table.
+    assert len(calls) == 1
+    assert len(calls[0]) == 4
+    assert len(boards) == 3
+
+
+def test_leaderboards_does_not_open_a_connection_per_repo(db):
+    for i in range(5):
+        repo = make_repo(1510 + i, f"acme/conn{i}", stars=100)
+        db.upsert_repo(repo)
+        db.set_keywords(repo.id, ["rag"])
+    original = db.connect
+    calls: list[int] = []
+
+    def counted():
+        calls.append(1)
+        return original()
+
+    db.connect = counted
+    try:
+        trends.leaderboards(
+            db, category="keyword", periods=(1, 7), min_stars=0, today=TODAY
+        )
+    finally:
+        db.connect = original
+
+    # Candidates, keyword membership, one bulk window read: no per-repo work.
+    assert len(calls) <= 3
+
+
+def test_leaderboards_accepts_an_injected_keyword_membership_map(db):
+    repo = make_repo(1520, "acme/injected", stars=100)
+    db.upsert_repo(repo)
+    seed_week(db, repo.id, 10)
+
+    boards = trends.leaderboards(
+        db,
+        category="keyword",
+        periods=(7,),
+        min_stars=0,
+        today=TODAY,
+        keyword_members={repo.id: ["hint"]},
+    )
+
+    assert [board["category"] for board in boards] == ["hint"]
+    assert boards[0]["entries"][0][1].repo.full_name == "acme/injected"
