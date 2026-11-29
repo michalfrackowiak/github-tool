@@ -5,6 +5,26 @@
 <h1>Link-out views · {{ keyword }} · {{ window_labels.get(window, window) }}</h1>
 <p class="muted">These open github.com or a third-party view. No token or crawler is used.</p>
 
+<form class="toolbar" method="get" action="/links">
+  <label>Keyword
+    <select name="keyword">
+      {% for k in keywords %}<option value="{{ k.slug }}" {% if k.slug == keyword %}selected{% endif %}>{{ k.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Language
+    <select name="language">
+      <option value="">All</option>
+      {% for lang in languages %}<option value="{{ lang }}" {% if lang in langs %}selected{% endif %}>{{ lang }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Window
+    <select name="window">
+      {% for key, label, days in windows %}<option value="{{ key }}" {% if key == window %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <button class="primary" type="submit">Show links</button>
+</form>
+
 {% for group in groups %}
 <section class="group">
   <h2>{% if group.language %}{{ group.language }}{% else %}All languages{% endif %}</h2>

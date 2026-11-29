@@ -12,8 +12,15 @@
   </label>
   <label>Sort
     <select name="sort">
-      {% for value, label in [('most_gained','Most gained'), ('fastest_growth','Fastest relative growth'), ('accelerating','Accelerating'), ('new_rising','New & rising'), ('hot_new','Hot new'), ('stars','Total stars'), ('updated','Recently updated')] %}
-      <option value="{{ value }}" {% if value == sort %}selected{% endif %}>{{ label }}</option>
+      {% for value, label, tip in [
+        ('most_gained','Most gained','Ranks by absolute star gain in the selected window'),
+        ('fastest_growth','Fastest relative growth','Ranks by growth as a percentage of the stars at the start of the window'),
+        ('accelerating','Accelerating','Compares daily gain in this window against the next longer window'),
+        ('new_rising','New & rising','Repos created in the last 90 days, ranked by absolute star gain'),
+        ('hot_new','Hot new','Repos created in the last 90 days, ranked by relative growth'),
+        ('stars','Total stars','Ranks by total stars, ignoring the selected window'),
+        ('updated','Recently updated','Ranks by most recent push, ignoring stars and gain')] %}
+      <option value="{{ value }}" title="{{ tip }}" {% if value == sort %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
   </label>
@@ -56,6 +63,7 @@
 </div>
 
 {% if rows %}
+<div class="table-scroll">
 <table>
   <thead>
     <tr><th>#</th><th>Repository</th><th>Language</th><th>Stars</th><th>Gain</th><th>Relative</th><th>Accel.</th><th></th></tr>
@@ -76,6 +84,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
 <div class="empty">
   <p>No trend data yet.</p>

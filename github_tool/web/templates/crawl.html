@@ -20,6 +20,12 @@
   <p class="muted small">Run {{ job.summary.run_id[:12] }} · {{ job.summary.slices_done }}/{{ job.summary.slices_total }} slices · {{ job.summary.repos_inserted }} new, {{ job.summary.repos_updated }} updated, {{ job.summary.readmes_fetched }} READMEs fetched</p>
   {% endif %}
   {% if job.error %}<div class="banner error">{{ job.error }}</div>{% endif %}
+  {% if job.status in ['queued', 'running'] %}
+  <p class="hint refresh-line">Auto-refreshing every 10 seconds · next update in <span class="countdown" id="refresh-countdown">10</span>s
+    <a class="button small" href="/crawl?job={{ job.id }}">Refresh now</a></p>
+  {% else %}
+  <p class="hint">Crawl {{ job.status }} — auto-refresh is off for finished jobs.</p>
+  {% endif %}
   <p><a class="button small" href="/crawl/status/{{ job.id }}">Job status JSON</a></p>
 </section>
 {% endif %}
@@ -80,4 +86,14 @@
   </form>
   <p class="muted small">Each discovered repo is written to the local database immediately by the same crawler used by the CLI. Keep this UI bound to loopback unless you add authentication.</p>
 </section>
+{% if job and job.status in ['queued', 'running'] %}
+<script>
+  var left = 10, out = document.getElementById('refresh-countdown');
+  var tick = setInterval(function () {
+    left = left > 1 ? left - 1 : 10;
+    if (out) { out.textContent = left; }
+  }, 1000);
+  addEventListener('pagehide', function () { clearInterval(tick); });
+</script>
+{% endif %}
 {% endblock %}

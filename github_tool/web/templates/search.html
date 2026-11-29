@@ -58,6 +58,7 @@
 </div>
 
 {% if repos %}
+<div class="table-scroll">
 <table>
   <thead>
     <tr><th>#</th><th>Repository</th><th>Stars</th><th>Forks</th><th>Language</th><th>License</th><th>Updated</th><th>Description</th></tr>
@@ -77,6 +78,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
 <div class="empty">
   <p>No results yet.</p>

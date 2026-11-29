@@ -50,12 +50,31 @@ export columns, and the saved-trends replay whitelist, with regression tests.
 
 ## Subtask 3 — Docs, full verification, PR
 
-- [ ] 3.1 Update README (CLI table, trends options, UI description) and
+- [x] 3.1 Update README (CLI table, trends options, UI description) and
       `docs/live-validation.md`, `roadmap.md` with new options and refreshed test
       counts.
-- [ ] 3.2 Run `ruff check .`, full pytest suite with `--cov-fail-under=85`,
+- [x] 3.2 Run `ruff check .`, full pytest suite with `--cov-fail-under=85`,
       and the launcher/exe rebuild + smoke test at the end.
-- [ ] 3.3 Open PR from `feat/ui-rank-improvements`, run CI, review, merge.
+- [x] 3.3 Open PR from `feat/ui-rank-improvements`, run CI, review, merge.
+      — PR #5 merged as `961cfb8` (257 tests, 88.29% coverage).
+
+## Subtask 4 — UI polish (second round, `feat/ui-polish-2`)
+
+- [x] 4.1 P5 `/saved` readability: render stored params as a flex row of small
+      `key: value` chips instead of the raw Python dict repr (escape as usual;
+      the stored JSON format is untouched).
+- [x] 4.2 P6 Crawl status UX: keep the head meta-refresh for active jobs and add
+      a visible countdown plus a "Refresh now" link to `/crawl?job=...`; finished
+      jobs (completed/failed/paused) get a final summary line and no refresh
+      affordance.
+- [x] 4.3 P7 Mobile table scroll: `.table-scroll` wrapper (`overflow-x: auto`,
+      `-webkit-overflow-scrolling: touch`) around the trends, search, and repo
+      tables.
+- [x] 4.4 P8 `/links` filter controls: compact Keyword/Language/Window GET form
+      that preserves the current selection from context.
+- [x] 4.5 P10 Trend sort tooltips: every `sort` `<option>` carries a `title`
+      explaining what the ranking is based on.
+- [x] 4.6 Regression tests for each of the above in `tests/test_web.py`.
 
 ## Loop
 

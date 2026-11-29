@@ -7,7 +7,16 @@
   {% for item in saved_links %}
   <li class="card">
     <strong>{{ item.name }}</strong>
-    <div class="muted small">{{ item.params }}</div>
+    <div class="param-row">
+      {% for key, value in item.params.items() %}
+      <span class="param"><b>{{ key }}</b><span class="sep">:</span>
+        {%- if value is string or value is number %}{{ value }}
+        {%- elif value is mapping %}{% for name, part in value.items() %}{{ name }}={{ part }}{% if not loop.last %}, {% endif %}{% endfor %}
+        {%- else %}{% for part in value %}{{ part }}{% if not loop.last %}, {% endif %}{% endfor %}
+        {%- endif -%}
+      </span>
+      {%- endfor %}
+    </div>
     <div class="actions">
       <a class="button small" href="{{ item.search_url }}">Search</a>
       <a class="button small" href="{{ item.trends_url }}">Trends</a>
