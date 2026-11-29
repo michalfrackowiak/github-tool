@@ -1663,3 +1663,151 @@ def test_leaderboards_export_carries_the_page_filters(web, db, make_repo):
     assert "acme/gopher" in response.text
     assert "acme/rising" not in response.text
 
+
+# ---------------------------------------------------------------------------
+# Round 4: the "only complete data" toggle and the /trends quick picks.
+# ---------------------------------------------------------------------------
+
+
+def _seed_complete_and_partial(db, make_repo):
+    """One full 30-day history plus a bigger, but partial, one."""
+    today = _today()
+    complete = make_repo(260, "acme/complete-30", stars=1000)
+    partial = make_repo(261, "acme/partial-30", stars=900)
+    db.upsert_repo(complete)
+    db.upsert_repo(partial)
+    db.save_star_days(
+        complete.id, [StarDay(today - timedelta(days=o), 10) for o in range(30)]
+    )
+    # Only 7 of the 30 days: a larger observed gain, but not a full window.
+    db.save_star_days(
+        partial.id, [StarDay(today - timedelta(days=o), 60) for o in range(7)]
+    )
+    return complete, partial
+
+
+def test_trends_complete_toggle_drops_partial_rows(web, db, make_repo):
+    _complete, _partial = _seed_complete_and_partial(db, make_repo)
+    client = web(client=FakeClient())
+
+    plain = client.get("/trends?window=30d&min_stars=0")
+    assert plain.status_code == 200
+    assert "acme/partial-30" in plain.text
+    assert 'name="complete" value="1" checked' not in plain.text
+    # The toggle is always offered; only the applied state is described.
+    assert "· only complete data" not in _plain_text(plain.text)
+
+    filtered = client.get("/trends?window=30d&min_stars=0&complete=1")
+    assert filtered.status_code == 200
+    assert "acme/partial-30" not in filtered.text
+    assert "acme/complete-30" in filtered.text
+    assert 'name="complete" value="1" checked' in filtered.text
+    assert "· only complete data" in _plain_text(filtered.text)
+    # The count describes the rows actually shown, not the ones dropped.
+    assert "1 repos · gain over 30 days" in _plain_text(filtered.text)
+
+
+def test_trends_complete_toggle_rides_into_the_export(web, db, make_repo):
+    _seed_complete_and_partial(db, make_repo)
+    client = web(client=FakeClient())
+
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(
+            r'href="(/export\.[a-z]+\?[^"]+)"',
+            client.get("/trends?window=30d&min_stars=0&complete=1").text,
+        )
+    ]
+    assert hrefs, "trend export buttons must stay linked"
+    for href in hrefs:
+        assert "complete=1" in href
+        assert client.get(href).status_code == 200
+    csv_body = client.get(
+        next(href for href in hrefs if href.startswith("/export.csv?"))
+    ).text
+    assert "acme/complete-30" in csv_body
+    assert "acme/partial-30" not in csv_body
+
+    # The toggle is opt-in, so an unfiltered page must not advertise it.
+    for href in re.findall(
+        r'href="(/export\.[a-z]+\?[^"]+)"',
+        client.get("/trends?window=30d&min_stars=0").text,
+    ):
+        assert "complete=1" not in href
+
+
+def test_trends_quick_picks_set_keyword_language_and_window(web, db, make_repo):
+    client = web(client=FakeClient())
+    page = client.get("/trends")
+    assert page.status_code == 200
+
+    picks = {
+        label: html.unescape(href)
+        for href, label in re.findall(
+            r'<a class="pick"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>', page.text
+        )
+    }
+    assert set(picks) == {
+        "AI · Python · 7d",
+        "Systems · Rust · 30d",
+        "Web · TypeScript · 30d",
+        "All · All · today",
+        "Today",
+        "This week",
+        "This month",
+    }
+    assert picks["AI · Python · 7d"] == "/trends?keyword=llm&language=Python&window=7d"
+    assert picks["Systems · Rust · 30d"] == "/trends?keyword=db&language=Rust&window=30d"
+    assert picks["Web · TypeScript · 30d"] == "/trends?keyword=api&language=TypeScript&window=30d"
+    # The default page's own window is the active shortcut.
+    assert 'aria-current="true">This week<' in page.text
+
+    # Every preset names a keyword and a language the form actually offers, so
+    # a chip can never send the user to a filter that matches nothing.
+    from github_tool.keywords import KEYWORD_BY_SLUG, LANGUAGES, WINDOW_DAYS
+    from github_tool.web.app import TREND_PRESETS
+
+    for preset in TREND_PRESETS:
+        assert preset["keyword"] in KEYWORD_BY_SLUG or preset["keyword"] == ""
+        assert preset["language"] in LANGUAGES or preset["language"] == ""
+        assert preset["window"] in WINDOW_DAYS
+
+    # Each preset really applies its three filters, and reaches a working page.
+    applied = client.get(picks["AI · Python · 7d"])
+    assert applied.status_code == 200
+    assert '<option value="llm" selected>' in applied.text
+    assert '<option value="Python" selected>' in applied.text
+    assert '<option value="7d" selected>' in applied.text
+    assert 'aria-current="true">AI · Python · 7d<' in applied.text
+    for label in ("Systems · Rust · 30d", "Web · TypeScript · 30d", "All · All · today"):
+        assert client.get(picks[label]).status_code == 200
+
+
+def test_trends_window_shortcuts_keep_the_other_filters(web, db, make_repo):
+    client = web(client=FakeClient())
+    page = client.get(
+        "/trends?window=7d&keyword=rag&language=Python&min_stars=10&limit=25"
+    )
+    assert page.status_code == 200
+
+    links = {
+        label: html.unescape(href)
+        for href, label in re.findall(
+            r'<a class="pick"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>', page.text
+        )
+    }
+    shortcuts = {
+        label: url for label, url in links.items() if label in {"Today", "This week", "This month"}
+    }
+    assert set(shortcuts) == {"Today", "This week", "This month"}
+    assert 'aria-current="true">This week<' in page.text
+    for label, url in shortcuts.items():
+        # The window moves; every other applied filter rides along.
+        assert url.startswith("/trends?window=")
+        for param in ("keyword=rag", "language=Python", "min_stars=10", "limit=25"):
+            assert param in url, (label, url)
+        assert client.get(url).status_code == 200
+    assert "window=30d" in shortcuts["This month"]
+    assert "window=today" in shortcuts["Today"]
+    assert "window=7d" not in shortcuts["This month"]
+

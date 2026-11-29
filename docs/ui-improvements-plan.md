@@ -147,11 +147,61 @@ the whole round.
       (category, period) reusing `_sorted_rows` — so the incomplete-data
       invariant is inherited, never reimplemented. Invalid `periods`/`categories`
       return 400 with the valid values, never a silent coercion.
+- [x] 6.4a "Only complete data" toggle on `/trends`: a `complete=1` checkbox
+      drops rows whose selected window has incomplete star history. It is
+      applied in `get_trending` after ranking and before `min_gain`/`limit`, so
+      the survivors keep their order and the counts the page shows describe the
+      rows actually displayed. The param rides into the trend export URLs and
+      `_export_rows()` honors it, so filter parity holds; `trends --complete`
+      mirrors it in the terminal.
+- [x] 6.4b Category quick-picks on `/trends`: a chip row above the toolbar
+      (AI · Python · 7d, Systems · Rust · 30d, Web · TypeScript · 30d,
+      All · All · today) that fills keyword + language + window in one click,
+      plus Today/This week/This month window shortcuts that keep the other
+      applied filters. Pure links over the existing filters — no engine or
+      export change — so parity is free. Every chip's keyword slug and language
+      come from `github_tool/keywords.py` (KEYWORDS / PROFILES / LANGUAGES), and
+      a regression test asserts each preset URL renders 200 and applies its
+      three selections.
+- [x] 6.4c CLI parity for leaderboards: a `leaderboards` subcommand in
+      `github_tool/cli.py` reusing `trends.leaderboards()`, with
+      `--periods today,7d,30d` (default `7d`), `--categories languages|keywords`
+      (default `languages`), `--top N` (default 10) and the shared trend filters
+      (`--min-stars`, `--license`, `--include-archived`, `--include-forks`,
+      `--max-fork-ratio`, `--active-within`, `--min-gain`, `--json`); every flag
+      has help text. Tables group by category with one block per period and
+      columns rank/full_name/language/stars/gain; `--json` emits the same rows
+      the web export emits (category, period, rank, full_name, url, language,
+      stars, gain, complete), pinned by a test that compares the two directly.
+- [x] 6.4d Window presets on `/trends`: the Today / This week / This month
+      shortcuts shipped as part of 6.4b (same chip row, window-only, other
+      filters preserved).
+- [x] 6.5 Docs and counts: README (trends CLI row gains `--rates`,
+      `--complete`, `--min-gain`, `--keyword`; a `leaderboards` command row;
+      the `/leaderboards` and `/trends` views in the Architecture "UI" bullet),
+      a Phase 13 section in `roadmap.md` and in `docs/live-validation.md` with
+      the measured timings and offline smoke checks, and the test/coverage
+      counts refreshed everywhere they appear.
 
 Measured on the live index (cold/warm): `/leaderboards` default 18s cold,
 ~5s warm; `/trends` ~5s. Both are dominated by SQLite cold I/O over the whole
 eligible pool, which a process-local memo cannot fix (the first read is the one
 that has to touch disk), so no cache was added — see the loop notes.
+
+- [x] 6.4 Extended display and filter options: an "only complete data" toggle on
+      /trends (post-rank, mirrored into the export URLs), category quick-picks
+      that fill keyword+language+window in one click, and window shortcuts.
+- [x] 6.5 CLI parity and docs: `github-tool leaderboards` (periods, categories,
+      top, shared trend filters, --json) reusing `trends.leaderboards()` so CLI
+      and web cannot diverge; README/roadmap/live-validation updated with the new
+      commands, flags, views, and test counts. Live validation after the backfill
+      of the 492 largest repos: `/trends` today/week/month all rank different
+      repos, rate columns populate, and both language and keyword boards render.
+
+Fixed alongside: `take_snapshots` used to fail the whole 100-name GraphQL
+batch when one repo had been renamed or deleted; it now splits the batch to
+isolate the missing name and skips it, while rate-limit and transport errors
+still propagate.
 
 ## Loop
 

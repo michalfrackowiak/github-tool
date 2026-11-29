@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 
 from github_tool.cli import main
@@ -379,3 +380,185 @@ def test_history_write_failure_does_not_hide_cli_results(tmp_path, monkeypatch, 
 
     assert cli.main(["search", "rag", "--db", str(db_path), "--local", "--limit", "1"]) == 0
     assert "acme/cli-history-failure" in capsys.readouterr().out
+
+# --------------------------------------------------------------- leaderboards
+def _seed_leaderboards(settings, make_repo):
+    """Two languages plus one repo crawled under two keywords."""
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    database = Database(settings.db_path)
+    database.initialize()
+    today = utc_today()
+    famous = make_repo(820, "acme/famous", stars=50_000, language="Python")
+    rising = make_repo(821, "acme/rising", stars=80, language="Python")
+    gopher = make_repo(822, "acme/gopher", stars=120, language="Go")
+    for repo in (famous, rising, gopher):
+        database.upsert_repo(repo)
+    database.set_keywords(rising.id, ["rag", "llm"])
+    # +5 today, +25 over 7 days, +48 over 30 days.
+    for offset, gain in enumerate((5, 7, 9, 1, 1, 1, 1)):
+        database.save_star_days(rising.id, [StarDay(today - timedelta(days=offset), gain)])
+    for offset in range(7, 30):
+        database.save_star_days(rising.id, [StarDay(today - timedelta(days=offset), 1)])
+    return str(settings.db_path)
+
+
+def test_leaderboards_tables_group_by_category_and_period(settings, capsys, make_repo):
+    db_path = _seed_leaderboards(settings, make_repo)
+
+    assert main(["leaderboards", "--db", db_path, "--periods", "today,7d"]) == 0
+    out = capsys.readouterr().out
+
+    assert "Python — 2 repos indexed" in out
+    assert "Go — 1 repo indexed" in out
+    assert "Today" in out and "Last 7 days" in out
+    assert "#  Repository" in out and "Language" in out and "Gain" in out
+    # The 80-star repo outranks the 50,000-star one, which gained nothing.
+    assert out.index("acme/rising") < out.index("acme/famous")
+    assert "+25" in out
+    # A repo with no history is flagged instead of looking like a full window.
+    assert "(partial)" in out
+
+
+def test_leaderboards_keyword_boards_group_by_crawled_keyword(settings, capsys, make_repo):
+    db_path = _seed_leaderboards(settings, make_repo)
+
+    assert (
+        main(
+            [
+                "leaderboards", "--db", db_path, "--categories", "keywords",
+                "--periods", "7d", "--top", "1",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "rag — 1 repo indexed" in out
+    assert "llm — 1 repo indexed" in out
+    # Grouping by keyword, so the language stays a column.
+    assert "Python" in out
+
+
+def test_leaderboards_rejects_unknown_category_and_period(settings, capsys, make_repo):
+    db_path = _seed_leaderboards(settings, make_repo)
+
+    code = main(["leaderboards", "--db", db_path, "--categories", "langs"])
+    assert code == 1
+    # Valid values are named, never a silent fallback to languages.
+    err = capsys.readouterr().err
+    assert "languages" in err and "keywords" in err
+
+    assert main(["leaderboards", "--db", db_path, "--periods", "60d"]) == 1
+    assert "Unknown window" in capsys.readouterr().err
+
+    assert main(["leaderboards", "--db", db_path, "--periods", "today,7d"]) == 0
+
+
+def test_leaderboards_applies_the_shared_trend_filters(settings, capsys, make_repo):
+    import json as _json
+
+    db_path = _seed_leaderboards(settings, make_repo)
+
+    assert main(["leaderboards", "--db", db_path, "--min-stars", "100", "--json"]) == 0
+    rows = _json.loads(capsys.readouterr().out)
+    # The 80-star rising repo is below the floor; famous and gopher are not.
+    # Both pools then hold one repo, so the boards come out alphabetically.
+    assert [row["full_name"] for row in rows] == ["acme/gopher", "acme/famous"]
+
+    assert main(["leaderboards", "--db", db_path, "--min-gain", "100", "--json"]) == 0
+    rows = _json.loads(capsys.readouterr().out)
+    assert rows == []
+
+    assert main(["leaderboards", "--db", db_path, "--license", "apache-2.0", "--json"]) == 0
+    assert _json.loads(capsys.readouterr().out) == []
+
+
+def test_leaderboards_json_matches_the_web_export(settings, capsys, make_repo):
+    """The CLI emits exactly the rows the page's export button returns."""
+    from fastapi.testclient import TestClient
+
+    from github_tool.db import Database
+    from github_tool.web.app import create_app
+
+    db_path = _seed_leaderboards(settings, make_repo)
+    assert (
+        main(
+            [
+                "leaderboards", "--db", db_path, "--categories", "keywords",
+                "--periods", "today,7d", "--top", "3", "--json",
+            ]
+        )
+        == 0
+    )
+    cli_rows = json.loads(capsys.readouterr().out)
+    assert cli_rows
+    assert set(cli_rows[0]) == {
+        "category",
+        "period",
+        "rank",
+        "full_name",
+        "url",
+        "language",
+        "stars",
+        "gain",
+        "complete",
+    }
+
+    client = TestClient(create_app(settings, Database(db_path), client=None))
+    payload = client.get(
+        "/export.json?leaderboards=1&categories=keywords&periods=today,7d&top=3"
+    ).json()
+    assert cli_rows == payload["rows"]
+
+
+def test_leaderboards_empty_index_recommends_a_crawl(tmp_path, capsys):
+    db_path = str(tmp_path / "empty.db")
+    assert main(["leaderboards", "--db", db_path]) == 0
+    out = capsys.readouterr().out
+    assert "No boards" in out
+    assert "python -m github_tool backfill" in out
+
+
+def test_trends_complete_flag_drops_partial_rows(tmp_path, capsys, make_repo):
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    db_path = tmp_path / "complete.db"
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    database.upsert_repo(make_repo(830, "acme/complete-30", stars=1000))
+    database.upsert_repo(make_repo(831, "acme/partial-30", stars=900))
+    database.save_star_days(
+        830, [StarDay(today - timedelta(days=o), 10) for o in range(30)]
+    )
+    # Only 7 of the 30 days: a bigger observed gain, but not a full window.
+    database.save_star_days(
+        831, [StarDay(today - timedelta(days=o), 60) for o in range(7)]
+    )
+
+    assert (
+        main(
+            [
+                "trends", "--db", str(db_path), "--window", "30d",
+                "--min-stars", "0", "--complete", "--json",
+            ]
+        )
+        == 0
+    )
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["full_name"] for row in rows] == ["acme/complete-30"]
+
+    assert (
+        main(
+            [
+                "trends", "--db", str(db_path), "--window", "30d",
+                "--min-stars", "0", "--complete",
+            ]
+        )
+        == 0
+    )
+    table = capsys.readouterr().out
+    assert "acme/complete-30" in table
+    assert "acme/partial-30" not in table

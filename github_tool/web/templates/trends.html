@@ -4,6 +4,13 @@
 <h1>Trend engine</h1>
 <p class="muted">Star gains come from GitHub's star-history endpoint, with your own daily snapshots as fallback.</p>
 
+<div class="quickpicks" role="group" aria-label="Quick picks">
+  <span class="muted small">Quick picks</span>
+  {% for preset in presets %}<a class="pick" href="{{ preset.url }}"{% if preset.active %} aria-current="true"{% endif %}>{{ preset.label }}</a>{% endfor %}
+  <span class="muted small">Window</span>
+  {% for link in window_links %}<a class="pick" href="{{ link.url }}"{% if link.active %} aria-current="true"{% endif %}>{{ link.label }}</a>{% endfor %}
+</div>
+
 <form class="toolbar" method="get" action="/trends">
   <label>Window
     <select name="window">
@@ -47,6 +54,7 @@
   <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
   <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>
   <label class="check"><input type="checkbox" name="rates" value="1" {% if rates %}checked{% endif %} title="Stars gained per day over fixed 1, 7 and 30 day windows"> rates</label>
+  <label class="check"><input type="checkbox" name="complete" value="1" {% if complete_only %}checked{% endif %} title="Drop repos whose star history does not cover the whole selected window"> only complete data</label>
   <label>Max fork/star <input type="number" name="max_fork_ratio" value="{{ max_fork_ratio if max_fork_ratio is not none else '' }}" min="0" step="0.1" placeholder="any"></label>
   <label>Active within (days) <input type="number" name="active_within" value="{{ active_within if active_within is not none else '' }}" min="0" step="1" placeholder="any"></label>
   <button class="primary" type="submit">Apply</button>
@@ -55,7 +63,7 @@
 {% if error %}<div class="banner error">{{ error }}</div>{% endif %}
 
 <div class="toolbar spread">
-  <div><strong>{{ rows|length }}</strong> repos · gain over {{ window }} day{% if window != 1 %}s{% endif %}{% if rates %} <span class="muted">· rates: fixed 1d / 7d / 30d windows</span>{% endif %}</div>
+  <div><strong>{{ rows|length }}</strong> repos · gain over {{ window }} day{% if window != 1 %}s{% endif %}{% if complete_only %} <span class="muted">· only complete data</span>{% endif %}{% if rates %} <span class="muted">· rates: fixed 1d / 7d / 30d windows</span>{% endif %}</div>
   <div class="buttons">
     <a class="button small" href="{{ export_csv }}">CSV</a>
     <a class="button small" href="{{ export_md }}">Markdown</a>

@@ -11,7 +11,7 @@ import math
 from datetime import date, datetime, timedelta
 from typing import Callable, Mapping, Sequence
 
-from .github import OssInsightResult
+from .github import GitHubError, OssInsightResult
 from .models import Repo, StarDay, TrendRow, parse_datetime, utc_today
 
 
@@ -194,10 +194,30 @@ def take_snapshots(
     size = max(1, min(batch_size, 100))
     for start in range(0, len(full_names), size):
         chunk = full_names[start : start + size]
-        for repo in client.repo_stats(chunk):
+        for repo in _snapshot_repos(client, chunk):
             db.save_snapshot(repo.id, repo.stars, repo.forks, today)
             stored += 1
     return stored
+
+
+def _snapshot_repos(client, chunk: list[str]) -> list[Repo]:
+    """Batched repo stats, dropping names GitHub can no longer resolve.
+
+    A batch is one GraphQL query, so a single renamed or deleted repo fails the
+    whole 100-name request. Split the batch until the missing name is isolated
+    and skipped. Only "NOT_FOUND" is split: a rate-limit or transport error
+    would mean retrying forever, so it still propagates.
+    """
+    try:
+        return list(client.repo_stats(chunk))
+    except GitHubError as exc:
+        if "NOT_FOUND" not in str(exc):
+            raise
+        if len(chunk) == 1:
+            # Isolated the vanished repo itself: skip it rather than fail the run.
+            return []
+        middle = len(chunk) // 2
+        return _snapshot_repos(client, chunk[:middle]) + _snapshot_repos(client, chunk[middle:])
 
 
 def star_gain(
@@ -289,6 +309,19 @@ def compute_trend_row(
     )
 
 
+def window_is_complete(row: TrendRow, window: int) -> bool:
+    """Whether a window is backed by complete star history.
+
+    This is ``TrendRow``'s own rule (``has_data`` when the caller tracked it,
+    otherwise any window present in ``gains``), kept here so the engine, the web
+    page, its export, and the CLI all agree on which gains are partial rather
+    than a full window's worth.
+    """
+    if row.has_data is None:
+        return window in row.gains
+    return bool(row.has_data.get(window, False))
+
+
 def _sorted_rows(rows: list[TrendRow], sort: str, window: int) -> list[TrendRow]:
     if sort == "most_gained":
         return sorted(
@@ -367,8 +400,15 @@ def get_trending(
     active_within_days: int | None = None,
     keyword: str | None = None,
     min_gain: int = 0,
+    complete_only: bool = False,
 ) -> list[TrendRow]:
-    """Rank candidate repos by recent star activity."""
+    """Rank candidate repos by recent star activity.
+
+    ``complete_only`` drops rows whose selected window is not backed by
+    complete star history. It is applied after ranking and before
+    ``min_gain``/``limit``, so the survivors keep their order and the counts the
+    caller shows stay honest.
+    """
     if window not in WINDOWS_DAYS:
         raise ValueError(f"window must be one of {WINDOWS_DAYS}, got {window!r}")
     if sort not in SORTS:
@@ -414,6 +454,8 @@ def get_trending(
         for repo in repos
     ]
     rows = _sorted_rows(rows, sort, window)
+    if complete_only:
+        rows = [r for r in rows if window_is_complete(r, window)]
     rows = [r for r in rows if r.gain(window) >= min_gain]
     if limit is not None:
         rows = rows[:limit]
@@ -421,6 +463,13 @@ def get_trending(
 
 
 LEADERBOARD_CATEGORIES: tuple[str, ...] = ("language", "keyword")
+
+# The plural spellings the UI and the CLI accept for ``category``. One owner, so
+# the form, the 400 message, and the CLI flag cannot disagree about them.
+LEADERBOARD_CATEGORY_KEYS: dict[str, str] = {
+    "languages": "language",
+    "keywords": "keyword",
+}
 
 
 def _leaderboard_groups(

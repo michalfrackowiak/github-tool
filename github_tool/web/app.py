@@ -27,6 +27,7 @@ from ..db import Database
 from ..export import REPO_COLUMNS, TREND_COLUMNS, TREND_RATE_FIELDS, to_csv, to_markdown
 from ..github import GitHubClient, GitHubError, OfflineError
 from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
+from ..trends import LEADERBOARD_CATEGORY_KEYS
 from ..links import generate_links
 from ..models import Repo, TrendRow
 from ..search_history import normalize_search_params, record_best_effort
@@ -429,11 +430,26 @@ LEADERBOARD_COLUMNS = (
 # The plural form of ``/trends``' window: several boards per page instead of
 # one ranking. Keys map to WINDOW_DAYS values exactly like ``/trends`` does.
 LEADERBOARD_PERIOD_KEYS: dict[str, int] = dict(WINDOW_DAYS)
-LEADERBOARD_CATEGORY_KEYS: dict[str, str] = {
-    "languages": "language",
-    "keywords": "keyword",
-}
 LEADERBOARD_TOP_OPTIONS: tuple[int, ...] = (5, 10, 25, 50)
+
+# One-click filter presets above the ``/trends`` toolbar. Every value comes from
+# the keyword map, so a chip can never name a keyword or language the form does
+# not offer; a preset only fills keyword, language, and window, which the
+# existing filters and export URLs already implement.
+TREND_PRESETS: tuple[dict[str, str], ...] = (
+    {"label": "AI · Python · 7d", "keyword": "llm", "language": "Python", "window": "7d"},
+    {"label": "Systems · Rust · 30d", "keyword": "db", "language": "Rust", "window": "30d"},
+    {"label": "Web · TypeScript · 30d", "keyword": "api", "language": "TypeScript", "window": "30d"},
+    {"label": "All · All · today", "keyword": "", "language": "", "window": "today"},
+)
+
+# Window-only shortcuts, so a user can jump between today/this week/this month
+# without re-picking the keyword and language they just chose.
+WINDOW_SHORTCUTS: tuple[tuple[str, str], ...] = (
+    ("today", "Today"),
+    ("7d", "This week"),
+    ("30d", "This month"),
+)
 
 
 def _split_csv_param(request: Request, key: str) -> list[str]:
@@ -479,18 +495,6 @@ def _leaderboard_category_keys(request: Request, *, strict: bool) -> list[str] |
         elif strict:
             return None
     return valid or ["languages"]
-
-
-def _window_is_complete(row: TrendRow, window: int) -> bool:
-    """Whether a window is backed by complete star history.
-
-    Mirrors ``TrendRow``'s own rule (``has_data`` when the engine tracked it,
-    otherwise any window present in ``gains``) so the page and the export agree
-    on which gains are partial rather than a full window's worth.
-    """
-    if row.has_data is None:
-        return window in row.gains
-    return bool(row.has_data.get(window, False))
 
 
 def _invalid_leaderboard_param(
@@ -539,7 +543,7 @@ def _leaderboard_sections(
     category the user cannot fill comes last instead of pushing real ones off
     the screen.
     """
-    from ..trends import leaderboards
+    from ..trends import leaderboards, window_is_complete
 
     periods = [LEADERBOARD_PERIOD_KEYS[key] for key in period_keys]
     sections: list[dict[str, Any]] = []
@@ -576,7 +580,7 @@ def _leaderboard_sections(
                     "rank": rank,
                     "repo": row.repo,
                     "gain": row.gain(days),
-                    "complete": _window_is_complete(row, days),
+                    "complete": window_is_complete(row, days),
                 }
                 for rank, row in (board["entries"] if board else [])
             ]
@@ -928,6 +932,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         active_within = _optional_int_param(request, "active_within")
         min_gain = _optional_int_param(request, "min_gain")
         limit = _int_param(request, "limit", 100, 1, 500)
+        # Opt-in, exactly like the rate columns: an incomplete window still
+        # shows its observed gain, it just is not a full window's worth.
+        complete_only = request.query_params.get("complete") == "1"
         error = None
         rows: list[TrendRow] = []
         try:
@@ -945,6 +952,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 keyword=keyword,
                 min_gain=min_gain if min_gain is not None else 0,
                 limit=limit,
+                complete_only=complete_only,
             )
         except ValueError as exc:
             error = str(exc)
@@ -972,6 +980,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             params["archived"] = "1"
         if include_forks:
             params["forks"] = "1"
+        if complete_only:
+            params["complete"] = "1"
         if max_fork_ratio is not None:
             params["max_fork_ratio"] = max_fork_ratio
         if active_within is not None:
@@ -980,6 +990,37 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_csv = f"/export.csv?trends=1&{qs}"
         export_md = f"/export.md?trends=1&{qs}"
         export_json = f"/export.json?trends=1&{qs}"
+        # Quick picks are plain links over the same filters, so they cost no
+        # extra ranking work and no extra export logic. A preset is "active"
+        # when the current selection is exactly what it sets.
+        presets = [
+            {
+                "label": preset["label"],
+                "url": "/trends?"
+                + _qs(
+                    {
+                        "keyword": preset["keyword"],
+                        "language": preset["language"],
+                        "window": preset["window"],
+                    }
+                ),
+                "active": (
+                    (keyword or "") == preset["keyword"]
+                    and (language or "") == preset["language"]
+                    and window_key == preset["window"]
+                ),
+            }
+            for preset in TREND_PRESETS
+        ]
+        window_links = [
+            {
+                "key": key,
+                "label": label,
+                "url": "/trends?" + _qs({**params, "window": key}),
+                "active": window_key == key,
+            }
+            for key, label in WINDOW_SHORTCUTS
+        ]
         return templates.TemplateResponse(
             request,
             "trends.html",
@@ -991,6 +1032,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 window_key=window_key,
                 sort=sort,
                 rates=rates,
+                complete_only=complete_only,
+                presets=presets,
+                window_links=window_links,
                 language=language,
                 min_stars=min_stars,
                 license_name=license_name,
@@ -1409,12 +1453,18 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 keyword=request.query_params.get("keyword") or None,
                 min_gain=_optional_int_param(request, "min_gain") or 0,
                 limit=_int_param(request, "limit", 1000, 1, 5000),
+                complete_only=request.query_params.get("complete") == "1",
             )
             # Whatever the page's export links carry, this implements: with
             # rates=1 the per-day columns are populated, without it they stay
-            # empty rather than guessed.
+            # empty rather than guessed; with complete=1 the same incomplete
+            # rows the page drops are dropped here too.
             rates = request.query_params.get("rates") == "1"
-            return _trend_export_rows(rows, window, rates), f"Trending {window_key}", TREND_COLUMNS
+            return (
+                _trend_export_rows(rows, window, rates),
+                f"Trending {window_key}",
+                TREND_COLUMNS,
+            )
         if request.query_params.get("leaderboards") == "1":
             # Same parse, same ranking call, same shaping as the page: an
             # unrecognised value is dropped here (never a 500) and the page

@@ -14,8 +14,9 @@
 | 4 | Trending discovery hints | GitHub Trending HTML collector fetched 15 Python repos; GraphQL `repo_stats` enriched and stored all 15 |
 | 6 | Extraction | 60 READMEs → 190 commands, 727 hardware rows (154 numeric); 190/190 command lines matched their source line; all 190 commands semantically reviewed |
 | 6 | Manifest hints | Live `extract --manifests` stored 31 dependency hints and 1 Docker image for `Graphify-Labs/graphify` |
-| 7 | Tests / scheduler / logging | 257 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
-| 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (257 tests, 88.29% coverage) |
+| 7 | Tests / scheduler / logging | 347 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
+| 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (347 tests, 89.54% coverage) |
+| 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (347 tests, 89.54% coverage) |
 
 ## Phase 1 — links
 
@@ -93,7 +94,7 @@ See [`extraction-validation.md`](extraction-validation.md) for method and limita
 
 ## Phase 7 — hardening
 
-- Pytest suite: **257 tests pass, 0 skipped/xfailed**. Coverage includes recorded-style API fixtures with `httpx.MockTransport` (304 reuse, 429 backoff, `Retry-After`, GraphQL errors, OSS Insight unavailable, Trending HTML parsing), CLI, web UI, planner, crawler resume, trends, extraction, export, scheduler, and logging redaction, plus regressions for every reviewer finding listed in [`review-fixes.md`](review-fixes.md).
+- Pytest suite: **347 tests pass, 0 skipped/xfailed**. Coverage includes recorded-style API fixtures with `httpx.MockTransport` (304 reuse, 429 backoff, `Retry-After`, GraphQL errors, OSS Insight unavailable, Trending HTML parsing), CLI, web UI, planner, crawler resume, trends, extraction, export, scheduler, and logging redaction, plus regressions for every reviewer finding listed in [`review-fixes.md`](review-fixes.md).
 - `github_tool/logging.py` redacts the token and `Authorization: Bearer` values; `httpx`/`httpcore` loggers are quieted at default verbosity.
 - `schedule --format cron|systemd|github-actions` prints copy-pasteable snippets. The Actions variant restores the SQLite database with `actions/cache` and uses a PAT secret.
 - Token hygiene: tokens come only from the environment, are excluded from `Settings.__repr__`, never appear in URLs, and are not printed by the validator.
@@ -114,6 +115,28 @@ See [`extraction-validation.md`](extraction-validation.md) for method and limita
 - `EXPLAIN QUERY PLAN` on the bulk trend queries shows both use the existing `(repo_id, day)` primary-key indexes, so no redundant index was added.
 - The final reviewer pass found one local-search inconsistency: the archived/fork checkboxes were parsed but not passed to `Database.list_repos` in the language-browse path. Fixed with a regression test.
 
+## Phase 13 — leaderboards, velocity rates, and extended filters (run 2026-11-29, offline TestClient)
+
+Offline `TestClient` checks against the live index (29,666 repos, `Settings(offline=True)`, same process). The suite stats come from the final Phase 13 verification run (347 tests, 89.54% coverage).
+
+| Check | Result |
+|---|---|
+| `/trends` | 200 (100 rows) |
+| `/trends?window=today&complete=1` | 200 (0 rows: nothing has a complete 1-day window yet) |
+| `/leaderboards` | 200 (14 boards) |
+| `/leaderboards?categories=keywords` | 200 (10 boards) |
+| `/leaderboards?periods=60d` | 400 — "period: '60d'. Valid values: today, 7d, 30d, 90d, 365d" |
+| `/leaderboards?categories=langs` | 400 — "category: 'langs'. Valid values: languages, keywords" |
+| `/trends?window=30d&rates=1` | 200, all three rate headers (`+/day (1d)`, `+/week (7d)`, `+/month (30d)`) present |
+| `/export.csv` linked from the rates page | 200, `per_day_1d/per_day_7d/per_day_30d` in the header |
+| `/trends?window=30d&complete=1` page vs its `/export.json` link | identical row sets (both 0 rows here) |
+
+Measured timings on the live index (SQLite read cache warm, no crawl running during the measurement): `/trends` 2.2s, `/trends?window=today&complete=1` 1.8s, `/leaderboards` 1.9s, `/leaderboards?categories=keywords` 1.9s, `/trends?window=30d&rates=1` 1.9s, `/export.csv` (rates) 1.8s. Both refusals answered in ~0.02s because no ranking runs before validation.
+
+- The `leaderboards` CLI printed its grouped tables (14 category blocks, one table per period) against the same index, and `leaderboards --categories keywords --periods today,7d --top 5 --json` returned 100 rows that are byte-for-byte the `/export.json?leaderboards=1&categories=keywords&periods=today,7d&top=5` payload, with keys `category, period, rank, full_name, url, language, stars, gain, complete`.
+- The quick-pick chips were checked in the test suite (every preset's keyword slug/language/window resolves and renders 200), which is where they belong: on this live index `complete=1` filters everything out, so a hand-check of a preset's *result* row would have shown an empty table either way.
+- Suite as shipped: **347 tests pass, 0 skipped/xfailed; 89.54% coverage**, `ruff check .` clean.
+
 ## Phase 9 — search parity and activity signal
 
 - Web search now exposes the same "Match README text" option as the CLI/crawl `--in-readme` flag; the qualifier is added to API-source queries and preserved in sort/export links.
@@ -132,7 +155,7 @@ GitHub excludes forks from repository search unless `fork:true` is added (confir
 - The worker calls the same `Crawler.run()` as the CLI and writes through the app's `Database` path, so `Crawler._store_repo()` upsert(s) each discovered repo immediately (deduped by numeric GitHub ID). `CrawlSummary` now reports inserted, updated, and README counts. The crawler reports its run id to the job as soon as the run is created, the worker heartbeats every 60 seconds, and setup/dispatch failures are persisted as job errors. Stale jobs are reaped at startup and claim time so a killed worker cannot permanently block the single-flight slot.
 - Verified offline with `TestClient`: history auto-save/replay/clear, offline and busy rejections, job status flow, and a fake worker that writes a repo through the app database before the job completes.
 - A live bounded crawl was also driven through `POST /crawl` against a temporary DB using a one-keyword/one-language smoke profile: HTTP 303 to a job, then status `paused` (expected because only 1 of 2 planned slices was allowed), `pages_fetched=1`, `repos_seen=62`, `repos_inserted=62`, `error=null`, and 62 repos plus one keyword link present in SQLite. The token was read from `gh auth token` inside that process and never printed. The same crawler path was validated at full scale earlier by run `bfa59f1029f54b479728ee9db6c625ef` (`ai` profile, 173/173 slices, 9,538 repos inserted, 9,574 READMEs fetched); no second DB writer was introduced.
-- Suite: **257 tests pass, 0 skipped/xfailed; 88.29% coverage**.
+- Suite: **347 tests pass, 0 skipped/xfailed; 89.54% coverage**.
 
 ## Remaining operator actions
 

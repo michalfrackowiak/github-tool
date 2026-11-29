@@ -595,3 +595,72 @@ def test_search_export_links_only_carry_params_the_export_implements(db, setting
         assert "limit=25" in href
         assert client.get(href).status_code == 200
     assert "acme/vector-store" in client.get(hrefs[0]).text
+
+def test_trends_export_links_carry_only_params_the_export_implements(db, settings, make_repo):
+    """Filter parity for /trends: what the buttons carry, the export honors."""
+    today = utc_today()
+    db.upsert_repo(make_repo(990, "acme/complete-30", stars=1000, license="MIT"))
+    db.upsert_repo(make_repo(991, "acme/partial-30", stars=900, license="MIT"))
+    db.save_star_days(990, [StarDay(today - timedelta(days=o), 10) for o in range(30)])
+    # Only 7 of the 30 days: a larger observed gain, but not a full window.
+    db.save_star_days(991, [StarDay(today - timedelta(days=o), 60) for o in range(7)])
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    page = client.get(
+        "/trends?window=30d&complete=1&rates=1&min_gain=0&limit=10"
+        "&archived=1&forks=1&max_fork_ratio=1&active_within=3650"
+    )
+    assert page.status_code == 200
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
+    ]
+    assert hrefs, "trend export buttons must stay linked"
+    implemented = {
+        "trends", "window", "sort", "language", "min_stars", "license", "keyword",
+        "min_gain", "limit", "rates", "complete", "archived", "forks",
+        "max_fork_ratio", "active_within",
+    }
+    for href in hrefs:
+        params = [part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")]
+        assert set(params) <= implemented, href
+        assert "complete=1" in href
+        assert "rates=1" in href
+        assert client.get(href).status_code == 200
+    csv_body = client.get(
+        next(href for href in hrefs if href.startswith("/export.csv?"))
+    ).text
+    assert "acme/complete-30" in csv_body
+    assert "acme/partial-30" not in csv_body
+    # The rates the page shows are the columns the export returns.
+    assert csv_body.splitlines()[0].split(",")[-5:] == [
+        "per_day_1d", "per_day_7d", "per_day_30d", "is_new", "license",
+    ]
+
+
+def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings, make_repo):
+    """The incomplete-data-last invariant survives the complete=1 filter."""
+    today = utc_today()
+    strong = make_repo(992, "acme/strong", stars=1000)
+    weak = make_repo(993, "acme/weak", stars=500)
+    partial = make_repo(994, "acme/partial", stars=900)
+    for repo in (strong, weak, partial):
+        db.upsert_repo(repo)
+    db.save_star_days(strong.id, [StarDay(today - timedelta(days=o), 10) for o in range(30)])
+    db.save_star_days(weak.id, [StarDay(today - timedelta(days=o), 5) for o in range(30)])
+    # The biggest observed gain of the three, but only 7 of the 30 days.
+    db.save_star_days(partial.id, [StarDay(today - timedelta(days=o), 60) for o in range(7)])
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    def names(query: str) -> list[str]:
+        body = client.get(query).text
+        return re.findall(r'<a href="/repo/[^"]+"><strong>([^<]+)</strong></a>', body)
+
+    full = names("/trends?window=30d&min_stars=0")
+    assert full == ["acme/partial", "acme/strong", "acme/weak"]
+
+    filtered = names("/trends?window=30d&min_stars=0&complete=1")
+    assert filtered == ["acme/strong", "acme/weak"]
+
+    payload = client.get("/export.json?trends=1&window=30d&min_stars=0&complete=1").json()
+    assert [row["full_name"] for row in payload["rows"]] == filtered

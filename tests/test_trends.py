@@ -8,7 +8,7 @@ import pytest
 
 from github_tool import trends
 from github_tool.db import Database
-from github_tool.github import OssInsightResult
+from github_tool.github import GitHubError, OssInsightResult
 from github_tool.models import Repo, StarDay, TrendRow
 
 
@@ -345,6 +345,41 @@ def test_get_trending_limit_is_applied_after_ranking(db):
     assert [r.repo.id for r in rows] == [rising.id]
 
 
+def test_complete_only_drops_partial_rows_before_min_gain_and_limit(db):
+    """The toggle filters, it does not re-rank, and the caps still count what
+    the user sees rather than what was dropped."""
+    complete = make_repo(180, "acme/complete-30", stars=1000)
+    weak = make_repo(182, "acme/weak-30", stars=500)
+    partial = make_repo(181, "acme/partial-30", stars=900)
+    for repo in (complete, weak, partial):
+        db.upsert_repo(repo)
+    seed_daily(db, complete.id, {offset: 10 for offset in range(30)})  # +300
+    seed_daily(db, weak.id, {offset: 5 for offset in range(30)})  # +150
+    # Only 7 of the 30 days: the biggest observed gain, but not a full window.
+    seed_daily(db, partial.id, {offset: 60 for offset in range(7)})  # +420 observed
+
+    full = trends.get_trending(db, window=30, min_stars=0, today=TODAY)
+    assert [r.repo.id for r in full] == [partial.id, complete.id, weak.id]
+
+    rows = trends.get_trending(db, window=30, min_stars=0, complete_only=True, today=TODAY)
+
+    # The survivors keep the order they already had: the filter drops, it does
+    # not re-rank.
+    assert [r.repo.id for r in rows] == [complete.id, weak.id]
+    # Applied before the caps, so the counted rows are the ones actually shown.
+    capped = trends.get_trending(
+        db, window=30, min_stars=0, complete_only=True, limit=1, today=TODAY
+    )
+    assert [r.repo.id for r in capped] == [complete.id]
+    floored = trends.get_trending(
+        db, window=30, min_stars=0, complete_only=True, min_gain=200, today=TODAY
+    )
+    assert [r.repo.id for r in floored] == [complete.id]
+    assert trends.get_trending(
+        db, window=30, min_stars=0, complete_only=True, min_gain=400, today=TODAY
+    ) == []
+
+
 # ------------------------------------------------------------------ filtering
 def test_candidate_and_trending_filters(db):
     normal = make_repo(70, "acme/normal", stars=100)
@@ -489,6 +524,56 @@ def test_take_snapshots_ignores_missing_repos_and_duplicates(db):
 
     assert stored == 1
     assert client.chunks == [[repo.full_name]]
+
+
+class VanishingRepoClient(FakeSnapshotClient):
+    """One name no longer resolves, so GitHub fails the whole GraphQL batch."""
+
+    def __init__(self, repos: dict[str, Repo], missing: str):
+        super().__init__(repos)
+        self.missing = missing
+
+    def repo_stats(self, full_names):
+        names = list(full_names)
+        if self.missing in names:
+            message = (
+                "GraphQL error: [{'type': 'NOT_FOUND', 'path': ['r0'], "
+                "'message': \"Could not resolve to a Repository with the name '"
+                + self.missing
+                + "'.\"}]"
+            )
+            raise GitHubError(message)
+        return [self.repos[name] for name in names if name in self.repos]
+
+
+def test_take_snapshots_drops_repos_github_can_no_longer_resolve(db):
+    repos = {}
+    for index in range(5):
+        repo = make_repo(1200 + index, f"acme/gone{index}", stars=100)
+        db.upsert_repo(repo)
+        repos[repo.full_name] = repo
+
+    client = VanishingRepoClient(repos, missing="acme/gone2")
+    stored = trends.take_snapshots(
+        db, client, [1200, 1201, 1202, 1203, 1204], today=TODAY, batch_size=100
+    )
+
+    # Four repos are snapshotted; the vanished one is skipped, not fatal.
+    assert stored == 4
+    assert db.snapshot_count(1200) == 1
+    assert db.snapshot_count(1202) == 0
+
+
+def test_take_snapshots_still_propagates_other_graphql_errors(db):
+    repo = make_repo(1300, "acme/batch", stars=100)
+    db.upsert_repo(repo)
+
+    class RateLimitedClient(FakeSnapshotClient):
+        def repo_stats(self, full_names):
+            raise GitHubError("GraphQL error: rate limit exceeded", status=403)
+
+    with pytest.raises(GitHubError):
+        trends.take_snapshots(db, RateLimitedClient({repo.full_name: repo}), today=TODAY)
 
 
 # ---------------------------------------------------------------- discovery
