@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import html
+from pathlib import Path
 import re
 
 import pytest
@@ -17,6 +18,11 @@ from github_tool.web.app import create_app, run_crawl_job
 
 def _today():
     return datetime.now(timezone.utc).date()
+
+
+def _plain_text(markup: str) -> str:
+    """Visible text only: drop tags and collapse whitespace."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", markup))
 
 
 class FakeClient:
@@ -783,3 +789,538 @@ def test_trends_table_scrolls_horizontally_on_small_screens(web, db, make_repo):
 
     assert '<div class="table-scroll">' in response.text
     assert response.text.index('<div class="table-scroll">') < response.text.index("<table>")
+
+def test_local_search_reports_indexed_matches_not_per_language(web, db, make_repo):
+    db.upsert_repo(make_repo(910, "acme/index-a", language="Python"))
+    db.upsert_repo(make_repo(911, "acme/index-b", language="Python"))
+    db.upsert_repo(make_repo(912, "acme/index-c", language="Python"))
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local&limit=1")
+
+    assert response.status_code == 200
+    assert "acme/index-a" in response.text
+    assert "acme/index-b" not in response.text
+    text = _plain_text(response.text)
+    assert "1 shown of 3 indexed matches" in text
+    assert "per-language matches reported" not in text
+    # Local results are counted over the index, not reported per language.
+    assert "Python: 3" not in text
+
+
+def test_api_single_language_search_reports_total_matches(web, db, make_repo):
+    repos = [make_repo(920 + i, f"acme/api-count-{i}", stars=300 - i * 10) for i in range(3)]
+
+    class PagedClient(FakeClient):
+        def search_repositories(self, query, **kwargs):
+            self.search_calls.append((query, kwargs))
+            per_page = kwargs.get("per_page", 100)
+            return SearchPage(
+                items=list(self.repos[:per_page]),
+                total_count=len(self.repos),
+                rate_limit=RateLimit(limit=30, remaining=29, reset=0, resource="search"),
+            )
+
+    client = web(client=PagedClient(repos=repos))
+
+    response = client.get("/search?keyword=rag&source=api&language=Python&limit=1")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "1 shown of 3 matches" in text
+    assert "indexed matches" not in text
+
+
+def test_save_panel_is_hidden_when_api_search_fails(web):
+    client = web(client=FailingClient())
+
+    response = client.get("/search?keyword=rag&source=api")
+
+    assert response.status_code == 200
+    assert "search unavailable" in response.text
+    assert "Save this search" not in response.text
+    assert 'action="/saved"' not in response.text
+    assert "Nothing to save yet" in response.text
+
+
+def test_save_panel_is_hidden_when_a_search_returns_nothing(web):
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=api")
+
+    assert response.status_code == 200
+    assert "No results yet." in response.text
+    assert "Save this search" not in response.text
+    assert 'action="/saved"' not in response.text
+    assert "Nothing to save yet" in response.text
+
+
+def test_save_form_carries_limit_and_readme_query(web, db, make_repo):
+    db.upsert_repo(
+        make_repo(
+            940,
+            "acme/mcp-hit",
+            description="mcp server",
+            readme_text="MCP server install guide",
+        )
+    )
+    client = web(client=FakeClient())
+
+    page = client.get(
+        "/search?keyword=mcp&source=local&in_readme=1&readme_q=MCP&limit=10&min_stars=0"
+    ).text
+
+    assert "acme/mcp-hit" in page
+    form = page.split('action="/saved"', 1)[1].split("</form>", 1)[0]
+    for control in ("keyword", "window", "source", "sort", "q", "limit"):
+        assert f'name="{control}"' in form
+    assert 'value="10"' in form  # limit is no longer dropped
+    assert 'name="readme_q"' in form
+    assert 'value="MCP"' in form
+    assert 'name="in_readme"' in form
+
+
+def test_saved_search_round_trips_limit_and_readme_query(web):
+    client = web(client=FakeClient())
+
+    response = client.post(
+        "/saved",
+        data={
+            "name": "mcp readme ten",
+            "keyword": "mcp",
+            "window": "7d",
+            "source": "local",
+            "in_readme": "1",
+            "readme_q": "MCP",
+            "limit": "10",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    saved = client.get("/saved").text
+    # Stored as chips, one per parameter.
+    assert re.search(r"<b>limit</b><span class=\"sep\">:</span>\s*10", saved)
+    assert re.search(r"<b>readme_q</b><span class=\"sep\">:</span>\s*MCP", saved)
+    # The stored definition replays onto /search with nothing dropped.
+    assert "limit=10" in saved
+    assert "readme_q=MCP" in saved
+    assert "in_readme=1" in saved
+
+
+# ---------------------------------------------------------------------------
+# Round 3 (plan subtasks 5.4-5.9): frontend correctness and polish.
+# ---------------------------------------------------------------------------
+
+
+def _nav_link(markup: str, href: str) -> str:
+    """The opening tag of the topbar link pointing at ``href``."""
+    match = re.search(r'<a href="%s"[^>]*>' % re.escape(href), markup)
+    assert match is not None, f"no nav link to {href}"
+    return match.group(0)
+
+
+def test_trends_invalid_window_is_rejected_instead_of_coerced(web):
+    client = web(client=FakeClient())
+
+    response = client.get("/trends?window=60d")
+
+    # A window the form cannot select is refused, not silently downgraded to 7
+    # days while the select still claims "Today".
+    assert response.status_code == 400
+    text = _plain_text(response.text)
+    assert "Unknown trend window" in text
+    assert "60d" in text
+    for key in ("today", "7d", "30d", "90d", "365d"):
+        assert key in text
+
+
+def test_repo_page_highlights_no_nav_item(web, db, make_repo):
+    db.upsert_repo(make_repo(230, "acme/detail-page"))
+    client = web(client=FakeClient())
+
+    response = client.get("/repo/acme/detail-page")
+
+    assert response.status_code == 200
+    # A detail page is not any of the list pages, so nothing is "current".
+    assert response.text.count('aria-current="page"') == 0
+    search_nav = _nav_link(response.text, "/search?keyword=rag&window=30d")
+    assert "active" not in search_nav
+    assert "aria-current" not in search_nav
+
+
+def test_topbar_marks_the_current_page_for_assistive_tech(web):
+    client = web(client=FakeClient())
+
+    home = client.get("/").text
+    assert 'aria-current="page"' in _nav_link(home, "/")
+    for href in ("/trends", "/saved", "/crawl"):
+        assert "aria-current" not in _nav_link(home, href), href
+
+    trends = client.get("/trends?window=7d").text
+    assert 'aria-current="page"' in _nav_link(trends, "/trends")
+    assert "aria-current" not in _nav_link(trends, "/")
+
+    search = client.get("/search?keyword=rag&source=local").text
+    assert 'aria-current="page"' in _nav_link(search, "/search?keyword=rag&window=30d")
+    assert "aria-current" not in _nav_link(search, "/trends")
+
+
+def test_pages_have_skip_link_landmark_and_scoped_headers(web, db, make_repo):
+    readme = "## Install\n\n```bash\npip install demo\n```\n"
+    db.upsert_repo(make_repo(231, "acme/scoped", stars=100, readme_text=readme))
+    client = web(client=FakeClient())
+
+    page = client.get("/").text
+    # The skip link comes first in the body and points at the main landmark.
+    assert page.split("<body>", 1)[1].lstrip().startswith('<a class="skip" href="#main">')
+    assert "<main id=\"main\">" in page
+
+    for path in ("/trends?window=7d&min_stars=0", "/search?keyword=rag&source=local", "/repo/acme/scoped"):
+        body = client.get(path).text
+        assert '<th scope="col">' in body, path
+        assert "<th>" not in body, path
+
+
+def test_crawl_countdown_is_announced(web):
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+    job_id = client.post(
+        "/crawl", data={"profile": "ai"}, follow_redirects=False
+    ).headers["location"].split("job=")[1]
+
+    page = client.get(f"/crawl?job={job_id}").text
+
+    assert 'id="refresh-countdown" aria-live="polite"' in page
+
+
+def test_style_css_wraps_long_values_and_supports_keyboard_skip():
+    css = (
+        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "static" / "style.css"
+    ).read_text(encoding="utf-8")
+
+    assert ".mono, .param, td code { overflow-wrap: anywhere; }" in css
+    assert ".skip:focus { left: 0; }" in css
+    assert ".button.small, button.small { min-height: 44px; }" in css
+    # A nowrap chip would ignore the wrap rule above.
+    assert "white-space: nowrap" not in re.search(r"\.param \{[^}]*\}", css).group(0)
+
+
+def test_saved_page_renders_history_timestamps_relatively(web, db):
+    now = datetime.now(timezone.utc)
+    db.record_search({"keyword": "rag"}, source="local", result_count=1)
+    db.record_search({"keyword": "mcp"}, source="api", result_count=2)
+    db.record_search({"keyword": "llm"}, source="local", result_count=3)
+    stamps = [
+        (now - timedelta(hours=3)).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        (now - timedelta(days=1)).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "2020-01-01T00:00:00Z",
+    ]
+    with db.connect() as conn:
+        for row_id, stamp in zip((1, 2, 3), stamps):
+            conn.execute("UPDATE search_history SET created_at=? WHERE id=?", (stamp, row_id))
+
+    page = web(client=FakeClient()).get("/saved").text
+
+    assert "3 hours ago" in page
+    assert "yesterday" in page
+    assert "2020-01-01" in page
+    for stamp in stamps:
+        assert stamp not in page
+
+
+def test_relativetime_filter_survives_missing_and_odd_values():
+    from github_tool.web.app import _relative_time
+
+    assert _relative_time(None) == ""
+    assert _relative_time("") == ""
+    assert _relative_time("   ") == ""
+    # Unparseable text is passed through instead of being guessed at.
+    assert _relative_time("not-a-timestamp") == "not-a-timestamp"
+
+    def stamp(offset: timedelta) -> str:
+        return (datetime.now(timezone.utc) - offset).isoformat(timespec="seconds").replace(
+            "+00:00", "Z"
+        )
+
+    assert _relative_time(stamp(timedelta(minutes=5))) == "5 minutes ago"
+    assert _relative_time(stamp(timedelta(hours=3))) == "3 hours ago"
+    assert _relative_time(stamp(timedelta(days=1))) == "yesterday"
+    assert _relative_time(stamp(timedelta(days=4))) == "4 days ago"
+    assert _relative_time("2020-01-01T00:00:00Z") == "2020-01-01"
+    # Clock skew shows the date rather than a nonsense "in -N hours".
+    future = (
+        datetime.now(timezone.utc) + timedelta(days=2)
+    ).isoformat(timespec="seconds").replace("+00:00", "Z")
+    assert _relative_time(future) == future[:10]
+
+
+def test_trends_export_links_omit_unset_filters(web, db, make_repo):
+    db.upsert_repo(make_repo(240, "acme/clean-links", stars=500), keyword="rag")
+    client = web(client=FakeClient())
+
+    page = client.get("/trends?window=7d&sort=hot_new&keyword=rag&limit=10").text
+
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page)
+    ]
+    assert hrefs, "trend export buttons must stay linked"
+    for href in hrefs:
+        # An unset min_gain no longer rides along as a filter nobody applied.
+        assert "min_gain" not in href
+        # The filters the user did apply still reach the export.
+        assert "window=7d" in href
+        assert "sort=hot_new" in href
+        assert "keyword=rag" in href
+        assert "limit=10" in href
+        assert client.get(href).status_code == 200
+
+
+def test_saved_trends_replay_link_says_what_it_drops(web):
+    client = web(client=FakeClient())
+    client.post(
+        "/saved",
+        data={
+            "name": "explained replay",
+            "keyword": "rag",
+            "window": "7d",
+            "source": "local",
+            "q": "reranker",
+        },
+        follow_redirects=False,
+    )
+
+    page = client.get("/saved").text
+    match = re.search(r'<a class="button small" href="(/trends\?[^"]+)"\s+title="([^"]+)"', page)
+    assert match is not None, "the Trends replay link must explain itself"
+    title = match.group(2)
+    for dropped in ("q", "keyword", "source"):
+        assert dropped in title
+    assert client.get(html.unescape(match.group(1))).status_code == 200
+
+
+def test_search_page_says_the_search_was_recorded(web, db, make_repo):
+    db.upsert_repo(
+        make_repo(232, "acme/recorded", description="rag", language="Python", stars=100)
+    )
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local&language=Python")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "Recorded in your search history" in text
+    assert '<a href="/saved">view on Saved</a>' in response.text
+    assert len(db.list_search_history()) == 1
+
+
+def test_history_hint_is_omitted_when_the_write_fails(web, db, make_repo, monkeypatch):
+    db.upsert_repo(
+        make_repo(233, "acme/recorded", description="rag", language="Python", stars=100)
+    )
+
+    def broken_history(*args, **kwargs):
+        raise RuntimeError("history storage unavailable")
+
+    monkeypatch.setattr(db, "record_search", broken_history)
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local&language=Python")
+
+    assert response.status_code == 200
+    assert "acme/recorded" in response.text
+    assert "Recorded in your search history" not in response.text
+
+
+def test_crawl_empty_state_shows_the_next_command(web):
+    client = web(client=FakeClient())
+
+    page = client.get("/crawl").text
+
+    assert "No crawl has run yet." in page
+    assert "<pre><code>python -m github_tool crawl --profile ai</code></pre>" in page
+
+
+def test_api_search_empty_state_offers_a_local_crawl(web):
+    client = web(client=FakeClient())
+
+    page = _plain_text(client.get("/search?keyword=rag&source=api").text)
+
+    assert "No results yet." in page
+    assert "Lower Min stars" in page
+    assert "python -m github_tool crawl --profile ai" in page
+
+
+def test_local_search_empty_state_keeps_its_index_hint(web):
+    client = web(client=FakeClient())
+
+    page = _plain_text(client.get("/search?keyword=rag&source=local").text)
+
+    assert "No results yet." in page
+    assert "python -m github_tool crawl --profile ai" in page
+    assert "Lower Min stars" not in page
+
+
+def test_repo_page_empty_readme_shows_the_extract_command(web, db, make_repo):
+    db.upsert_repo(make_repo(234, "acme/no-readme"))
+    client = web(client=FakeClient())
+
+    page = client.get("/repo/acme/no-readme").text
+
+    assert "README not fetched yet." in page
+    assert "python -m github_tool extract --fetch-missing" in page
+    assert "Open this page online" not in page
+
+
+# --------------------------------------------------------------------------- #
+# Subtask 5, items 5.6 and 5.8: crawl outcome feedback and copy affordances
+# --------------------------------------------------------------------------- #
+
+
+def _finished_crawl_job(db, job_id: str = "outcome-job", **summary_fields) -> None:
+    assert db.claim_crawl_job(job_id, "ai", {"profile": "ai"}) is not None
+    summary = {
+        "run_id": "run-outcome-000001",
+        "profile": "ai",
+        "status": "completed",
+        "slices_total": 2,
+        "slices_done": 2,
+        "pages_fetched": 6,
+        "repos_seen": 68,
+        "repos_inserted": 23,
+        "repos_updated": 45,
+        "readmes_fetched": 212,
+        "readmes_not_modified": 0,
+        "error": None,
+    }
+    summary.update(summary_fields)
+    db.update_crawl_job(
+        job_id,
+        status="completed",
+        phase="done",
+        summary=summary,
+        finished_at="2026-11-29T12:00:00Z",
+    )
+
+
+def test_crawl_page_reports_what_a_finished_job_produced(web, db, make_repo):
+    for repo_id in (701, 702, 703):
+        db.upsert_repo(make_repo(repo_id, f"acme/outcome-{repo_id}"))
+    _finished_crawl_job(db)
+    client = web(client=FakeClient())
+
+    page = client.get("/crawl?job=outcome-job").text
+
+    text = _plain_text(page)
+    assert "23 new repos" in text
+    assert "45 updated" in text
+    assert "212 READMEs fetched" in text
+    assert "index now holds 3 repos" in text
+    assert "see what's rising" in text
+    # Counts come first, the index size last, then the jump to the ranking.
+    assert text.index("23 new repos") < text.index("index now holds") < text.index("see what's rising")
+    # The jump keeps the ranking it is talking about.
+    assert 'href="/trends?window=today&sort=hot_new&limit=25"' in page
+    assert client.get("/trends?window=today&sort=hot_new&limit=25").status_code == 200
+
+
+def test_crawl_page_omits_the_outcome_sentence_while_a_job_runs(web, db):
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+    job_id = client.post(
+        "/crawl", data={"profile": "ai"}, follow_redirects=False
+    ).headers["location"].split("job=")[1]
+
+    page = client.get(f"/crawl?job={job_id}").text
+
+    assert "index now holds" not in page
+    assert "see what's rising" not in page
+    # The live phase feedback is untouched.
+    assert "Refresh now" in page
+
+
+def test_crawl_page_offers_to_copy_the_job_id(web, db):
+    _finished_crawl_job(db, job_id="copy-job-ab12cd34")
+    client = web(client=FakeClient())
+
+    page = client.get("/crawl?job=copy-job-ab12cd34").text
+
+    assert 'data-copy="copy-job-ab12cd34"' in page
+    assert "Copy job id" in page
+    # Stated in the markup, so a missing Clipboard API is not a silent no-op.
+    assert 'title="Copy the job id to the clipboard"' in page
+    assert 'aria-label="Copy the job id to the clipboard"' in page
+
+
+def test_repo_page_copies_the_clone_line_and_the_repository_name(web, db, make_repo):
+    db.upsert_repo(make_repo(236, "acme/clonable", stars=250))
+    client = web(client=FakeClient())
+
+    page = client.get("/repo/acme/clonable").text
+
+    assert 'data-copy="git clone https://github.com/acme/clonable.git"' in page
+    assert 'data-copy="acme/clonable"' in page
+    for label in ("Copy clone command", "Copy name"):
+        assert label in page
+
+
+def test_repo_page_install_rows_carry_copy_buttons(web, db, make_repo):
+    readme = (
+        "# Demo\n\n"
+        "```bash\npip install demo\n```\n"
+        "```bash\ndocker run acme/demo\n```\n"
+    )
+    db.upsert_repo(
+        make_repo(
+            235,
+            "acme/copyable",
+            readme_text=readme,
+            description="Demo project",
+            stars=250,
+        )
+    )
+    client = web(client=FakeClient())
+
+    page = client.get("/repo/acme/copyable").text
+
+    assert 'data-copy="pip install demo"' in page
+    assert 'data-copy="docker run acme/demo"' in page
+    # One button per row, and each says what it will do without a pointer.
+    copy_buttons = re.findall(r"<button[^>]*data-copy=[^>]*>", page)
+    assert copy_buttons
+    for button in copy_buttons:
+        assert 'title="Copy ' in button
+        assert 'aria-label="Copy ' in button
+    # Two repo-level buttons plus exactly one per extracted install command.
+    commands = db.get_install_commands(db.get_repo("acme/copyable").id)
+    assert len(copy_buttons) == 2 + len(commands)
+    assert len(commands) == 2
+
+
+def test_copy_helper_is_registered_once_and_degraded_in_the_markup():
+    templates_dir = (
+        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "templates"
+    )
+    base = (templates_dir / "base.html").read_text(encoding="utf-8")
+
+    # One listener owns every [data-copy] button on every page.
+    assert base.count("addEventListener") == 1
+    assert "[data-copy]" in base
+    assert "navigator.clipboard" in base
+    assert "select and copy" in base
+    for name in ("crawl.html", "repo.html"):
+        markup = (templates_dir / name).read_text(encoding="utf-8")
+        # Templates only carry the attribute, never a second copy script.
+        assert "navigator.clipboard" not in markup
+        assert "document.addEventListener" not in markup
+        assert "data-copy=" in markup
+
+
+def test_copy_state_is_styled_in_css():
+    css = (
+        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "static" / "style.css"
+    ).read_text(encoding="utf-8")
+
+    assert ".copy[data-copied]" in css
+

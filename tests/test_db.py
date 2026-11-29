@@ -343,3 +343,54 @@ def test_claim_reaps_stale_job_before_checking_single_flight(db):
 
     assert db.get_crawl_job("old")["status"] == "failed"
     assert db.active_crawl_job()["id"] == "new"
+
+def test_list_repos_without_readme_skips_readme_text(db):
+    db.upsert_repo(_repo(1, name='acme/readme', readme_text='README body'))
+    db.upsert_repo(_repo(2, name='acme/other', readme_text='', language='Go'))
+
+    with_readme = db.list_repos(limit=10)
+    summaries = db.list_repos(limit=10, with_readme=False)
+
+    assert [r.full_name for r in with_readme] == [r.full_name for r in summaries]
+    assert with_readme[0].readme_text == 'README body'
+    # Ranking and listing only need metadata; the projection must still map a
+    # complete Repo for every other column.
+    assert summaries[0].readme_text is None
+    assert (summaries[0].stars, summaries[0].language, summaries[0].full_name) == (100, 'Python', 'acme/readme')
+
+
+def test_search_fts_ids_and_repos_by_ids(db):
+    db.upsert_repo(_repo(1, name='acme/vector-db', readme_text='vector database'))
+    db.upsert_repo(_repo(2, name='acme/http', readme_text='plain http server'))
+
+    ids = db.search_fts_ids('vector', limit=10)
+    assert ids == [1]
+
+    repos = db.repos_by_ids(ids + [999])
+    assert [r.full_name for r in repos] == ['acme/vector-db']
+    assert repos[0].readme_text == 'vector database'
+
+
+def test_count_fts_matches_honours_browse_filters(db):
+    db.upsert_repo(_repo(1, name='acme/py', readme_text='vector store', language='Python'))
+    db.upsert_repo(_repo(2, name='acme/go', readme_text='vector store', language='Go'))
+    db.upsert_repo(_repo(3, name='acme/archived', readme_text='vector store', archived=True))
+
+    assert db.count_fts_matches('vector') == 2
+    assert db.count_fts_matches('vector', languages=['Python']) == 1
+    assert db.count_fts_matches('vector', include_archived=True) == 3
+    assert db.count_fts_matches('nope') == 0
+
+
+def test_export_rows_by_ids_preserves_requested_order(db):
+    db.upsert_repo(_repo(1, name='acme/a'))
+    db.upsert_repo(_repo(2, name='acme/b'))
+
+    rows = db.export_rows_by_ids([2, 1])
+
+    assert [row['full_name'] for row in rows] == ['acme/b', 'acme/a']
+    assert set(rows[0]) == {
+        'id', 'full_name', 'url', 'description', 'language', 'stars', 'forks',
+        'license', 'created_at', 'pushed_at', 'archived', 'fork',
+    }
+    assert db.export_rows_by_ids([]) == []

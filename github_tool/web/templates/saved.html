@@ -19,7 +19,8 @@
     </div>
     <div class="actions">
       <a class="button small" href="{{ item.search_url }}">Search</a>
-      <a class="button small" href="{{ item.trends_url }}">Trends</a>
+      <a class="button small" href="{{ item.trends_url }}"
+         title="Replays this search onto the trend view. q, keyword, source, limit, in_readme and readme_q are not trend parameters, so they are dropped.">Trends</a>
       <form method="post" action="/saved/delete">
         <input type="hidden" name="name" value="{{ item.name }}">
         <button class="danger small" type="submit">Delete</button>
@@ -39,7 +40,7 @@
   <ul class="saved-list">
     {% for item in history_links %}
     <li class="card">
-      <div class="muted small">{{ item.created_at }} · {{ item.source }} · {{ item.result_count }} results</div>
+      <div class="muted small">{{ item.created_at|relativetime }} · {{ item.source }} · {{ item.result_count }} results</div>
       <div class="mono small">{{ item.replay_url }}</div>
       <div class="actions">
         <a class="button small" href="{{ item.replay_url }}">Replay</a>

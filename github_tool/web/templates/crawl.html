@@ -21,12 +21,23 @@
   {% endif %}
   {% if job.error %}<div class="banner error">{{ job.error }}</div>{% endif %}
   {% if job.status in ['queued', 'running'] %}
-  <p class="hint refresh-line">Auto-refreshing every 10 seconds · next update in <span class="countdown" id="refresh-countdown">10</span>s
+  <p class="hint refresh-line">Auto-refreshing every 10 seconds · next update in <span class="countdown" id="refresh-countdown" aria-live="polite">10</span>s
     <a class="button small" href="/crawl?job={{ job.id }}">Refresh now</a></p>
   {% else %}
   <p class="hint">Crawl {{ job.status }} — auto-refresh is off for finished jobs.</p>
   {% endif %}
-  <p><a class="button small" href="/crawl/status/{{ job.id }}">Job status JSON</a></p>
+  {% if outcome %}
+  <p class="outcome">
+    <strong>{{ outcome.inserted }} new repos</strong>, <strong>{{ outcome.updated }} updated</strong>, <strong>{{ outcome.readmes }} READMEs fetched</strong>
+    · index now holds <strong>{{ "{:,}".format(outcome.index_size) }} repos</strong>
+    <a href="/trends?window=today&sort=hot_new&limit=25">see what's rising</a>
+  </p>
+  {% endif %}
+  <p class="button-row">
+    <a class="button small" href="/crawl/status/{{ job.id }}">Job status JSON</a>
+    <button type="button" class="button small copy" data-copy="{{ job.id }}"
+      title="Copy the job id to the clipboard" aria-label="Copy the job id to the clipboard">Copy job id</button>
+  </p>
 </section>
 {% endif %}
 {% if latest %}
@@ -46,7 +57,10 @@
   {% endif %}
 </section>
 {% else %}
-<div class="empty"><p>No crawl has run yet.</p></div>
+<div class="empty">
+  <p>No crawl has run yet.</p>
+  <pre><code>python -m github_tool crawl --profile ai</code></pre>
+</div>
 {% endif %}
 
 <section class="panel">

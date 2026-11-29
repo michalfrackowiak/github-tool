@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import csv
 import hashlib
+import html
+import io
 from pathlib import Path
 import re
 
@@ -522,3 +525,59 @@ def test_get_trending_does_not_open_a_connection_per_repo(db, make_repo):
 
     # One connection for candidate selection plus one for the bulk windows.
     assert len(calls) <= 2
+
+def test_local_search_export_matches_page_rows_for_query_and_sort(db, settings, make_repo):
+    db.upsert_repo(
+        make_repo(970, "acme/vector-db", description="vector database", stars=100, forks=50)
+    )
+    db.upsert_repo(
+        make_repo(971, "acme/vector-search", description="vector search engine", stars=200, forks=10)
+    )
+    db.upsert_repo(
+        make_repo(972, "acme/vector-cache", description="vector cache layer", stars=150, forks=30)
+    )
+    # Most stars and forks of the four, but no full-text hit: a filter the
+    # export used to drop would let it leak into the CSV.
+    db.upsert_repo(
+        make_repo(973, "acme/unrelated", description="plain http server", stars=500, forks=99)
+    )
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    page = client.get("/search?keyword=rag&source=local&q=vector&sort=forks&limit=50")
+
+    assert page.status_code == 200
+    page_rows = re.findall(r'<a href="/repo/[^"]+"><strong>([^<]+)</strong></a>', page.text)
+    assert page_rows == ["acme/vector-db", "acme/vector-cache", "acme/vector-search"]
+
+    export_url = re.search(r'href="(/export\.csv\?[^"]+)"', page.text)
+    assert export_url is not None
+    export_url = html.unescape(export_url.group(1))
+    assert "q=vector" in export_url
+    assert "sort=forks" in export_url
+
+    export_body = client.get(export_url).text
+    exported = list(csv.reader(io.StringIO(export_body)))
+    assert [row[1] for row in exported[1:]] == page_rows
+    assert "acme/unrelated" not in export_body
+
+
+def test_search_export_links_only_carry_params_the_export_implements(db, settings, make_repo):
+    db.upsert_repo(make_repo(980, "acme/vector-store", description="vector store"))
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    page = client.get(
+        "/search?keyword=rag&source=local&language=Python&window=30d&q=vector&limit=25"
+    ).text
+
+    hrefs = re.findall(r'href="(/export\.(?:csv|json)\?[^"]+)"', page)
+    assert hrefs, "the export buttons must still be linked"
+    for href in hrefs:
+        # Params the export cannot implement would be silently dropped there.
+        assert "source=" not in href
+        assert "window=" not in href
+        # The filters the page honors must survive into the export.
+        assert "q=vector" in href
+        assert "language=Python" in href
+        assert "limit=25" in href
+        assert client.get(href).status_code == 200
+    assert "acme/vector-store" in client.get(hrefs[0]).text

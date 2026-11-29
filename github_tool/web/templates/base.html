@@ -8,26 +8,89 @@
   {% block head %}{% endblock %}
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="topbar">
     <a class="brand" href="/">GitHub<span>Tool</span></a>
     <nav>
-      <a href="/" class="{% if nav == 'home' %}active{% endif %}">Discover</a>
-      <a href="/trends" class="{% if nav == 'trends' %}active{% endif %}">Trends</a>
-      <a href="/search?keyword=rag&window=30d" class="{% if nav == 'search' %}active{% endif %}">Search</a>
-      <a href="/saved" class="{% if nav == 'saved' %}active{% endif %}">Saved</a>
-      <a href="/crawl" class="{% if nav == 'crawl' %}active{% endif %}">Crawl</a>
+      <a href="/" class="{% if nav == 'home' %}active{% endif %}"{% if nav == 'home' %} aria-current="page"{% endif %}>Discover</a>
+      <a href="/trends" class="{% if nav == 'trends' %}active{% endif %}"{% if nav == 'trends' %} aria-current="page"{% endif %}>Trends</a>
+      <a href="/search?keyword=rag&window=30d" class="{% if nav == 'search' %}active{% endif %}"{% if nav == 'search' %} aria-current="page"{% endif %}>Search</a>
+      <a href="/saved" class="{% if nav == 'saved' %}active{% endif %}"{% if nav == 'saved' %} aria-current="page"{% endif %}>Saved</a>
+      <a href="/crawl" class="{% if nav == 'crawl' %}active{% endif %}"{% if nav == 'crawl' %} aria-current="page"{% endif %}>Crawl</a>
     </nav>
     {% if offline %}<span class="badge warn" title="No network calls will be made">offline</span>{% endif %}
   </header>
   {% if offline %}
   <div class="banner">Offline mode: links and local search work, API search and README fetches are disabled.</div>
   {% endif %}
-  <main>
+  <main id="main">
     {% block content %}{% endblock %}
   </main>
   <footer>
     <span>Local-first GitHub discovery. API-first, no bulk scraping.</span>
     <span>Star windows come from GitHub's star-history endpoint plus your own snapshots.</span>
   </footer>
+  <script>
+    /* The one owner of every copy affordance: any element carrying
+       [data-copy] copies the text in that attribute. A single delegated
+       listener keeps the clipboard logic out of each template, so a button is
+       just markup. The bundled .exe serves plain HTTP on 127.0.0.1, where
+       navigator.clipboard can be missing: the fallback then selects the
+       nearby text instead of failing silently. */
+    (function () {
+      function flash(button, message) {
+        if (button.getAttribute('data-label') === null) {
+          button.setAttribute('data-label', button.textContent);
+        }
+        button.textContent = message;
+        button.setAttribute('data-copied', 'true');
+        setTimeout(function () {
+          button.textContent = button.getAttribute('data-label');
+          button.removeAttribute('data-copied');
+        }, 1600);
+      }
+      function selectNearby(button) {
+        var host = button.closest('td, p, li');
+        if (!host || !document.createRange || !window.getSelection) { return; }
+        var range = document.createRange();
+        range.selectNodeContents(host);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      function copyWithoutApi(text, button) {
+        var field = document.createElement('input');
+        field.value = text;
+        field.setAttribute('aria-hidden', 'true');
+        field.style.position = 'fixed';
+        field.style.top = '-1000px';
+        document.body.appendChild(field);
+        field.select();
+        var copied = false;
+        try { copied = document.execCommand('copy'); } catch (err) { copied = false; }
+        field.remove();
+        if (copied) {
+          flash(button, 'copied');
+        } else {
+          selectNearby(button);
+          flash(button, 'select and copy');
+        }
+      }
+      document.addEventListener('click', function (event) {
+        var button = event.target && event.target.closest ? event.target.closest('[data-copy]') : null;
+        if (!button) { return; }
+        var text = button.getAttribute('data-copy') || '';
+        if (!text) { return; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(
+            function () { flash(button, 'copied'); },
+            function () { copyWithoutApi(text, button); }
+          );
+          return;
+        }
+        copyWithoutApi(text, button);
+      });
+    })();
+  </script>
 </body>
 </html>

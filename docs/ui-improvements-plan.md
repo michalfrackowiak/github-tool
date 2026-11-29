@@ -76,6 +76,54 @@ export columns, and the saved-trends replay whitelist, with regression tests.
       explaining what the ranking is based on.
 - [x] 4.6 Regression tests for each of the above in `tests/test_web.py`.
 
+## Subtask 5 — Round 3: frontend correctness and polish (`feat/ui-round-3`)
+
+From a third independent review pass. Invariants checked: filter parity (UI
+control → its own links/exports), reachability, escaping/ids, empty states,
+mobile overflow.
+
+- [x] 5.1 P0 `/search` export parity: the CSV/JSON buttons carry `q`, `sort`,
+      `window`, `source` that `_export_rows()` silently drops, so an export can
+      return a different set than the page shows. Honor `q` (FTS id
+      intersection) and `sort` (post-hoc), and stop advertising params that
+      exports cannot implement.
+- [x] 5.2 P0 Honest result counts on `/search`: local searches report
+      "per-language matches reported" with `total = len(repos)`; distinguish
+      "N shown of M indexed/API matches" and keep the multi-language breakdown.
+- [x] 5.3 P1 Save-form parity: hidden `limit`/`readme_q` fields, and do not offer
+      to save a failed or empty search.
+- [x] 5.4 P1 Mobile + accessibility basics: `.mono`/`.param`/`td code`
+      `overflow-wrap`, skip-to-content link, `aria-current` on the active nav
+      link, `th scope="col"`, `aria-live` on the crawl countdown, 44 px tap
+      targets.
+- [x] 5.5 P1 Tell the user a search was recorded (one-line hint linking to
+      `/saved`), since history auto-save is otherwise silent.
+- [x] 5.6 P2 Crawl outcome feedback: inserted/updated counts plus a jump to
+      `/trends`, and a copy affordance for the job id.
+- [x] 5.7 P2 Empty states with the concrete next command (`/crawl`,
+      API-source `/search`, `/repo`), copying `/trends`' pattern.
+- [x] 5.8 P2 Copy-to-clipboard affordances for install commands and repo names,
+      degrading to text selection when the Clipboard API is unavailable.
+- [x] 5.9 Smaller fixes: validate `/trends` `window` instead of silently
+      coercing; `repo.html` nav highlight; `/saved` relative timestamps; drop
+      zero-valued params from trend export URLs; `title` on the `/saved` Trends
+      replay link listing what it does not carry.
+
+All nine items are done. Round 3 fixed two information bugs before polishing:
+the /search export buttons carried filters they dropped (q, sort, window,
+source), so an export could return a different set than the page above it, and
+the local-search count was reported as "per-language matches". Both are now
+fixed, and the local pipeline has one owner (_local_search_repos) so the page
+and its export cannot drift again.
+
+Performance work that came out of the same round: listing and trend-candidate
+queries no longer load README text they never read (list_repos(with_readme=False)),
+full-text narrowing is id-only (search_fts_ids / 
+epos_by_ids), and
+"how many indexed repos match" is a single SQL count (count_fts_matches).
+Measured on the 29.5k-repo index: /search local browse 7.4s -> 1.0s,
+/trends most_gained 21.7s -> 6.4s.
+
 ## Loop
 
 Repeat: run crawl in background → review → plan → implement (subagents) → verify →
