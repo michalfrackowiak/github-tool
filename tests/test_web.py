@@ -1172,3 +1172,155 @@ def test_repo_page_empty_readme_shows_the_extract_command(web, db, make_repo):
     assert "python -m github_tool extract --fetch-missing" in page
     assert "Open this page online" not in page
 
+
+# --------------------------------------------------------------------------- #
+# Subtask 5, items 5.6 and 5.8: crawl outcome feedback and copy affordances
+# --------------------------------------------------------------------------- #
+
+
+def _finished_crawl_job(db, job_id: str = "outcome-job", **summary_fields) -> None:
+    assert db.claim_crawl_job(job_id, "ai", {"profile": "ai"}) is not None
+    summary = {
+        "run_id": "run-outcome-000001",
+        "profile": "ai",
+        "status": "completed",
+        "slices_total": 2,
+        "slices_done": 2,
+        "pages_fetched": 6,
+        "repos_seen": 68,
+        "repos_inserted": 23,
+        "repos_updated": 45,
+        "readmes_fetched": 212,
+        "readmes_not_modified": 0,
+        "error": None,
+    }
+    summary.update(summary_fields)
+    db.update_crawl_job(
+        job_id,
+        status="completed",
+        phase="done",
+        summary=summary,
+        finished_at="2026-11-29T12:00:00Z",
+    )
+
+
+def test_crawl_page_reports_what_a_finished_job_produced(web, db, make_repo):
+    for repo_id in (701, 702, 703):
+        db.upsert_repo(make_repo(repo_id, f"acme/outcome-{repo_id}"))
+    _finished_crawl_job(db)
+    client = web(client=FakeClient())
+
+    page = client.get("/crawl?job=outcome-job").text
+
+    text = _plain_text(page)
+    assert "23 new repos" in text
+    assert "45 updated" in text
+    assert "212 READMEs fetched" in text
+    assert "index now holds 3 repos" in text
+    assert "see what's rising" in text
+    # Counts come first, the index size last, then the jump to the ranking.
+    assert text.index("23 new repos") < text.index("index now holds") < text.index("see what's rising")
+    # The jump keeps the ranking it is talking about.
+    assert 'href="/trends?window=today&sort=hot_new&limit=25"' in page
+    assert client.get("/trends?window=today&sort=hot_new&limit=25").status_code == 200
+
+
+def test_crawl_page_omits_the_outcome_sentence_while_a_job_runs(web, db):
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+    job_id = client.post(
+        "/crawl", data={"profile": "ai"}, follow_redirects=False
+    ).headers["location"].split("job=")[1]
+
+    page = client.get(f"/crawl?job={job_id}").text
+
+    assert "index now holds" not in page
+    assert "see what's rising" not in page
+    # The live phase feedback is untouched.
+    assert "Refresh now" in page
+
+
+def test_crawl_page_offers_to_copy_the_job_id(web, db):
+    _finished_crawl_job(db, job_id="copy-job-ab12cd34")
+    client = web(client=FakeClient())
+
+    page = client.get("/crawl?job=copy-job-ab12cd34").text
+
+    assert 'data-copy="copy-job-ab12cd34"' in page
+    assert "Copy job id" in page
+    # Stated in the markup, so a missing Clipboard API is not a silent no-op.
+    assert 'title="Copy the job id to the clipboard"' in page
+    assert 'aria-label="Copy the job id to the clipboard"' in page
+
+
+def test_repo_page_copies_the_clone_line_and_the_repository_name(web, db, make_repo):
+    db.upsert_repo(make_repo(236, "acme/clonable", stars=250))
+    client = web(client=FakeClient())
+
+    page = client.get("/repo/acme/clonable").text
+
+    assert 'data-copy="git clone https://github.com/acme/clonable.git"' in page
+    assert 'data-copy="acme/clonable"' in page
+    for label in ("Copy clone command", "Copy name"):
+        assert label in page
+
+
+def test_repo_page_install_rows_carry_copy_buttons(web, db, make_repo):
+    readme = (
+        "# Demo\n\n"
+        "```bash\npip install demo\n```\n"
+        "```bash\ndocker run acme/demo\n```\n"
+    )
+    db.upsert_repo(
+        make_repo(
+            235,
+            "acme/copyable",
+            readme_text=readme,
+            description="Demo project",
+            stars=250,
+        )
+    )
+    client = web(client=FakeClient())
+
+    page = client.get("/repo/acme/copyable").text
+
+    assert 'data-copy="pip install demo"' in page
+    assert 'data-copy="docker run acme/demo"' in page
+    # One button per row, and each says what it will do without a pointer.
+    copy_buttons = re.findall(r"<button[^>]*data-copy=[^>]*>", page)
+    assert copy_buttons
+    for button in copy_buttons:
+        assert 'title="Copy ' in button
+        assert 'aria-label="Copy ' in button
+    # Two repo-level buttons plus exactly one per extracted install command.
+    commands = db.get_install_commands(db.get_repo("acme/copyable").id)
+    assert len(copy_buttons) == 2 + len(commands)
+    assert len(commands) == 2
+
+
+def test_copy_helper_is_registered_once_and_degraded_in_the_markup():
+    templates_dir = (
+        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "templates"
+    )
+    base = (templates_dir / "base.html").read_text(encoding="utf-8")
+
+    # One listener owns every [data-copy] button on every page.
+    assert base.count("addEventListener") == 1
+    assert "[data-copy]" in base
+    assert "navigator.clipboard" in base
+    assert "select and copy" in base
+    for name in ("crawl.html", "repo.html"):
+        markup = (templates_dir / name).read_text(encoding="utf-8")
+        # Templates only carry the attribute, never a second copy script.
+        assert "navigator.clipboard" not in markup
+        assert "document.addEventListener" not in markup
+        assert "data-copy=" in markup
+
+
+def test_copy_state_is_styled_in_css():
+    css = (
+        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "static" / "style.css"
+    ).read_text(encoding="utf-8")
+
+    assert ".copy[data-copied]" in css
+

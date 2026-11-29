@@ -118,6 +118,15 @@ button:hover, .button:hover { border-color: var(--accent-2); text-decoration: no
 button.primary, .button.primary { background: var(--accent); color: #05201d; border-color: var(--accent); }
 button.small, .button.small { padding: 5px 10px; font-size: 12px; }
 button.danger { color: var(--danger); border-color: #4b2222; background: #1a1111; }
+/* Copy affordances: compact inline buttons whose transient state is set by the
+   single delegated handler in base.html. */
+.copy { margin-left: 8px; vertical-align: middle; }
+.clone-line .copy { margin-left: 0; }
+.copy[data-copied] { border-color: var(--accent); color: var(--accent); }
+.clone-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 0; }
+.outcome { margin: 12px 0 0; }
+.outcome strong { font-variant-numeric: tabular-nums; }
+.button-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
 .badge {
   display: inline-block; padding: 2px 8px; border-radius: 999px;

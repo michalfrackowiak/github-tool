@@ -15,6 +15,13 @@
       {% if repo.fork %}<span class="badge">fork</span>{% endif %}
       <a class="badge link" href="{{ repo.url }}" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a>
     </div>
+    <p class="clone-line">
+      <code>git clone {{ repo.url }}.git</code>
+      <button type="button" class="button small copy" data-copy="git clone {{ repo.url }}.git"
+        title="Copy the clone command to the clipboard" aria-label="Copy the clone command to the clipboard">Copy clone command</button>
+      <button type="button" class="button small copy" data-copy="{{ repo.full_name }}"
+        title="Copy the repository name to the clipboard" aria-label="Copy the repository name to the clipboard">Copy name</button>
+    </p>
   </div>
   <div class="spark">{{ series|sparkline }}</div>
 </section>
@@ -28,7 +35,14 @@
       <thead><tr><th scope="col">Command</th><th scope="col">Line</th><th scope="col">Confidence</th></tr></thead>
       <tbody>
         {% for c in commands %}
-        <tr><td><code>{{ c.cmd }}</code></td><td class="num">{{ c.source_line }}</td><td><span class="badge {{ c.confidence }}">{{ c.confidence }}</span></td></tr>
+        <tr>
+          <td><code>{{ c.cmd }}</code>
+            <button type="button" class="button small copy" data-copy="{{ c.cmd }}"
+              title="Copy this install command to the clipboard" aria-label="Copy this install command to the clipboard">Copy</button>
+          </td>
+          <td class="num">{{ c.source_line }}</td>
+          <td><span class="badge {{ c.confidence }}">{{ c.confidence }}</span></td>
+        </tr>
         {% endfor %}
       </tbody>
     </table>

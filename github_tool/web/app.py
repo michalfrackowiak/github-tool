@@ -400,6 +400,30 @@ def _trend_export_rows(rows: list[TrendRow], window: int) -> list[dict[str, Any]
     ]
 
 
+# A job that will never advance again: the outcome sentence replaces the live
+# phase badge for these statuses, so /crawl stops describing progress and starts
+# describing the result.
+CRAWL_FINISHED_STATUSES = frozenset({"completed", "failed", "paused"})
+
+
+def _crawl_outcome(job: dict[str, Any] | None, database: Database) -> dict[str, Any] | None:
+    """What a finished crawl produced, or ``None`` while it is still running.
+
+    The counts come from the job summary the worker persists on finish, and the
+    index size is read fresh so the sentence can say where the index stands
+    now rather than when the crawl started.
+    """
+    if not job or job.get("status") not in CRAWL_FINISHED_STATUSES:
+        return None
+    summary = job.get("summary") or {}
+    return {
+        "inserted": int(summary.get("repos_inserted") or 0),
+        "updated": int(summary.get("repos_updated") or 0),
+        "readmes": int(summary.get("readmes_fetched") or 0),
+        "index_size": database.count_repos(),
+    }
+
+
 def create_app(settings: Settings | None = None, db: Database | None = None, client: Any | None = None) -> FastAPI:
     settings = settings or Settings()
     database = db or Database(settings.db_path)
@@ -928,6 +952,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 slices=slices,
                 active_job=active_job,
                 job=job,
+                outcome=_crawl_outcome(job, database),
                 profiles=sorted(WEB_CRAWL_ALLOWED_PROFILES),
                 max_slices=WEB_CRAWL_MAX_SLICES,
                 max_pages=WEB_CRAWL_MAX_PAGES,
