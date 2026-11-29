@@ -383,6 +383,10 @@ def get_trending(
         raise ValueError("min_gain must be non-negative")
 
     today = _today(today)
+    # ``limit`` must not reach ``_candidates``: that helper caps the candidate
+    # pool by star count, which would rank "most gained" only among the most
+    # starred repos and silently drop a fast-growing small repo. The cap is
+    # applied below, after ranking, so it means what the docs say.
     repos = _candidates(
         db,
         min_stars=min_stars,

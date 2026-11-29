@@ -265,6 +265,19 @@ def test_get_trending_limit_is_honored(db):
     assert {r.repo.id for r in rows} == {repos[0].id, repos[1].id}
 
 
+def test_get_trending_limit_is_applied_after_ranking(db):
+    """The cap must not pre-filter candidates, or a big repo wins on stars."""
+    famous = make_repo(170, "acme/famous", stars=50_000)
+    rising = make_repo(171, "acme/rising", stars=80)
+    for repo in (famous, rising):
+        db.upsert_repo(repo)
+    seed_week(db, rising.id, 10)  # 70 gained; famous gains nothing
+
+    rows = trends.get_trending(db, window=7, sort="most_gained", min_stars=0, limit=1, today=TODAY)
+
+    assert [r.repo.id for r in rows] == [rising.id]
+
+
 # ------------------------------------------------------------------ filtering
 def test_candidate_and_trending_filters(db):
     normal = make_repo(70, "acme/normal", stars=100)
