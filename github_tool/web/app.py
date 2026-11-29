@@ -71,6 +71,10 @@ templates.env.filters["sparkline"] = _sparkline_svg
 templates.env.filters["shortdate"] = lambda value: (value or "")[:10]
 templates.env.filters["urlencode"] = lambda value: quote(str(value), safe="")
 
+# Upper bound for local full-text scans. Bounded so a broad query cannot turn
+# into an unbounded fetch; it matches the export row cap.
+FTS_SCAN_LIMIT = 5000
+
 
 @contextmanager
 def _client(app: FastAPI) -> Iterator[GitHubClient | None]:
@@ -110,16 +114,41 @@ def _readme_query(request: Request, keyword_slug: str) -> str:
     return text
 
 
-def _readme_matches(database, text: str, limit: int) -> set[int]:
-    """Local README-only approximation of GitHub's ``in:readme`` qualifier."""
+def _readme_match_repos(database, text: str, limit: int) -> list[Repo]:
+    """Repos whose README contains every term of ``text`` (local approximation)."""
     terms = [t.lower() for t in re.findall(r"\w+", text) if len(t) > 1]
     if not terms:
-        return set()
-    return {
-        repo.id
+        return []
+    return [
+        repo
         for repo in database.search_fts(text, limit=limit)
         if all(term in (repo.readme_text or "").lower() for term in terms)
-    }
+    ]
+
+
+def _readme_matches(database, text: str, limit: int) -> set[int]:
+    """Local README-only approximation of GitHub's ``in:readme`` qualifier."""
+    return {repo.id for repo in _readme_match_repos(database, text, limit)}
+
+
+def _visible_repo(
+    repo: Repo,
+    *,
+    min_stars: int = 0,
+    license_name: str | None = None,
+    include_archived: bool = False,
+    include_forks: bool = False,
+) -> bool:
+    """Client-side half of the /search filters, applied after any listing."""
+    if repo.stars < min_stars:
+        return False
+    if license_name and (repo.license or "").strip().lower() != license_name:
+        return False
+    if not include_archived and repo.archived:
+        return False
+    if not include_forks and repo.fork:
+        return False
+    return True
 
 
 def _optional_int_param(request: Request, key: str) -> int | None:
@@ -169,6 +198,136 @@ def _sort_repos(repos: list[Repo], sort: str) -> list[Repo]:
     if key is None:
         key = lambda r: r.stars  # noqa: E731
     return sorted(repos, key=key, reverse=True)
+
+def _fts_pool(limit: int) -> int:
+    """Candidate pool for a full-text search, wide enough to fill ``limit``.
+
+    Scaling with ``limit`` (instead of always scanning the index) keeps a broad
+    query from loading thousands of READMEs just to show one page, and it gives
+    the page and its export the same candidate set by construction.
+    """
+    return min(FTS_SCAN_LIMIT, max(int(limit) * 10, 200))
+
+
+def _local_search_repos(
+    database,
+    *,
+    query: str,
+    langs: list[str],
+    in_readme: bool,
+    readme_text: str,
+    limit: int,
+    min_stars: int,
+    license_name: str | None,
+    include_archived: bool,
+    include_forks: bool,
+    sort: str,
+    keyword: str | None = None,
+) -> list[Repo]:
+    """Repos a local /search shows, and the ones its export must contain.
+
+    One owner of the local pipeline, so the export button cannot return a
+    different set or order than the page above it.
+    """
+    pool = _fts_pool(limit)
+    if query:
+        repos = database.repos_by_ids(database.search_fts_ids(query, limit=pool))
+        if in_readme:
+            keep = _readme_matches(database, readme_text, limit=pool)
+            repos = [repo for repo in repos if repo.id in keep]
+    elif in_readme:
+        repos = _readme_match_repos(database, readme_text, limit=pool)
+    else:
+        repos = []
+        for lang in langs or [None]:
+            repos.extend(
+                database.list_repos(
+                    language=lang,
+                    limit=pool,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                    keyword=keyword,
+                    with_readme=False,
+                )
+            )
+    if langs:
+        repos = [repo for repo in repos if repo.language in langs]
+    unique: dict[int, Repo] = {}
+    for repo in repos:
+        unique.setdefault(repo.id, repo)
+    visible = [
+        repo
+        for repo in unique.values()
+        if _visible_repo(
+            repo,
+            min_stars=min_stars,
+            license_name=license_name,
+            include_archived=include_archived,
+            include_forks=include_forks,
+        )
+    ]
+    return _sort_repos(visible, sort)[:limit]
+
+
+def _local_match_count(
+    database,
+    *,
+    query: str,
+    langs: list[str],
+    min_stars: int,
+    license_name: str | None,
+    include_archived: bool,
+    include_forks: bool,
+    in_readme: bool,
+    readme_text: str,
+) -> int:
+    """How many indexed repos match the active local /search filters.
+
+    Used for the honest "N shown of M indexed matches" wording, so the count is
+    independent of the page's ``limit``. Browsing and full-text queries are
+    answered in SQL; only the opt-in README filter needs the text, so it walks a
+    bounded candidate pool with the same visibility rules the page applies.
+    """
+    if in_readme:
+        if query:
+            candidates = database.repos_by_ids(database.search_fts_ids(query, limit=FTS_SCAN_LIMIT))
+            keep = _readme_matches(database, readme_text, limit=FTS_SCAN_LIMIT)
+            candidates = [repo for repo in candidates if repo.id in keep]
+        else:
+            candidates = _readme_match_repos(database, readme_text, limit=FTS_SCAN_LIMIT)
+        if langs:
+            candidates = [repo for repo in candidates if repo.language in langs]
+        return len(
+            [
+                repo
+                for repo in candidates
+                if _visible_repo(
+                    repo,
+                    min_stars=min_stars,
+                    license_name=license_name,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                )
+            ]
+        )
+    if query:
+        return database.count_fts_matches(
+            query,
+            languages=langs,
+            min_stars=min_stars,
+            license=license_name,
+            include_archived=include_archived,
+            include_forks=include_forks,
+        )
+    return sum(
+        database.count_repos(
+            language=lang,
+            min_stars=min_stars,
+            include_archived=include_archived,
+            include_forks=include_forks,
+        )
+        for lang in langs or [None]
+    )
 
 
 def _trend_export_rows(rows: list[TrendRow], window: int) -> list[dict[str, Any]]:
@@ -258,6 +417,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
         in_readme = request.query_params.get("in_readme") == "1"
+        readme_query = _readme_query(request, keyword_slug) if in_readme else ""
         if source not in {"api", "local"}:
             source = "api"
         try:
@@ -274,30 +434,30 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         error = None
         language_counts: list[dict[str, Any]] = []
         if source == "local":
-            if query_override:
-                repos = database.search_fts(query_override, limit=limit * 2)
-            else:
-                repos = []
-                for lang in langs or [None]:
-                    repos.extend(
-                        database.list_repos(
-                            language=lang,
-                            limit=limit,
-                            include_archived=include_archived,
-                            include_forks=include_forks,
-                        )
-                    )
-            if langs:
-                repos = [r for r in repos if r.language in langs]
-            seen: set[int] = set()
-            repos = [r for r in repos if not (r.id in seen or seen.add(r.id))]
-            if in_readme:
-                matching_ids = _readme_matches(
-                    database, _readme_query(request, keyword_slug), limit=max(limit * 2, 100)
-                )
-                repos = [r for r in repos if r.id in matching_ids]
-            repos = _sort_repos(repos, sort)[:limit]
-            total = len(repos)
+            repos = _local_search_repos(
+                database,
+                query=query_override,
+                langs=langs,
+                in_readme=in_readme,
+                readme_text=readme_query,
+                limit=limit,
+                min_stars=min_stars,
+                license_name=license_name,
+                include_archived=include_archived,
+                include_forks=include_forks,
+                sort=sort,
+            )
+            total = _local_match_count(
+                database,
+                query=query_override,
+                langs=langs,
+                min_stars=min_stars,
+                license_name=license_name,
+                include_archived=include_archived,
+                include_forks=include_forks,
+                in_readme=in_readme,
+                readme_text=readme_query,
+            )
         else:
             try:
                 with _client(app) as client:
@@ -329,15 +489,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 repos = []
 
         def visible(repo: Repo) -> bool:
-            if repo.stars < min_stars:
-                return False
-            if license_name and (repo.license or "").strip().lower() != license_name:
-                return False
-            if not include_archived and repo.archived:
-                return False
-            if not include_forks and repo.fork:
-                return False
-            return True
+            return _visible_repo(
+                repo,
+                min_stars=min_stars,
+                license_name=license_name,
+                include_archived=include_archived,
+                include_forks=include_forks,
+            )
 
         repos = [r for r in repos if visible(r)]
 
@@ -355,13 +513,17 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 "archived": "1" if include_archived else "",
                 "forks": "1" if include_forks else "",
                 "in_readme": "1" if in_readme else "",
-                "readme_q": _readme_query(request, keyword_slug) if in_readme else "",
+                "readme_q": readme_query,
             }
         )
         # Record every executed search, including a failed API call with zero
         # results, so /saved always has a replayable definition to show.
         record_best_effort(database, history_params, source, len(repos))
 
+        # Everything this page advertises. ``window`` and ``source`` are page-only
+        # navigation state: the export rows come from the local index, so they
+        # would be silently dropped there and the export could disagree with
+        # what is on screen.
         filter_params: dict[str, Any] = {
             "window": window,
             "source": source,
@@ -384,13 +546,15 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             filter_params["forks"] = "1"
         if in_readme:
             filter_params["in_readme"] = "1"
-            filter_params["readme_q"] = _readme_query(request, keyword_slug)
+            filter_params["readme_q"] = readme_query
 
         sort_urls = {}
         for option in ("stars", "forks", "updated"):
             sort_urls[option] = f"/search?{_qs({**filter_params, 'sort': option})}"
-        export_url = f"/export.csv?{_qs({**filter_params, 'sort': sort, 'limit': limit})}"
-        export_json_url = f"/export.json?{_qs({**filter_params, 'sort': sort, 'limit': limit})}"
+        # Only params the export implements, so CSV/JSON cannot drop a filter.
+        export_params = {k: v for k, v in filter_params.items() if k not in {"window", "source"}}
+        export_url = f"/export.csv?{_qs({**export_params, 'sort': sort, 'limit': limit})}"
+        export_json_url = f"/export.json?{_qs({**export_params, 'sort': sort, 'limit': limit})}"
         return templates.TemplateResponse(
             request,
             "search.html",
@@ -415,6 +579,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_archived=include_archived,
                 include_forks=include_forks,
                 in_readme=in_readme,
+                readme_query=readme_query,
                 limit=limit,
                 language_counts=language_counts,
             ),
@@ -637,12 +802,16 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         archived: str = Form(""),
         forks: str = Form(""),
         in_readme: str = Form(""),
+        readme_q: str = Form(""),
+        limit: int = Form(50),
     ) -> RedirectResponse:
         params: dict[str, Any] = {"keyword": keyword, "window": window, "source": source, "sort": sort}
         if language:
             params["language"] = [line for line in language.split(",") if line]
         if q:
             params["q"] = q
+        if limit:
+            params["limit"] = limit
         if min_stars:
             params["min_stars"] = min_stars
         if license:
@@ -653,6 +822,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             params["forks"] = "1"
         if in_readme == "1":
             params["in_readme"] = "1"
+            if readme_q.strip():
+                params["readme_q"] = readme_q.strip()
         database.save_search(name.strip() or "unnamed", params)
         return RedirectResponse("/saved", status_code=303)
 
@@ -774,7 +945,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
     def _export_rows(request: Request) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
-        license_name = request.query_params.get("license") or None
+        license_name = (request.query_params.get("license") or "").strip().lower() or None
         if request.query_params.get("trends") == "1":
             from ..trends import SORTS, get_trending
 
@@ -799,22 +970,33 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 limit=_int_param(request, "limit", 1000, 1, 5000),
             )
             return _trend_export_rows(rows, window), f"Trending {window_key}", TREND_COLUMNS
-        rows = database.export_rows(
-            language=request.query_params.get("language") or None,
-            min_stars=_int_param(request, "min_stars", 0, 0),
-            limit=_int_param(request, "limit", 1000, 1, 5000),
+        langs = [lang for lang in request.query_params.getlist("language") if lang]
+        row_limit = _int_param(request, "limit", 1000, 1, 5000)
+        min_stars = _int_param(request, "min_stars", 0, 0)
+        keyword = request.query_params.get("keyword") or None
+        query = (request.query_params.get("q") or "").strip()
+        in_readme_export = request.query_params.get("in_readme") == "1"
+        readme_text = (
+            _readme_query(request, request.query_params.get("keyword", "rag"))
+            if in_readme_export
+            else ""
+        )
+        # Same pipeline as /search, so the export cannot disagree with the page.
+        repos = _local_search_repos(
+            database,
+            query=query,
+            langs=langs,
+            in_readme=in_readme_export,
+            readme_text=readme_text,
+            limit=row_limit,
+            min_stars=min_stars,
+            license_name=license_name,
             include_archived=include_archived,
             include_forks=include_forks,
-            keyword=request.query_params.get("keyword") or None,
-            license=license_name,
+            sort=request.query_params.get("sort") or "stars",
+            keyword=keyword,
         )
-        if request.query_params.get("in_readme") == "1":
-            slug = request.query_params.get("keyword", "rag")
-            matching_ids = _readme_matches(
-                database, _readme_query(request, slug), limit=5000
-            )
-            rows = [r for r in rows if r["id"] in matching_ids]
-        return rows, "Repository index", REPO_COLUMNS
+        return database.export_rows_by_ids([repo.id for repo in repos]), "Repository index", REPO_COLUMNS
 
     @app.get("/export.csv")
     def export_csv(request: Request) -> PlainTextResponse:

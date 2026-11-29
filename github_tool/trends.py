@@ -69,6 +69,9 @@ def _candidates(
         include_archived=include_archived,
         include_forks=include_forks,
         keyword=keyword,
+        # Ranking only needs stars, forks, language, license, and timestamps;
+        # skipping README text keeps candidate selection cheap on large indexes.
+        with_readme=False,
     )
     if license:
         wanted = license.strip().lower()

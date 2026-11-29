@@ -19,6 +19,11 @@ def _today():
     return datetime.now(timezone.utc).date()
 
 
+def _plain_text(markup: str) -> str:
+    """Visible text only: drop tags and collapse whitespace."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", markup))
+
+
 class FakeClient:
     def __init__(self, repos: list[Repo] | None = None, readme_text: str | None = None):
         self.repos = repos or []
@@ -783,3 +788,120 @@ def test_trends_table_scrolls_horizontally_on_small_screens(web, db, make_repo):
 
     assert '<div class="table-scroll">' in response.text
     assert response.text.index('<div class="table-scroll">') < response.text.index("<table>")
+
+def test_local_search_reports_indexed_matches_not_per_language(web, db, make_repo):
+    db.upsert_repo(make_repo(910, "acme/index-a", language="Python"))
+    db.upsert_repo(make_repo(911, "acme/index-b", language="Python"))
+    db.upsert_repo(make_repo(912, "acme/index-c", language="Python"))
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local&limit=1")
+
+    assert response.status_code == 200
+    assert "acme/index-a" in response.text
+    assert "acme/index-b" not in response.text
+    text = _plain_text(response.text)
+    assert "1 shown of 3 indexed matches" in text
+    assert "per-language matches reported" not in text
+    # Local results are counted over the index, not reported per language.
+    assert "Python: 3" not in text
+
+
+def test_api_single_language_search_reports_total_matches(web, db, make_repo):
+    repos = [make_repo(920 + i, f"acme/api-count-{i}", stars=300 - i * 10) for i in range(3)]
+
+    class PagedClient(FakeClient):
+        def search_repositories(self, query, **kwargs):
+            self.search_calls.append((query, kwargs))
+            per_page = kwargs.get("per_page", 100)
+            return SearchPage(
+                items=list(self.repos[:per_page]),
+                total_count=len(self.repos),
+                rate_limit=RateLimit(limit=30, remaining=29, reset=0, resource="search"),
+            )
+
+    client = web(client=PagedClient(repos=repos))
+
+    response = client.get("/search?keyword=rag&source=api&language=Python&limit=1")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "1 shown of 3 matches" in text
+    assert "indexed matches" not in text
+
+
+def test_save_panel_is_hidden_when_api_search_fails(web):
+    client = web(client=FailingClient())
+
+    response = client.get("/search?keyword=rag&source=api")
+
+    assert response.status_code == 200
+    assert "search unavailable" in response.text
+    assert "Save this search" not in response.text
+    assert 'action="/saved"' not in response.text
+    assert "Nothing to save yet" in response.text
+
+
+def test_save_panel_is_hidden_when_a_search_returns_nothing(web):
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=api")
+
+    assert response.status_code == 200
+    assert "No results yet." in response.text
+    assert "Save this search" not in response.text
+    assert 'action="/saved"' not in response.text
+    assert "Nothing to save yet" in response.text
+
+
+def test_save_form_carries_limit_and_readme_query(web, db, make_repo):
+    db.upsert_repo(
+        make_repo(
+            940,
+            "acme/mcp-hit",
+            description="mcp server",
+            readme_text="MCP server install guide",
+        )
+    )
+    client = web(client=FakeClient())
+
+    page = client.get(
+        "/search?keyword=mcp&source=local&in_readme=1&readme_q=MCP&limit=10&min_stars=0"
+    ).text
+
+    assert "acme/mcp-hit" in page
+    form = page.split('action="/saved"', 1)[1].split("</form>", 1)[0]
+    for control in ("keyword", "window", "source", "sort", "q", "limit"):
+        assert f'name="{control}"' in form
+    assert 'value="10"' in form  # limit is no longer dropped
+    assert 'name="readme_q"' in form
+    assert 'value="MCP"' in form
+    assert 'name="in_readme"' in form
+
+
+def test_saved_search_round_trips_limit_and_readme_query(web):
+    client = web(client=FakeClient())
+
+    response = client.post(
+        "/saved",
+        data={
+            "name": "mcp readme ten",
+            "keyword": "mcp",
+            "window": "7d",
+            "source": "local",
+            "in_readme": "1",
+            "readme_q": "MCP",
+            "limit": "10",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    saved = client.get("/saved").text
+    # Stored as chips, one per parameter.
+    assert re.search(r"<b>limit</b><span class=\"sep\">:</span>\s*10", saved)
+    assert re.search(r"<b>readme_q</b><span class=\"sep\">:</span>\s*MCP", saved)
+    # The stored definition replays onto /search with nothing dropped.
+    assert "limit=10" in saved
+    assert "readme_q=MCP" in saved
+    assert "in_readme=1" in saved

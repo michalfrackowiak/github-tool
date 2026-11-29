@@ -46,7 +46,7 @@
 
 <div class="toolbar spread">
   <div>
-    <strong>{{ repos|length }}</strong> shown{% if language_counts %} · {% for c in language_counts %}<span class="muted">{{ c.language }}: {{ "{:,}".format(c.count) }} matches</span>{% if not loop.last %} · {% endif %}{% endfor %}{% elif total %} · <span class="muted">{{ "{:,}".format(total) }} per-language matches reported</span>{% endif %}
+    <strong>{{ repos|length }}</strong> shown{% if language_counts %} · {% for c in language_counts %}<span class="muted">{{ c.language }}: {{ "{:,}".format(c.count) }} matches</span>{% if not loop.last %} · {% endif %}{% endfor %}{% elif total %} of <span class="muted">{{ "{:,}".format(total) }} {{ 'indexed matches' if source == 'local' else 'matches' }}</span>{% endif %}
   </div>
   <div class="buttons">
     <a class="button small" href="{{ sort_urls.stars }}">Stars</a>
@@ -86,6 +86,9 @@
 </div>
 {% endif %}
 
+{% if error or not repos %}
+<p class="muted">Nothing to save yet — run a search first.</p>
+{% else %}
 <section class="panel">
   <h2>Save this search</h2>
   <form class="inline" method="post" action="/saved">
@@ -97,11 +100,13 @@
     <input type="hidden" name="q" value="{{ q }}">
     <input type="hidden" name="min_stars" value="{{ min_stars }}">
     <input type="hidden" name="license" value="{{ license_name or '' }}">
+    <input type="hidden" name="limit" value="{{ limit }}">
     {% if include_archived %}<input type="hidden" name="archived" value="1">{% endif %}
     {% if include_forks %}<input type="hidden" name="forks" value="1">{% endif %}
-    {% if in_readme %}<input type="hidden" name="in_readme" value="1">{% endif %}
+    {% if in_readme %}<input type="hidden" name="in_readme" value="1"><input type="hidden" name="readme_q" value="{{ readme_query }}">{% endif %}
     <input type="text" name="name" placeholder="e.g. Python RAG this week" required>
     <button type="submit">Save</button>
   </form>
 </section>
+{% endif %}
 {% endblock %}

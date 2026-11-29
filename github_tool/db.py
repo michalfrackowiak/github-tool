@@ -14,6 +14,13 @@ from .models import Repo, StarDay, utc_today
 
 SCHEMA_VERSION = 2
 
+# Repo columns needed to rank and list repositories. Excludes the README text,
+# which listing/ranking paths never read, so those queries stay cheap.
+_REPO_SUMMARY_SELECT = (
+    "id, full_name, url, description, language, topics, created_at, pushed_at, "
+    "updated_at, archived, fork, stars, forks, license, homepage, default_branch, fetched_at"
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
@@ -433,7 +440,14 @@ class Database:
         include_archived: bool = False,
         include_forks: bool = False,
         keyword: str | None = None,
+        with_readme: bool = True,
     ) -> list[Repo]:
+        """List repos by star count, newest first, with the browse filters.
+
+        ``with_readme=False`` skips README text, which no listing path uses: a
+        100-row browse then avoids pulling megabytes of READMEs out of SQLite.
+        Callers that need README text keep the default.
+        """
         clauses = ["stars >= ?"]
         params: list[Any] = [min_stars]
         if language:
@@ -449,14 +463,53 @@ class Database:
         if not include_forks:
             clauses.append("fork = 0")
         params.append(limit)
-        sql = f"SELECT * FROM repos WHERE {' AND '.join(clauses)} ORDER BY stars DESC LIMIT ?"
+        select = "*" if with_readme else _REPO_SUMMARY_SELECT
+        sql = f"SELECT {select} FROM repos WHERE {' AND '.join(clauses)} ORDER BY stars DESC LIMIT ?"
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [self._row_to_repo(r) for r in rows]
+        return [self._row_to_repo(r if with_readme else self._as_summary_row(r)) for r in rows]
 
-    def count_repos(self) -> int:
+    @staticmethod
+    def _as_summary_row(row: Any) -> dict[str, Any]:
+        """Fill the README columns with ``None`` so ``_row_to_repo`` can map a
+        display-only projection that never selected them."""
+        data: dict[str, Any] = {
+            "readme_text": None,
+            "readme_etag": None,
+            "readme_hash": None,
+        }
+        data.update({key: row[key] for key in row.keys()})
+        return data
+
+    def count_repos(
+        self,
+        language: str | None = None,
+        min_stars: int = 0,
+        include_archived: bool = True,
+        include_forks: bool = True,
+    ) -> int:
+        """Count indexed repos, optionally narrowed by the /search browse filters.
+
+        Called without arguments it counts the whole index, which is what
+        ``/health`` and the Discover stats card report. The search page passes
+        every filter explicitly, mirroring ``list_repos``' browsing defaults, so
+        it can state how many indexed repos its filters match.
+        """
+        clauses = ["stars >= ?"]
+        params: list[Any] = [min_stars]
+        if language:
+            clauses.append("language = ?")
+            params.append(language)
+        if not include_archived:
+            clauses.append("archived = 0")
+        if not include_forks:
+            clauses.append("fork = 0")
         with self.connect() as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM repos").fetchone()[0])
+            return int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM repos WHERE {' AND '.join(clauses)}", params
+                ).fetchone()[0]
+            )
 
     def keyword_counts(self) -> dict[str, int]:
         with self.connect() as conn:
@@ -486,6 +539,76 @@ class Database:
                 (match, limit),
             ).fetchall()
         return [self._row_to_repo(r) for r in rows]
+
+    def search_fts_ids(self, query: str, limit: int = 5000) -> list[int]:
+        """Ids of repos matching the full-text query, in FTS rank order.
+
+        Returns ids only: a page can narrow a broad query without pulling
+        README text into memory, then fetch just the rows it will show.
+        """
+        match = self._fts_query(query)
+        if not match:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT rowid FROM repos_fts WHERE repos_fts MATCH ? ORDER BY rank LIMIT ?",
+                (match, limit),
+            ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def repos_by_ids(self, repo_ids: Sequence[int]) -> list[Repo]:
+        """Fetch repos by id in the requested order, ignoring unknown ids."""
+        ids = list(dict.fromkeys(int(i) for i in repo_ids))
+        if not ids:
+            return []
+        found: dict[int, Repo] = {}
+        with self.connect() as conn:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                for row in conn.execute(f"SELECT * FROM repos WHERE id IN ({marks})", chunk):
+                    repo = self._row_to_repo(row)
+                    found[repo.id] = repo
+        return [found[i] for i in ids if i in found]
+
+    def count_fts_matches(
+        self,
+        query: str,
+        *,
+        languages: Sequence[str] | None = None,
+        min_stars: int = 0,
+        license: str | None = None,
+        include_archived: bool = False,
+        include_forks: bool = False,
+    ) -> int:
+        """Exact count of repos matching a full-text query plus /search filters.
+
+        One SQL statement, so a search page can report how many indexed repos
+        match without loading any of them.
+        """
+        match = self._fts_query(query)
+        if not match:
+            return 0
+        clauses = ["r.stars >= ?"]
+        params: list[Any] = [min_stars]
+        langs = [lang for lang in (languages or []) if lang]
+        if langs:
+            clauses.append(f"r.language IN ({','.join('?' for _ in langs)})")
+            params.extend(langs)
+        if license:
+            clauses.append("LOWER(r.license) = ?")
+            params.append(license.strip().lower())
+        if not include_archived:
+            clauses.append("r.archived = 0")
+        if not include_forks:
+            clauses.append("r.fork = 0")
+        sql = (
+            "SELECT COUNT(*) FROM repos r WHERE r.id IN "
+            "(SELECT rowid FROM repos_fts WHERE repos_fts MATCH ?)"
+        )
+        params.insert(0, match)
+        with self.connect() as conn:
+            return int(conn.execute(f"{sql} AND {' AND '.join(clauses)}", params).fetchone()[0])
 
     def update_readme(self, repo_id: int, text: str | None, etag: str | None, readme_hash: str | None) -> None:
         with self.connect() as conn:
@@ -1079,23 +1202,36 @@ class Database:
                 f"ORDER BY r.stars DESC LIMIT ?",
                 params,
             ).fetchall()
-        rows_out = []
-        for row in rows:
-            repo = self._row_to_repo(row)
-            rows_out.append(
-                {
-                    "id": repo.id,
-                    "full_name": repo.full_name,
-                    "url": repo.url,
-                    "description": repo.description or "",
-                    "language": repo.language or "",
-                    "stars": repo.stars,
-                    "forks": repo.forks,
-                    "license": repo.license or "",
-                    "created_at": repo.created_at or "",
-                    "pushed_at": repo.pushed_at or "",
-                    "archived": repo.archived,
-                    "fork": repo.fork,
-                }
-            )
-        return rows_out
+        return [self._export_row(row) for row in rows]
+
+    @staticmethod
+    def _export_row(row: Any) -> dict[str, Any]:
+        """Export-shaped dict for one repos row (the single mapping owner)."""
+        return {
+            "id": row["id"],
+            "full_name": row["full_name"],
+            "url": row["url"],
+            "description": row["description"] or "",
+            "language": row["language"] or "",
+            "stars": row["stars"],
+            "forks": row["forks"],
+            "license": row["license"] or "",
+            "created_at": row["created_at"] or "",
+            "pushed_at": row["pushed_at"] or "",
+            "archived": bool(row["archived"]),
+            "fork": bool(row["fork"]),
+        }
+
+    def export_rows_by_ids(self, repo_ids: Sequence[int]) -> list[dict[str, Any]]:
+        """Export rows for these ids, in the requested order."""
+        ids = list(dict.fromkeys(int(i) for i in repo_ids))
+        if not ids:
+            return []
+        by_id: dict[int, Any] = {}
+        with self.connect() as conn:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                for row in conn.execute(f"SELECT * FROM repos WHERE id IN ({marks})", chunk):
+                    by_id[int(row["id"])] = row
+        return [self._export_row(by_id[i]) for i in ids if i in by_id]
