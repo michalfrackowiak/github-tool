@@ -88,6 +88,15 @@ legend { font-weight: 700; margin-bottom: 10px; font-size: 13px; text-transform:
 .chip input:checked + span { border-color: var(--accent); color: #05201d; background: var(--accent); font-weight: 700; }
 .chip input:focus-visible + span { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 .checks { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+/* /trends quick picks: one-click filter presets and window shortcuts above the
+   toolbar, so the common selections are one click instead of three. */
+.quickpicks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0 0; }
+.quickpicks .pick {
+  display: inline-block; padding: 6px 12px; border: 1px solid var(--line);
+  border-radius: 999px; background: #0d141c; font-size: 14px; font-weight: 600;
+}
+.quickpicks .pick:hover { border-color: var(--accent-2); text-decoration: none; }
+.quickpicks .pick[aria-current] { border-color: var(--accent); color: var(--accent); }
 .check { color: var(--ink); font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
 select, input[type=text], input[type=number], input[type=search] {
   background: #0a1017; color: var(--ink); border: 1px solid var(--line);
@@ -158,6 +167,11 @@ td.gain { color: var(--gain); font-weight: 700; }
 td.desc { color: var(--muted); max-width: 380px; }
 table.compact th, table.compact td { padding: 7px 9px; font-size: 13px; }
 
+/* Leaderboards: one small table per period side by side, wrapping on narrow
+   screens instead of forcing a horizontal scroll of the whole page. */
+.board-periods { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-items: start; }
+.board-periods h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+
 .stats { display: flex; gap: 28px; flex-wrap: wrap; margin: 0; }
 .stats div { display: flex; flex-direction: column; }
 .stats dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; }
@@ -191,6 +205,7 @@ pre.readme { max-height: 520px; white-space: pre-wrap; overflow-wrap: anywhere; 
    desktop look, which keeps its compact padding. */
 @media (max-width: 700px) {
   .button.small, button.small { min-height: 44px; }
+  .quickpicks .pick { display: inline-flex; align-items: center; min-height: 44px; }
   .topbar { gap: 12px; padding: 12px 16px; }
   .topbar nav { gap: 12px; font-size: 14px; }
   main { width: calc(100vw - 24px); margin-top: 18px; }

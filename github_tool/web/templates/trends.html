@@ -4,6 +4,13 @@
 <h1>Trend engine</h1>
 <p class="muted">Star gains come from GitHub's star-history endpoint, with your own daily snapshots as fallback.</p>
 
+<div class="quickpicks" role="group" aria-label="Quick picks">
+  <span class="muted small">Quick picks</span>
+  {% for preset in presets %}<a class="pick" href="{{ preset.url }}"{% if preset.active %} aria-current="true"{% endif %}>{{ preset.label }}</a>{% endfor %}
+  <span class="muted small">Window</span>
+  {% for link in window_links %}<a class="pick" href="{{ link.url }}"{% if link.active %} aria-current="true"{% endif %}>{{ link.label }}</a>{% endfor %}
+</div>
+
 <form class="toolbar" method="get" action="/trends">
   <label>Window
     <select name="window">
@@ -46,6 +53,8 @@
   <label>License <input type="text" name="license" value="{{ license_name }}" placeholder="MIT"></label>
   <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
   <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>
+  <label class="check"><input type="checkbox" name="rates" value="1" {% if rates %}checked{% endif %} title="Stars gained per day over fixed 1, 7 and 30 day windows"> rates</label>
+  <label class="check"><input type="checkbox" name="complete" value="1" {% if complete_only %}checked{% endif %} title="Drop repos whose star history does not cover the whole selected window"> only complete data</label>
   <label>Max fork/star <input type="number" name="max_fork_ratio" value="{{ max_fork_ratio if max_fork_ratio is not none else '' }}" min="0" step="0.1" placeholder="any"></label>
   <label>Active within (days) <input type="number" name="active_within" value="{{ active_within if active_within is not none else '' }}" min="0" step="1" placeholder="any"></label>
   <button class="primary" type="submit">Apply</button>
@@ -54,7 +63,7 @@
 {% if error %}<div class="banner error">{{ error }}</div>{% endif %}
 
 <div class="toolbar spread">
-  <div><strong>{{ rows|length }}</strong> repos · gain over {{ window }} day{% if window != 1 %}s{% endif %}</div>
+  <div><strong>{{ rows|length }}</strong> repos · gain over {{ window }} day{% if window != 1 %}s{% endif %}{% if complete_only %} <span class="muted">· only complete data</span>{% endif %}{% if rates %} <span class="muted">· rates: fixed 1d / 7d / 30d windows</span>{% endif %}</div>
   <div class="buttons">
     <a class="button small" href="{{ export_csv }}">CSV</a>
     <a class="button small" href="{{ export_md }}">Markdown</a>
@@ -66,7 +75,7 @@
 <div class="table-scroll">
 <table>
   <thead>
-    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th><th scope="col">Accel.</th><th scope="col"></th></tr>
+    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th><th scope="col">Accel.</th>{% if rates %}<th scope="col" title="Stars per day over the last day">+/day (1d)</th><th scope="col" title="Stars per day over the last 7 days">+/week (7d)</th><th scope="col" title="Stars per day over the last 30 days">+/month (30d)</th>{% endif %}<th scope="col"></th></tr>
   </thead>
   <tbody>
     {% for r in rows %}
@@ -79,6 +88,7 @@
       <td class="num gain">+{{ "{:,}".format(r.gain(window)) }}</td>
       <td class="num">{% if r.relative_growth_for(window) is not none %}{{ "%.1f"|format(r.relative_growth_for(window)) }}%{% else %}—{% endif %}</td>
       <td class="num">{% if r.acceleration_for(window) is not none %}{{ "%.2f"|format(r.acceleration_for(window)) }}{% else %}—{% endif %}</td>
+      {% if rates %}<td class="num">{% if r.velocity_for(1) is not none %}{{ "%+.2f"|format(r.velocity_for(1)) }}{% else %}—{% endif %}</td><td class="num">{% if r.velocity_for(7) is not none %}{{ "%+.2f"|format(r.velocity_for(7)) }}{% else %}—{% endif %}</td><td class="num">{% if r.velocity_for(30) is not none %}{{ "%+.2f"|format(r.velocity_for(30)) }}{% else %}—{% endif %}</td>{% endif %}
       <td>{% if r.is_new %}<span class="badge">new</span>{% endif %}</td>
     </tr>
     {% endfor %}

@@ -191,6 +191,18 @@ class TrendRow:
             return 0.0
         return round(gain / max(self.repo.stars - gain, 1) * 100, 2)
 
+    def velocity_for(self, window: int) -> float | None:
+        """Stars gained per day across an arbitrary, fully covered window.
+
+        Unlike ``relative_growth_for``/``acceleration_for``, this is also
+        offered for reference windows that are not the selected one, so a
+        partial window must report ``None`` rather than a plausible-looking
+        number. It works for hand-built rows exactly like ``_complete`` does.
+        """
+        if not self._complete(window) or window <= 0:
+            return None
+        return round(self.gain(window) / window, 2)
+
     def acceleration_for(self, window: int) -> float | None:
         """Recent daily gain vs the next longer standard window's daily gain.
 

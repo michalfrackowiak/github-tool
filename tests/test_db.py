@@ -98,6 +98,15 @@ def test_keyword_counts(db):
     assert db.keyword_counts() == {"rag": 2, "llm": 1}
 
 
+def test_keyword_membership_maps_every_repo_to_its_keywords(db):
+    db.upsert_repo(_repo(1), keyword="rag")
+    db.upsert_repo(_repo(2), keyword="rag")
+    db.set_keywords(2, ["llm"])
+    db.upsert_repo(_repo(3))
+
+    assert db.keyword_membership() == {1: ["rag"], 2: ["rag", "llm"]}
+
+
 def test_star_daily_upsert_and_inclusive_window(db):
     db.upsert_repo(_repo(1))
     db.save_star_days(

@@ -518,6 +518,19 @@ class Database:
             ).fetchall()
         return {r["keyword"]: int(r["n"]) for r in rows}
 
+    def keyword_membership(self) -> dict[int, list[str]]:
+        """Every (repo, keyword) pair in one query, as a repo-id to keywords map.
+
+        Keyword leaderboards need to know which keyword groups a repo belongs
+        to, which the single-keyword ``list_repos`` filter cannot answer. One
+        query keeps the read cheap on a large index.
+        """
+        members: dict[int, list[str]] = {}
+        with self.connect() as conn:
+            for row in conn.execute("SELECT repo_id, keyword FROM repo_keywords"):
+                members.setdefault(int(row["repo_id"]), []).append(row["keyword"])
+        return members
+
     @staticmethod
     def _fts_query(query: str) -> str:
         terms = [t for t in query.replace('"', " ").split() if t]

@@ -1,6 +1,6 @@
 # GitHub-Tool — Build Roadmap
 
-**Status:** Phases 0–11 implemented and validated. The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–11 are complete. Seven independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 257 tests pass with no skips/xfails. **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
+**Status:** Phases 0–13 implemented and validated. The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Eight independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 347 tests pass with no skips/xfails. **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
 
 | Phase | Focus | Estimate |
 |---|---|---|
@@ -16,6 +16,8 @@
 | 9 | Search parity and activity signal | ~1 day |
 | 10 | Fork search scope | ~½ day |
 | 11 | Auto-saved searches & web crawl trigger | 2–3 days |
+| 12 | UI and ranking improvements (follow-up) | 2–3 days |
+| 13 | Leaderboards, velocity rates, extended display/filters | 1–2 days |
 
 ## Phase 0 — Validate (½ day)
 
@@ -98,7 +100,7 @@
 ## Phase 7 — Hardening (~2 days)
 
 - [x] Add a scheduler (cron or systemd). — Also GitHub Actions with DB cache restore.
-- [x] Add tests against recorded API fixtures. - 257 tests pass; `httpx.MockTransport` fixtures cover retry/backoff, ETag/304, README, star history, GraphQL, OSS Insight, and Trending HTML.
+- [x] Add tests against recorded API fixtures. - 347 tests pass; `httpx.MockTransport` fixtures cover retry/backoff, ETag/304, README, star history, GraphQL, OSS Insight, and Trending HTML.
 - [x] Add logging and token hygiene. — Token redaction, `Settings` repr excludes secrets, httpx noise suppressed.
 - [x] If scheduling via GitHub Actions, use a PAT — the built-in `GITHUB_TOKEN` is capped at 1,000 requests/hour/repository. — `secrets.GH_TOOL_TOKEN` with an explicit warning.
 - [x] Add a short doc of rate limits and policy rules for future reference. — `docs/rate-limits.md`.
@@ -119,7 +121,7 @@ Derived from gaps and risks in `context.md` that were not needed for Phases 0–
 
 - [x] Add an `in:readme` checkbox to web search for API-source queries, matching the CLI/crawl option. — Preserved in sort and export links.
 - [x] Add an optional "active within N days" filter to trend ranking (CLI + web + exports) based on each repo's `pushed_at`, as a cheap real-activity proxy. — `--active-within` / `active_within`.
-- [x] Add regression tests and update user-facing docs for both options. — 257 tests pass; README and validation notes updated.
+- [x] Add regression tests and update user-facing docs for both options. — 347 tests pass; README and validation notes updated.
 
 **Done when:** all Phase 9 boxes are checked and the full pytest suite passes with no skipped/xfailed tests.
 
@@ -129,7 +131,7 @@ GitHub excludes forks from repository search unless `fork:true` is present; the 
 
 - [x] Add `include_forks` to the planner and crawler so `fork:true` reaches every generated slice. — `compose_query()` / `plan_slices()` / `Crawler.plan_profile()` / `Crawler.run()`.
 - [x] Add `--include-forks` to CLI `search` and `crawl`, appending `fork:true` to API queries. — Web search now adds the same qualifier when the checkbox is checked.
-- [x] Add regression tests and update docs. — 257 tests pass; README and validation notes updated.
+- [x] Add regression tests and update docs. — 347 tests pass; README and validation notes updated.
 
 **Done when:** all Phase 10 boxes are checked and the full pytest suite passes with no skipped/xfailed tests.
 
@@ -144,10 +146,10 @@ Interpretation: "automatically saved" means the **search definition** (query plu
 - [x] Start crawls as single-flight background jobs (in-process worker plus persisted `crawl_jobs` rows) instead of blocking the request; expose `/crawl/status/{job_id}` or auto-refreshing status on `/crawl` with phase, profile, progress, summary, and error. — Busy requests return 409; phases advance `planning → crawling → finalizing → done` (heartbeat preserves the current phase for liveness only); status mapping has one owner (`crawl_job_status()`); live jobs heartbeat every 60s and stale jobs are reaped at startup and claim time so a killed worker cannot block the slot forever.
 - [x] Run the web-triggered crawl through `Crawler.run()` so each discovered repo is upserted immediately by `_store_repo()`. Verify the worker uses the same `GITHUB_TOOL_DB` path as the web app, and extend the crawl summary with inserted/updated/readme counts for the status view. — `run_crawl_job()` reuses the app `Database`; `CrawlSummary` now reports `repos_updated`.
 - [x] Guard against abuse: allow only one active crawl, cap slices/pages/results, accept no arbitrary host/proxy/token input from the form, and document that the UI must stay bound to loopback unless authentication is added. — Documented in `docs/rate-limits.md` and the crawl page.
-- [x] Add regression tests: auto-save on web and CLI search, history replay/clear, offline rejection, single-flight rejection, `/crawl` form and status flow, and DB updates for each crawled repo including dedupe by numeric repo ID. Update schema-migration tests. — 257 tests pass, including schema version 2 upgrade and stale-job recovery.
+- [x] Add regression tests: auto-save on web and CLI search, history replay/clear, offline rejection, single-flight rejection, `/crawl` form and status flow, and DB updates for each crawled repo including dedupe by numeric repo ID. Update schema-migration tests. — 347 tests pass, including schema version 2 upgrade and stale-job recovery.
 - [x] Update `README.md`, `context.md`, `docs/rate-limits.md`, and `docs/live-validation.md` with the new UI affordance, background-job behavior, rate-limit expectations, and refreshed test counts.
 
-**Done when:** every web and CLI search leaves a replayable history entry, the `/crawl` button starts one bounded background crawl at a time and reports progress, every discovered repo is visible in the local DB before the run finishes, and the full pytest suite passes with no skipped/xfailed tests. — Verified with 257 passing tests, 88.29% coverage, a live bounded `POST /crawl` smoke test that inserted 62 repos through `Crawler.run()`, and the previously completed 173/173-slice live crawl that persisted all discovered repos.
+**Done when:** every web and CLI search leaves a replayable history entry, the `/crawl` button starts one bounded background crawl at a time and reports progress, every discovered repo is visible in the local DB before the run finishes, and the full pytest suite passes with no skipped/xfailed tests. — Verified with 347 passing tests, 89.54% coverage, a live bounded `POST /crawl` smoke test that inserted 62 repos through `Crawler.run()`, and the previously completed 173/173-slice live crawl that persisted all discovered repos.
 
 ## Phase 12 — UI and ranking improvements (follow-up)
 
@@ -161,6 +163,21 @@ Usability and ranking expansion after Phase 11, on top of the live 29,524-repo l
 - [x] Report per-language match counts for multi-language API searches instead of a summed total.
 - [x] Fix empty trend exports emitting repo columns: `TREND_COLUMNS` is passed explicitly by the web and CLI trend export paths.
 - [x] Preserve the full applied-filter set in the `/saved` Trends replay links (window, sort, language, min_stars, license, forks, archived, active_within, max_fork_ratio).
-- [x] Regression tests for every item above; suite is 257 tests, 0 skipped/xfailed, 88.29% coverage, ruff clean.
+- [x] Regression tests for every item above; suite is 347 tests, 0 skipped/xfailed, 89.54% coverage, ruff clean.
 
-**Done when:** every ranking and filter is reachable from the web UI and CLI, trend exports keep trend columns when empty, and the full pytest suite passes with no skipped/xfailed tests. — Verified with 257 passing tests and 88.29% coverage; live crawl data (29,524 repos) used for the smoke checks.
+**Done when:** every ranking and filter is reachable from the web UI and CLI, trend exports keep trend columns when empty, and the full pytest suite passes with no skipped/xfailed tests. — Verified with 347 passing tests and 89.54% coverage; live crawl data used for the smoke checks.
+
+## Phase 13 — Leaderboards, velocity rates, and extended display/filters (1–2 days)
+
+Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtask 6. Follows the fourth independent reviewer pass over the live index.
+
+- [x] P0 Fix the trend row `limit`: it pre-filtered the candidate pool by star count, so "most gained" ranked only among the most starred repos. The cap now applies after ranking, exactly like `min_gain`. — Regression test pins an 80-star repo with a 70-star gain above a 50,000-star repo with none.
+- [x] Velocity rates: `TrendRow.velocity_for(window)` (stars per day, `None` for incomplete windows) displayed as `+/day (1d)`, `+/week (7d)`, `+/month (30d)` — fixed reference windows, so the columns mean the same thing on every screen. `--rates` on the CLI, `rates=1` on the page, and `per_day_1d/7d/30d` in both export builders.
+- [x] `GET /leaderboards` (+ template, nav entry, export): top-10 most-gained repos per category, per period, grouped by language or by the keywords a repo was crawled under. One candidate pool, one `bulk_trend_windows` call, one `compute_trend_row` per repo, then in-memory slicing per (category, period) reusing `_sorted_rows` — the incomplete-data invariant is inherited, never reimplemented. Invalid `periods`/`categories` return 400 with the valid values, never a silent coercion.
+- [x] 6.4a "Only complete data" toggle on `/trends`: a `complete=1` checkbox drops rows whose selected window has incomplete star history, applied before `min_gain`/`limit` so displayed counts stay honest. Mirrored into the page's export URLs and honored by `_export_rows()` (filter-parity invariant); `trends --complete` does the same in the terminal.
+- [x] 6.4b Category quick-picks on `/trends`: preset chips above the toolbar (AI · Python · 7d, Systems · Rust · 30d, Web · TypeScript · 30d, All · All · today) that fill keyword, language, and window in one click, plus Today/This week/This month window shortcuts that keep the other applied filters. Pure template/URL work over the existing filters — no engine or export change, so parity is free. Every chip's keyword slug and language come from `github_tool/keywords.py`; a test asserts each preset renders 200 and applies its three selections.
+- [x] 6.4c CLI parity for leaderboards: a `leaderboards` subcommand reusing `trends.leaderboards()`, with `--periods today,7d,30d` (default `7d`), `--categories languages|keywords` (default `languages`), `--top N` (default 10), and the shared trend filters (`--min-stars`, `--license`, `--include-archived`, `--include-forks`, `--max-fork-ratio`, `--active-within`, `--min-gain`, `--json`); every flag has help text. Tables group by category with one block per period and columns rank/full_name/language/stars/gain; `--json` emits the same rows the web export emits (category, period, rank, full_name, url, language, stars, gain, complete), pinned by a test comparing the two directly. Unknown `--categories`/`--periods` values fail with the valid list instead of defaulting.
+- [x] 6.4d Window presets: the Today/This week/This month shortcuts shipped with 6.4b (same chip row, window-only, other filters preserved).
+- [x] 6.5 Docs and counts: README (CLI rows, examples, Architecture UI bullet), `roadmap.md`, `docs/ui-improvements-plan.md`, and a Phase 13 section in `docs/live-validation.md` with measured timings and offline smoke checks; test/coverage counts refreshed everywhere they appear.
+
+**Done when:** every advertised trend filter is implemented by the export that carries it, no enum param is silently coerced, the CLI table/JSON matches the web export for the same request, and the full pytest suite passes with `ruff check .` clean and coverage ≥ 85%. — Verified with 347 passing tests, 0 skipped/xfailed, 89.54% coverage.

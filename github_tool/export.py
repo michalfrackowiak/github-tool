@@ -23,6 +23,16 @@ REPO_COLUMNS = (
     "fork",
 )
 
+# Fixed reference windows behind the per-day rate columns. They do NOT follow
+# the selected ranking window, so "per_day_7d" means the same thing on every
+# screen and in every export. Shared by the web and CLI export builders so the
+# two cannot drift apart.
+TREND_RATE_FIELDS: tuple[tuple[str, int], ...] = (
+    ("per_day_1d", 1),
+    ("per_day_7d", 7),
+    ("per_day_30d", 30),
+)
+
 TREND_COLUMNS = (
     "rank",
     "full_name",
@@ -34,6 +44,7 @@ TREND_COLUMNS = (
     "fork_ratio",
     "relative_growth",
     "acceleration",
+    *(name for name, _days in TREND_RATE_FIELDS),
     "is_new",
     "license",
 )

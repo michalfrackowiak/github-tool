@@ -13,8 +13,9 @@ from typing import Any
 
 from .config import Settings
 from .db import Database
+from .export import TREND_RATE_FIELDS
 from .github import GitHubClient, GitHubError, OfflineError
-from .keywords import KEYWORDS, PROFILES, WINDOW_LABELS, get_keyword, write_keyword_map
+from .keywords import KEYWORDS, PROFILES, WINDOW_DAYS, WINDOW_LABELS, get_keyword, write_keyword_map
 from .links import generate_links
 from .models import utc_today
 from .search_history import normalize_search_params, record_best_effort
@@ -81,31 +82,39 @@ def _table(headers: list[str], rows: list[list[Any]], widths: list[int] | None =
     return "\n".join(lines)
 
 
-def _trend_export_rows(rows: list[Any], window: int = 7) -> list[dict[str, Any]]:
+def _velocity_cell(velocity: float | None) -> str:
+    """Signed per-day rate, or an em dash when the window is incomplete."""
+    return "—" if velocity is None else f"{velocity:+.2f}"
+
+
+def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) -> list[dict[str, Any]]:
     out = []
     for rank, row in enumerate(rows, start=1):
-        out.append(
-            {
-                "rank": rank,
-                "full_name": row.repo.full_name,
-                "url": row.repo.url,
-                "language": row.repo.language or "",
-                "stars": row.repo.stars,
-                "forks": row.repo.forks,
-                "gain": row.gain(window),
-                "fork_ratio": round(row.repo.forks / max(row.repo.stars, 1), 3),
-                "relative_growth": (
-                    "" if row.relative_growth_for(window) is None
-                    else row.relative_growth_for(window)
-                ),
-                "acceleration": (
-                    "" if row.acceleration_for(window) is None
-                    else row.acceleration_for(window)
-                ),
-                "is_new": row.is_new,
-                "license": row.repo.license or "",
-            }
-        )
+        exported: dict[str, Any] = {
+            "rank": rank,
+            "full_name": row.repo.full_name,
+            "url": row.repo.url,
+            "language": row.repo.language or "",
+            "stars": row.repo.stars,
+            "forks": row.repo.forks,
+            "gain": row.gain(window),
+            "fork_ratio": round(row.repo.forks / max(row.repo.stars, 1), 3),
+            "relative_growth": (
+                "" if row.relative_growth_for(window) is None
+                else row.relative_growth_for(window)
+            ),
+            "acceleration": (
+                "" if row.acceleration_for(window) is None
+                else row.acceleration_for(window)
+            ),
+            "is_new": row.is_new,
+            "license": row.repo.license or "",
+        }
+        if rates:
+            for key, days in TREND_RATE_FIELDS:
+                velocity = row.velocity_for(days)
+                exported[key] = "" if velocity is None else velocity
+        out.append(exported)
     return out
 
 
@@ -278,12 +287,17 @@ def cmd_trends(args: argparse.Namespace) -> int:
         limit=args.limit,
         keyword=args.keyword,
         min_gain=args.min_gain,
+        complete_only=args.complete,
     )
     if args.json:
-        print(json.dumps(_trend_export_rows(rows, window), indent=2))
+        print(json.dumps(_trend_export_rows(rows, window, rates=args.rates), indent=2))
         return 0
-    table_rows = [
-        [
+    # The rate columns are fixed 1d/7d/30d reference windows, independent of the
+    # window the user ranked by.
+    rate_windows = (1, 7, 30) if args.rates else ()
+    table_rows = []
+    for i, r in enumerate(rows, start=1):
+        cells: list[Any] = [
             i,
             r.repo.full_name,
             r.repo.language or "-",
@@ -293,13 +307,152 @@ def cmd_trends(args: argparse.Namespace) -> int:
             if r.relative_growth_for(window) is None
             else f"{r.relative_growth_for(window):.1f}%",
             "-" if r.acceleration_for(window) is None else f"{r.acceleration_for(window):.2f}",
-            "new" if r.is_new else "",
         ]
-        for i, r in enumerate(rows, start=1)
-    ]
-    print(_table(["#", "Repository", "Language", "Stars", f"Gain {window}d", "Growth", "Accel", ""], table_rows, [4, 42, 14, 10, 12, 9, 7, 5]))
+        cells.extend(_velocity_cell(r.velocity_for(days)) for days in rate_windows)
+        cells.append("new" if r.is_new else "")
+        table_rows.append(cells)
+    headers = ["#", "Repository", "Language", "Stars", f"Gain {window}d", "Growth", "Accel"]
+    widths = [4, 42, 14, 10, 12, 9, 7]
+    if args.rates:
+        headers += ["+/day (1d)", "+/week (7d)", "+/month (30d)"]
+        widths += [11, 13, 14]
+    headers.append("")
+    widths.append(5)
+    print(_table(headers, table_rows, widths))
     if not rows:
         print("\nNo rows. Crawl/backfill first: python -m github_tool crawl && python -m github_tool backfill")
+    return 0
+
+
+def _period_label(days: int) -> str:
+    """Display label for a ranking window, using the same words as the web UI."""
+    key = next((key for key, value in WINDOW_DAYS.items() if value == days), None)
+    return WINDOW_LABELS.get(key, f"{days}d") if key else f"{days}d"
+
+
+def _leaderboard_periods(value: str) -> list[int]:
+    """``--periods`` keys as day counts, in the order given, deduplicated.
+
+    Uses ``_window_days`` so the CLI accepts the same spellings as
+    ``trends --window`` (``today``, ``7d``, or a plain day count) and rejects
+    anything else instead of silently defaulting.
+    """
+    periods: list[int] = []
+    for raw in value.split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        days = _window_days(raw)
+        if days not in periods:
+            periods.append(days)
+    if not periods:
+        raise ValueError(
+            f"--periods must list at least one window ({', '.join(WINDOW_DAYS)})"
+        )
+    return periods
+
+
+def _leaderboard_export_rows(boards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows for ``leaderboards --json``, identical to the web export's rows.
+
+    Same keys, same order, same values as ``/export.json?leaderboards=1``, so
+    the two cannot drift apart.
+    """
+    from .trends import window_is_complete
+
+    rows: list[dict[str, Any]] = []
+    for board in boards:
+        for rank, row in board["entries"]:
+            rows.append(
+                {
+                    "category": board["category"],
+                    "period": board["period"],
+                    "rank": rank,
+                    "full_name": row.repo.full_name,
+                    "url": row.repo.url,
+                    "language": row.repo.language or "",
+                    "stars": row.repo.stars,
+                    "gain": row.gain(board["period"]),
+                    "complete": window_is_complete(row, board["period"]),
+                }
+            )
+    return rows
+
+
+def _indent(text: str, prefix: str = "  ") -> str:
+    return "\n".join(prefix + line for line in text.splitlines())
+
+
+def _print_leaderboards(boards: list[dict[str, Any]]) -> None:
+    """One block per category, one table per period, like the page renders."""
+    from .trends import window_is_complete
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for board in boards:
+        groups.setdefault(board["category"], []).append(board)
+    if not groups:
+        print(
+            "\nNo boards. Crawl/backfill first: "
+            "python -m github_tool crawl && python -m github_tool backfill"
+        )
+        return
+    for name, category_boards in groups.items():
+        pool = category_boards[0]["pool"]
+        print(f"{name} — {pool} repo{'' if pool == 1 else 's'} indexed")
+        for board in category_boards:
+            print(f"\n  {_period_label(board['period'])}")
+            rows = []
+            for rank, row in board["entries"]:
+                gain = f"+{row.gain(board['period']):,}"
+                if not window_is_complete(row, board["period"]):
+                    gain += " (partial)"
+                rows.append(
+                    [
+                        rank,
+                        row.repo.full_name,
+                        row.repo.language or "-",
+                        f"{row.repo.stars:,}",
+                        gain,
+                    ]
+                )
+            if rows:
+                print(_indent(_table(["#", "Repository", "Language", "Stars", "Gain"], rows), "  "))
+            else:
+                print("  No repos qualify for this period.")
+
+
+def _indent(text: str, prefix: str = "  ") -> str:
+    return "\n".join(prefix + line for line in text.splitlines())
+
+
+def cmd_leaderboards(args: argparse.Namespace) -> int:
+    from .trends import LEADERBOARD_CATEGORY_KEYS, leaderboards
+
+    if args.categories not in LEADERBOARD_CATEGORY_KEYS:
+        # Never silently default: a board nobody asked for is a wrong answer.
+        raise ValueError(
+            f"--categories must be one of {', '.join(LEADERBOARD_CATEGORY_KEYS)}, "
+            f"got {args.categories!r}"
+        )
+    settings = _settings(args)
+    db = _db(settings)
+    boards = leaderboards(
+        db,
+        periods=_leaderboard_periods(args.periods),
+        category=LEADERBOARD_CATEGORY_KEYS[args.categories],
+        top=args.top,
+        min_stars=args.min_stars,
+        license=args.license,
+        include_archived=args.include_archived,
+        include_forks=args.include_forks,
+        max_fork_ratio=args.max_fork_ratio,
+        active_within_days=args.active_within,
+        min_gain=args.min_gain,
+    )
+    if args.json:
+        print(json.dumps(_leaderboard_export_rows(boards), indent=2))
+        return 0
+    _print_leaderboards(boards)
     return 0
 
 
@@ -575,8 +728,30 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
     p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for the selected window")
     p.add_argument("--limit", type=int, default=30, help="Maximum rows to show")
+    p.add_argument("--rates", action="store_true", help="Add stars-per-day columns for the fixed 1d, 7d and 30d windows")
+    p.add_argument("--complete", action="store_true", help="Only show repos whose star history covers the whole selected window")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p.set_defaults(func=cmd_trends)
+
+    p = sub.add_parser("leaderboards", parents=[common], help="Show top-N most-gained repos per category, per period")
+    p.add_argument(
+        "--periods", default="7d",
+        help="Comma-separated ranking windows: today, 7d, 30d, 90d, 365d",
+    )
+    p.add_argument(
+        "--categories", default="languages",
+        help="Board dimension: languages (group by language) or keywords (group by crawled keyword)",
+    )
+    p.add_argument("--top", type=int, default=10, help="Rows per board")
+    p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
+    p.add_argument("--license", help="Filter by license name")
+    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument("--include-forks", action="store_true", help="Include forks")
+    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
+    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for each period")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
+    p.set_defaults(func=cmd_leaderboards)
 
     p = sub.add_parser("backfill", parents=[common], help="Backfill star history for indexed repos")
     p.add_argument("ids", nargs="*", help="Repo ids (default: candidates)")

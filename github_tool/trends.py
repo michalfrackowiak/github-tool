@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timedelta
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
-from .github import OssInsightResult
+from .github import GitHubError, OssInsightResult
 from .models import Repo, StarDay, TrendRow, parse_datetime, utc_today
 
 
@@ -194,10 +194,30 @@ def take_snapshots(
     size = max(1, min(batch_size, 100))
     for start in range(0, len(full_names), size):
         chunk = full_names[start : start + size]
-        for repo in client.repo_stats(chunk):
+        for repo in _snapshot_repos(client, chunk):
             db.save_snapshot(repo.id, repo.stars, repo.forks, today)
             stored += 1
     return stored
+
+
+def _snapshot_repos(client, chunk: list[str]) -> list[Repo]:
+    """Batched repo stats, dropping names GitHub can no longer resolve.
+
+    A batch is one GraphQL query, so a single renamed or deleted repo fails the
+    whole 100-name request. Split the batch until the missing name is isolated
+    and skipped. Only "NOT_FOUND" is split: a rate-limit or transport error
+    would mean retrying forever, so it still propagates.
+    """
+    try:
+        return list(client.repo_stats(chunk))
+    except GitHubError as exc:
+        if "NOT_FOUND" not in str(exc):
+            raise
+        if len(chunk) == 1:
+            # Isolated the vanished repo itself: skip it rather than fail the run.
+            return []
+        middle = len(chunk) // 2
+        return _snapshot_repos(client, chunk[:middle]) + _snapshot_repos(client, chunk[middle:])
 
 
 def star_gain(
@@ -289,6 +309,19 @@ def compute_trend_row(
     )
 
 
+def window_is_complete(row: TrendRow, window: int) -> bool:
+    """Whether a window is backed by complete star history.
+
+    This is ``TrendRow``'s own rule (``has_data`` when the caller tracked it,
+    otherwise any window present in ``gains``), kept here so the engine, the web
+    page, its export, and the CLI all agree on which gains are partial rather
+    than a full window's worth.
+    """
+    if row.has_data is None:
+        return window in row.gains
+    return bool(row.has_data.get(window, False))
+
+
 def _sorted_rows(rows: list[TrendRow], sort: str, window: int) -> list[TrendRow]:
     if sort == "most_gained":
         return sorted(
@@ -367,8 +400,15 @@ def get_trending(
     active_within_days: int | None = None,
     keyword: str | None = None,
     min_gain: int = 0,
+    complete_only: bool = False,
 ) -> list[TrendRow]:
-    """Rank candidate repos by recent star activity."""
+    """Rank candidate repos by recent star activity.
+
+    ``complete_only`` drops rows whose selected window is not backed by
+    complete star history. It is applied after ranking and before
+    ``min_gain``/``limit``, so the survivors keep their order and the counts the
+    caller shows stay honest.
+    """
     if window not in WINDOWS_DAYS:
         raise ValueError(f"window must be one of {WINDOWS_DAYS}, got {window!r}")
     if sort not in SORTS:
@@ -383,6 +423,10 @@ def get_trending(
         raise ValueError("min_gain must be non-negative")
 
     today = _today(today)
+    # ``limit`` must not reach ``_candidates``: that helper caps the candidate
+    # pool by star count, which would rank "most gained" only among the most
+    # starred repos and silently drop a fast-growing small repo. The cap is
+    # applied below, after ranking, so it means what the docs say.
     repos = _candidates(
         db,
         min_stars=min_stars,
@@ -410,10 +454,151 @@ def get_trending(
         for repo in repos
     ]
     rows = _sorted_rows(rows, sort, window)
+    if complete_only:
+        rows = [r for r in rows if window_is_complete(r, window)]
     rows = [r for r in rows if r.gain(window) >= min_gain]
     if limit is not None:
         rows = rows[:limit]
     return rows
+
+
+LEADERBOARD_CATEGORIES: tuple[str, ...] = ("language", "keyword")
+
+# The plural spellings the UI and the CLI accept for ``category``. One owner, so
+# the form, the 400 message, and the CLI flag cannot disagree about them.
+LEADERBOARD_CATEGORY_KEYS: dict[str, str] = {
+    "languages": "language",
+    "keywords": "keyword",
+}
+
+
+def _leaderboard_groups(
+    rows: list[TrendRow],
+    category: str,
+    keyword_members: Mapping[int, Sequence[str]],
+) -> dict[str, list[TrendRow]]:
+    """Bucket ranked rows by the requested leaderboard dimension.
+
+    A repo without a language lands in "(none)" rather than being dropped, and
+    a repo crawled under several keywords appears under each of them: the group
+    is the grouping dimension, not a filter.
+    """
+    groups: dict[str, list[TrendRow]] = {}
+    if category == "language":
+        for row in rows:
+            groups.setdefault(row.repo.language or "(none)", []).append(row)
+        return groups
+    for row in rows:
+        for slug in keyword_members.get(row.repo.id) or ():
+            groups.setdefault(slug, []).append(row)
+    return groups
+
+
+def leaderboards(
+    db,
+    *,
+    periods: Sequence[int] = (1, 7, 30),
+    category: str = "language",
+    top: int = 10,
+    min_stars: int = 50,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    license: str | None = None,
+    max_fork_ratio: float | None = None,
+    active_within_days: int | None = None,
+    min_gain: int = 0,
+    today: date | None = None,
+    keyword_members: Mapping[int, Sequence[str]] | None = None,
+) -> list[dict]:
+    """Top-``top`` most-gained boards per category and per period.
+
+    One candidate pool, one bulk window read, one ``compute_trend_row`` per
+    repo: every board on the page shares that work instead of re-querying per
+    group. Ranking reuses ``_sorted_rows(..., "most_gained", period)`` and then
+    caps at ``top`` — the same order as ``get_trending``, so the incomplete-data
+    invariant is inherited rather than reimplemented. ``top`` is applied after
+    ranking for the same reason ``get_trending``'s ``limit`` is: capping the
+    candidate pool first would rank by star count and drop a fast-growing small
+    repo.
+
+    ``category="language"`` groups by ``repo.language or "(none)"``;
+    ``category="keyword"`` groups by the keywords a repo was crawled under, so a
+    repo can appear in several keyword boards. Returns one dict per
+    (category, period): ``category``, ``period``, ``pool`` (how many repos are
+    in that group), and ``entries`` as ``(rank, TrendRow)`` pairs.
+    """
+    if category not in LEADERBOARD_CATEGORIES:
+        raise ValueError(
+            f"category must be one of {LEADERBOARD_CATEGORIES}, got {category!r}"
+        )
+    wanted_periods = list(dict.fromkeys(int(p) for p in periods))
+    if not wanted_periods:
+        raise ValueError(f"periods must list at least one of {WINDOWS_DAYS}")
+    for period in wanted_periods:
+        if period not in WINDOWS_DAYS:
+            raise ValueError(f"period must be one of {WINDOWS_DAYS}, got {period!r}")
+    if top < 1:
+        raise ValueError("top must be at least 1")
+    if min_gain < 0:
+        raise ValueError("min_gain must be non-negative")
+    if max_fork_ratio is not None and (
+        not math.isfinite(max_fork_ratio) or max_fork_ratio < 0
+    ):
+        raise ValueError("max_fork_ratio must be a finite non-negative number")
+    if active_within_days is not None and active_within_days < 0:
+        raise ValueError("active_within_days must be non-negative")
+
+    today = _today(today)
+    repos = _candidates(
+        db,
+        min_stars=min_stars,
+        include_archived=include_archived,
+        include_forks=include_forks,
+        license=license,
+        max_fork_ratio=max_fork_ratio,
+    )
+    if active_within_days is not None:
+        cutoff = today - timedelta(days=active_within_days)
+        repos = [
+            r for r in repos
+            if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
+        ]
+    by_id = db.bulk_trend_windows(
+        [r.id for r in repos],
+        WINDOWS_DAYS,
+        today,
+        {r.id: _parse_date(r.created_at) for r in repos},
+    )
+    rows = [
+        compute_trend_row(db, repo, today=today, windows=by_id.get(repo.id))
+        for repo in repos
+    ]
+    # Keyword grouping needs every (repo, keyword) pair, which is a different
+    # question from the single-keyword candidate filter; the caller may already
+    # hold that map, so it can be injected instead of re-read. Language boards
+    # never read it.
+    members = keyword_members
+    if members is None and category == "keyword":
+        members = db.keyword_membership()
+    groups = _leaderboard_groups(rows, category, members or {})
+
+    boards: list[dict] = []
+    for name in sorted(groups, key=lambda group: (-len(groups[group]), group)):
+        group_rows = groups[name]
+        for period in wanted_periods:
+            ranked = _sorted_rows(group_rows, "most_gained", period)
+            ranked = [r for r in ranked if r.gain(period) >= min_gain]
+            boards.append(
+                {
+                    "category": name,
+                    "period": period,
+                    "pool": len(group_rows),
+                    "entries": [
+                        (rank, row) for rank, row in enumerate(ranked[:top], start=1)
+                    ],
+                }
+            )
+    return boards
 
 
 def discover_hints(
