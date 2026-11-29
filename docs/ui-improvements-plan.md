@@ -50,12 +50,13 @@ export columns, and the saved-trends replay whitelist, with regression tests.
 
 ## Subtask 3 — Docs, full verification, PR
 
-- [ ] 3.1 Update README (CLI table, trends options, UI description) and
+- [x] 3.1 Update README (CLI table, trends options, UI description) and
       `docs/live-validation.md`, `roadmap.md` with new options and refreshed test
       counts.
-- [ ] 3.2 Run `ruff check .`, full pytest suite with `--cov-fail-under=85`,
+- [x] 3.2 Run `ruff check .`, full pytest suite with `--cov-fail-under=85`,
       and the launcher/exe rebuild + smoke test at the end.
-- [ ] 3.3 Open PR from `feat/ui-rank-improvements`, run CI, review, merge.
+- [x] 3.3 Open PR from `feat/ui-rank-improvements`, run CI, review, merge.
+      — PR #5 merged as `961cfb8` (257 tests, 88.29% coverage).
 
 ## Subtask 4 — UI polish (second round, `feat/ui-polish-2`)
 
