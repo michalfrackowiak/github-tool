@@ -25,7 +25,7 @@
     {% if commands %}
     <div class="table-scroll">
     <table class="compact">
-      <thead><tr><th>Command</th><th>Line</th><th>Confidence</th></tr></thead>
+      <thead><tr><th scope="col">Command</th><th scope="col">Line</th><th scope="col">Confidence</th></tr></thead>
       <tbody>
         {% for c in commands %}
         <tr><td><code>{{ c.cmd }}</code></td><td class="num">{{ c.source_line }}</td><td><span class="badge {{ c.confidence }}">{{ c.confidence }}</span></td></tr>
@@ -43,7 +43,7 @@
     {% if hardware_primary %}
     <div class="table-scroll">
     <table class="compact">
-      <thead><tr><th>GPU</th><th>VRAM</th><th>RAM</th><th>Disk</th><th>OS</th><th>Line</th></tr></thead>
+      <thead><tr><th scope="col">GPU</th><th scope="col">VRAM</th><th scope="col">RAM</th><th scope="col">Disk</th><th scope="col">OS</th><th scope="col">Line</th></tr></thead>
       <tbody>
         {% for h in hardware_primary %}
         <tr>
@@ -99,7 +99,7 @@
   {% if readme_excerpt %}
   <pre class="readme">{{ readme_excerpt }}</pre>
   {% else %}
-  <p class="muted">README not fetched yet. {% if not offline %}Open this page online or run an extract.{% endif %}</p>
+  <p class="muted">README not fetched yet. {% if not offline %}Run <code>python -m github_tool extract --fetch-missing</code> to fill it in.{% endif %}</p>
   {% endif %}
 </section>
 {% endblock %}

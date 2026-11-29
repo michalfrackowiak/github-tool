@@ -47,6 +47,7 @@
 <div class="toolbar spread">
   <div>
     <strong>{{ repos|length }}</strong> shown{% if language_counts %} · {% for c in language_counts %}<span class="muted">{{ c.language }}: {{ "{:,}".format(c.count) }} matches</span>{% if not loop.last %} · {% endif %}{% endfor %}{% elif total %} of <span class="muted">{{ "{:,}".format(total) }} {{ 'indexed matches' if source == 'local' else 'matches' }}</span>{% endif %}
+    {% if history_saved %}<div class="muted small">Recorded in your search history · <a href="/saved">view on Saved</a></div>{% endif %}
   </div>
   <div class="buttons">
     <a class="button small" href="{{ sort_urls.stars }}">Stars</a>
@@ -61,7 +62,7 @@
 <div class="table-scroll">
 <table>
   <thead>
-    <tr><th>#</th><th>Repository</th><th>Stars</th><th>Forks</th><th>Language</th><th>License</th><th>Updated</th><th>Description</th></tr>
+    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Stars</th><th scope="col">Forks</th><th scope="col">Language</th><th scope="col">License</th><th scope="col">Updated</th><th scope="col">Description</th></tr>
   </thead>
   <tbody>
     {% for r in repos %}
@@ -82,7 +83,8 @@
 {% else %}
 <div class="empty">
   <p>No results yet.</p>
-  {% if source == 'local' %}<p class="muted">Run <code>python -m github_tool crawl --profile ai</code> to populate the index, or switch to GitHub API.</p>{% endif %}
+  {% if source == 'local' %}<p class="muted">Run <code>python -m github_tool crawl --profile ai</code> to populate the index, or switch to GitHub API.</p>
+  {% else %}<p class="muted">Lower Min stars, clear the license/fork filters, or run a local crawl: <code>python -m github_tool crawl --profile ai</code>.</p>{% endif %}
 </div>
 {% endif %}
 

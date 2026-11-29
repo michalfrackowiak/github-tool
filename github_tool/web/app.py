@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import html
 from pathlib import Path
 import threading
@@ -70,6 +71,51 @@ def _sparkline_svg(series: list[tuple[str, int]], width: int = 280, height: int 
 templates.env.filters["sparkline"] = _sparkline_svg
 templates.env.filters["shortdate"] = lambda value: (value or "")[:10]
 templates.env.filters["urlencode"] = lambda value: quote(str(value), safe="")
+
+
+def _parse_iso_timestamp(text: str) -> datetime | None:
+    """Best-effort ISO-8601 parse, treating a naive stamp as UTC."""
+    raw = text.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _plural(count: int, unit: str) -> str:
+    return f"{count} {unit}{'' if count == 1 else 's'}"
+
+
+def _relative_time(value: Any) -> str:
+    """Age of a stored ISO timestamp: "3 hours ago", "yesterday", else the date."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parsed = _parse_iso_timestamp(text)
+    if parsed is None:
+        return text
+    seconds = (datetime.now(timezone.utc) - parsed).total_seconds()
+    if seconds < 0:  # clock skew or a future stamp: show the date, not a guess
+        return text[:10]
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{_plural(int(seconds // 60), 'minute')} ago"
+    if seconds < 86_400:
+        return f"{_plural(int(seconds // 3600), 'hour')} ago"
+    if seconds < 172_800:
+        return "yesterday"
+    if seconds < 7 * 86_400:
+        return f"{_plural(int(seconds // 86_400), 'day')} ago"
+    return text[:10]
+
+
+templates.env.filters["relativetime"] = _relative_time
 
 # Upper bound for local full-text scans. Bounded so a broad query cannot turn
 # into an unbounded fetch; it matches the export row cap.
@@ -518,7 +564,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         )
         # Record every executed search, including a failed API call with zero
         # results, so /saved always has a replayable definition to show.
-        record_best_effort(database, history_params, source, len(repos))
+        # The return value tells the template whether to say so out loud.
+        history_saved = record_best_effort(database, history_params, source, len(repos))
 
         # Everything this page advertises. ``window`` and ``source`` are page-only
         # navigation state: the export rows come from the local index, so they
@@ -582,6 +629,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 readme_query=readme_query,
                 limit=limit,
                 language_counts=language_counts,
+                history_saved=history_saved,
             ),
         )
 
@@ -590,7 +638,22 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         from ..trends import get_trending
 
         window_key = request.query_params.get("window", "7d")
-        window = WINDOW_DAYS.get(window_key, 7)
+        if window_key not in WINDOW_DAYS:
+            # Silently coercing an unknown window (e.g. "60d") to 7 days would
+            # rank repos by a window the form does not show, so refuse instead.
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(
+                    request,
+                    message=(
+                        f"Unknown trend window: {window_key!r}. "
+                        f"Valid windows: {', '.join(WINDOW_DAYS)}."
+                    ),
+                ),
+                status_code=400,
+            )
+        window = WINDOW_DAYS[window_key]
         sort = request.query_params.get("sort", "most_gained")
         language = request.query_params.get("language") or None
         min_stars = _int_param(request, "min_stars", 50, 0)
@@ -629,9 +692,14 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "min_stars": min_stars,
             "license": license_name or "",
             "keyword": keyword or "",
-            "min_gain": min_gain if min_gain is not None else 0,
             "limit": limit,
         }
+        # ``min_gain`` only rides along when the user set it: 0 is the export's
+        # own default, so carrying an unset one advertised a filter nobody
+        # applied. ``min_stars`` is different: dropping 0 there would silently
+        # reinstate the export's default of 50, so it always travels.
+        if min_gain is not None:
+            params["min_gain"] = min_gain
         if include_archived:
             params["archived"] = "1"
         if include_forks:
@@ -732,7 +800,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "repo.html",
             _context(
                 request,
-                nav="search",
+                # No nav item is active on a detail page: highlighting Search
+                # here implied the repo list was still on screen.
+                nav="",
                 repo=repo,
                 commands=commands,
                 hardware=hardware,
