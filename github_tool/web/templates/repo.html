@@ -23,6 +23,7 @@
   <section class="card">
     <h2>Install commands</h2>
     {% if commands %}
+    <div class="table-scroll">
     <table class="compact">
       <thead><tr><th>Command</th><th>Line</th><th>Confidence</th></tr></thead>
       <tbody>
@@ -31,6 +32,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
     {% else %}
     <p class="muted">No install commands extracted yet. Run <code>python -m github_tool extract --fetch-missing</code>.</p>
     {% endif %}
@@ -39,6 +41,7 @@
   <section class="card">
     <h2>Hardware requirements</h2>
     {% if hardware_primary %}
+    <div class="table-scroll">
     <table class="compact">
       <thead><tr><th>GPU</th><th>VRAM</th><th>RAM</th><th>Disk</th><th>OS</th><th>Line</th></tr></thead>
       <tbody>
@@ -54,6 +57,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
     {% elif not hardware %}
     <p class="muted">Nothing detected in the README.</p>
     {% endif %}

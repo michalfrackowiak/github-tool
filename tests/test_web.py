@@ -659,3 +659,127 @@ def test_crawl_auto_refresh_is_in_document_head(web):
     head = page.split("</head>", 1)[0]
     assert 'http-equiv="refresh"' in head
     assert 'http-equiv="refresh"' not in page.split("</head>", 1)[1]
+
+
+def test_saved_page_renders_params_as_readable_chips(web):
+    client = web(client=FakeClient())
+    client.post(
+        "/saved",
+        data={
+            "name": "readable params",
+            "keyword": "rag",
+            "window": "7d",
+            "source": "local",
+            "sort": "stars",
+            "language": "Python",
+            "q": "reranker",
+            "min_stars": "120",
+        },
+        follow_redirects=False,
+    )
+
+    page = client.get("/saved").text
+
+    assert "readable params" in page
+    # One chip per stored param, labelled by key and value separately.
+    assert '<span class="sep">:</span>' in page  # keeps the key:value shape
+    for label in ("keyword", "window", "source", "sort", "q", "min_stars"):
+        assert f"<b>{label}</b>" in page
+    for value in ("rag", "7d", "local", "stars", "reranker", "120"):
+        assert value in page
+    assert "Python" in page
+    # The raw Python dict repr is gone.
+    assert "'keyword': 'rag'" not in page
+    assert '"keyword": "rag"' not in page
+
+
+def test_saved_page_escapes_param_values(web):
+    client = web(client=FakeClient())
+    client.post(
+        "/saved",
+        data={"name": "evil params", "keyword": "rag", "q": "<script>alert(1)</script>"},
+        follow_redirects=False,
+    )
+
+    page = client.get("/saved").text
+
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+
+
+def test_crawl_page_shows_refresh_affordance_while_active(web):
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+    response = client.post("/crawl", data={"profile": "ai"}, follow_redirects=False)
+    job_id = response.headers["location"].split("job=")[1]
+
+    page = client.get(f"/crawl?job={job_id}").text
+
+    assert 'href="/crawl?job=' in page
+    assert "Refresh now" in page
+    assert 'id="refresh-countdown"' in page
+    assert 'http-equiv="refresh"' in page.split("</head>", 1)[0]
+
+
+def test_crawl_page_drops_refresh_affordance_when_finished(web, db):
+    client = web(client=FakeClient())
+    assert db.claim_crawl_job("finished-job", "ai", {"profile": "ai"}) is not None
+    db.update_crawl_job(
+        "finished-job", status="completed", phase="done", finished_at="2026-11-29T12:00:00Z"
+    )
+
+    page = client.get("/crawl?job=finished-job").text
+
+    assert "auto-refresh is off" in page
+    assert "Refresh now" not in page
+    assert 'http-equiv="refresh"' not in page
+    assert "refresh-countdown" not in page
+
+
+def test_links_page_has_filter_form_and_keeps_github_urls(web):
+    client = web(client=FakeClient())
+    response = client.get("/links?keyword=llm&language=Go&window=7d")
+
+    assert response.status_code == 200
+    assert 'method="get"' in response.text
+    assert 'action="/links"' in response.text
+    for control in ("keyword", "language", "window"):
+        assert f'name="{control}"' in response.text
+    # The current selection is preserved in the form.
+    assert '<option value="llm" selected>' in response.text
+    assert '<option value="Go" selected>' in response.text
+    assert '<option value="7d" selected>' in response.text
+    assert '<option value="">All</option>' in response.text
+    # Group rendering still emits the GitHub link-out views.
+    assert "https://github.com/search?" in response.text
+    assert "https://github.com/trending/go" in response.text
+
+
+def test_trends_sort_options_explain_their_ranking(web):
+    client = web(client=FakeClient())
+    response = client.get("/trends?window=7d")
+
+    assert response.status_code == 200
+    for value in (
+        "most_gained",
+        "fastest_growth",
+        "accelerating",
+        "new_rising",
+        "hot_new",
+        "stars",
+        "updated",
+    ):
+        assert f'value="{value}"' in response.text
+    assert "Ranks by absolute star gain in the selected window" in response.text
+    assert "Repos created in the last 90 days, ranked by relative growth" in response.text
+    assert "Ranks by total stars, ignoring the selected window" in response.text
+
+
+def test_trends_table_scrolls_horizontally_on_small_screens(web, db, make_repo):
+    db.upsert_repo(make_repo(220, "acme/scrollable", stars=500))
+    client = web(client=FakeClient())
+
+    response = client.get("/trends?window=7d&min_stars=0")
+
+    assert '<div class="table-scroll">' in response.text
+    assert response.text.index('<div class="table-scroll">') < response.text.index("<table>")
