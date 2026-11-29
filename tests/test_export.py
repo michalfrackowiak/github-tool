@@ -7,7 +7,7 @@ import io
 
 import pytest
 
-from github_tool.export import REPO_COLUMNS, to_csv, to_markdown, write_export
+from github_tool.export import REPO_COLUMNS, TREND_COLUMNS, to_csv, to_markdown, write_export
 
 
 def sample_rows():
@@ -60,6 +60,54 @@ def test_csv_empty_rows_uses_default_header():
     text = to_csv([])
     lines = text.splitlines()
     assert lines == [",".join(REPO_COLUMNS)]
+
+
+def test_csv_trend_rows_use_explicit_trend_columns():
+    rows = [
+        {
+            "rank": 1,
+            "full_name": "acme/demo",
+            "url": "https://github.com/acme/demo",
+            "language": "Python",
+            "stars": 100,
+            "forks": 5,
+            "gain": 10,
+            "fork_ratio": 0.05,
+            "relative_growth": 10.0,
+            "acceleration": 1.2,
+            "is_new": False,
+            "license": "MIT",
+        }
+    ]
+    text = to_csv(rows, columns=TREND_COLUMNS)
+    parsed = list(csv.reader(io.StringIO(text)))
+    assert parsed[0] == list(TREND_COLUMNS)
+    assert parsed[1][1] == "acme/demo"
+    assert parsed[1][6] == "10"
+
+
+def test_markdown_trend_rows_use_explicit_trend_columns():
+    rows = [
+        {
+            "rank": 1,
+            "full_name": "acme/demo",
+            "url": "https://github.com/acme/demo",
+            "language": "Python",
+            "stars": 100,
+            "forks": 5,
+            "gain": 10,
+            "fork_ratio": 0.05,
+            "relative_growth": 10.0,
+            "acceleration": 1.2,
+            "is_new": False,
+            "license": "MIT",
+        }
+    ]
+    text = to_markdown(rows, columns=TREND_COLUMNS, title="Trending 7d")
+    assert text.startswith("# Trending 7d")
+    assert "| Rank |" in text
+    assert "| Gain |" in text
+    assert "| Id |" not in text
 
 
 def test_csv_newlines_are_flattened():

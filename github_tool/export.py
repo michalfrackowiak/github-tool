@@ -23,6 +23,21 @@ REPO_COLUMNS = (
     "fork",
 )
 
+TREND_COLUMNS = (
+    "rank",
+    "full_name",
+    "url",
+    "language",
+    "stars",
+    "forks",
+    "gain",
+    "fork_ratio",
+    "relative_growth",
+    "acceleration",
+    "is_new",
+    "license",
+)
+
 
 def _clean(value: Any) -> str:
     if value is None:

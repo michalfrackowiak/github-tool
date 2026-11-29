@@ -14,7 +14,8 @@
 | 4 | Trending discovery hints | GitHub Trending HTML collector fetched 15 Python repos; GraphQL `repo_stats` enriched and stored all 15 |
 | 6 | Extraction | 60 READMEs → 190 commands, 727 hardware rows (154 numeric); 190/190 command lines matched their source line; all 190 commands semantically reviewed |
 | 6 | Manifest hints | Live `extract --manifests` stored 31 dependency hints and 1 Docker image for `Graphify-Labs/graphify` |
-| 7 | Tests / scheduler / logging | 242 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
+| 7 | Tests / scheduler / logging | 257 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
+| 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (257 tests, 88.29% coverage) |
 
 ## Phase 1 — links
 
@@ -78,8 +79,10 @@ Using a `TestClient` with the live crawl database in offline mode:
 | `/links?keyword=rag&language=Python&window=7d` | 200 |
 | `/search?keyword=rag&source=local&window=7d` | 200 |
 | `/trends?window=7d&min_stars=5000` | 200 |
+| `/trends?window=7d&sort=hot_new&keyword=rag&min_gain=0&limit=10` | 200 |
 | `/repo/Graphify-Labs/graphify` | 200 |
 | `/export.csv?trends=1&window=7d&min_stars=5000` | 200 |
+| `/export.csv?trends=1&window=7d&sort=most_gained&keyword=rag&min_gain=0&limit=10` | 200 |
 | `/health` | 200 |
 
 The repo page contained the extracted `pip install graphifyy` command and an inline SVG sparkline. CSV and Markdown exports produced the expected trend rows.
@@ -90,7 +93,7 @@ See [`extraction-validation.md`](extraction-validation.md) for method and limita
 
 ## Phase 7 — hardening
 
-- Pytest suite: **242 tests pass, 0 skipped/xfailed**. Coverage includes recorded-style API fixtures with `httpx.MockTransport` (304 reuse, 429 backoff, `Retry-After`, GraphQL errors, OSS Insight unavailable, Trending HTML parsing), CLI, web UI, planner, crawler resume, trends, extraction, export, scheduler, and logging redaction, plus regressions for every reviewer finding listed in [`review-fixes.md`](review-fixes.md).
+- Pytest suite: **257 tests pass, 0 skipped/xfailed**. Coverage includes recorded-style API fixtures with `httpx.MockTransport` (304 reuse, 429 backoff, `Retry-After`, GraphQL errors, OSS Insight unavailable, Trending HTML parsing), CLI, web UI, planner, crawler resume, trends, extraction, export, scheduler, and logging redaction, plus regressions for every reviewer finding listed in [`review-fixes.md`](review-fixes.md).
 - `github_tool/logging.py` redacts the token and `Authorization: Bearer` values; `httpx`/`httpcore` loggers are quieted at default verbosity.
 - `schedule --format cron|systemd|github-actions` prints copy-pasteable snippets. The Actions variant restores the SQLite database with `actions/cache` and uses a PAT secret.
 - Token hygiene: tokens come only from the environment, are excluded from `Settings.__repr__`, never appear in URLs, and are not printed by the validator.
@@ -99,6 +102,14 @@ See [`extraction-validation.md`](extraction-validation.md) for method and limita
 
 - `search --in-readme` and `crawl --in-readme` add GitHub's `in:readme` qualifier; the planner carries it through every emitted slice, including split/overflow slices.
 - Trend ranking accepts an optional fork/star sanity filter (`--max-fork-ratio` / `max_fork_ratio`) and exports a `fork_ratio` column. Default behaviour is unchanged (no filtering).
+- Trend ranking now supports the `hot_new` sort (repos created within 90 days ranked by relative growth for the selected window, incomplete-data rows last), a `--keyword` slug filter, a `--min-gain N` filter, and a web `--limit` selector (10/25/50/100) honored by `/trends` and the trend export URLs. Subtask 1 of [`docs/ui-improvements-plan.md`](ui-improvements-plan.md) is complete.
+
+## Phase 12 — UI and ranking improvements (run 2026-11-28, offline TestClient)
+
+- `/search` now has sort (stars/forks/updated) and limit form controls; an invalid `sort` value falls back to `stars`. Multi-language API searches report per-language match counts (e.g. `Python: N matches · Go: M matches`) instead of a summed total.
+- `/trends` gained a keyword select, min-gain floor, and limit selector (10/25/50/100); all three carry into the trend export query strings, and the CLI mirrors them via `--keyword`, `--min-gain`, `--limit`, and `--sort hot_new`.
+- Empty trend exports now use `TREND_COLUMNS` (`rank,full_name,gain,...`) instead of falling back to the repo-column header; `/saved` Trends replay links preserve the full applied-filter set including `forks`, `archived`, `active_within`, and `max_fork_ratio`.
+- Subtask 2 plus the P0 and P5 items of [`docs/ui-improvements-plan.md`](ui-improvements-plan.md) are complete; the plan file lists the full task/subtask breakdown.
 - `/export.json` returns the same filtered rows as `/export.csv` and `/export.md`; both search and trends pages link to all three formats.
 - `EXPLAIN QUERY PLAN` on the bulk trend queries shows both use the existing `(repo_id, day)` primary-key indexes, so no redundant index was added.
 - The final reviewer pass found one local-search inconsistency: the archived/fork checkboxes were parsed but not passed to `Database.list_repos` in the language-browse path. Fixed with a regression test.
@@ -121,7 +132,7 @@ GitHub excludes forks from repository search unless `fork:true` is added (confir
 - The worker calls the same `Crawler.run()` as the CLI and writes through the app's `Database` path, so `Crawler._store_repo()` upsert(s) each discovered repo immediately (deduped by numeric GitHub ID). `CrawlSummary` now reports inserted, updated, and README counts. The crawler reports its run id to the job as soon as the run is created, the worker heartbeats every 60 seconds, and setup/dispatch failures are persisted as job errors. Stale jobs are reaped at startup and claim time so a killed worker cannot permanently block the single-flight slot.
 - Verified offline with `TestClient`: history auto-save/replay/clear, offline and busy rejections, job status flow, and a fake worker that writes a repo through the app database before the job completes.
 - A live bounded crawl was also driven through `POST /crawl` against a temporary DB using a one-keyword/one-language smoke profile: HTTP 303 to a job, then status `paused` (expected because only 1 of 2 planned slices was allowed), `pages_fetched=1`, `repos_seen=62`, `repos_inserted=62`, `error=null`, and 62 repos plus one keyword link present in SQLite. The token was read from `gh auth token` inside that process and never printed. The same crawler path was validated at full scale earlier by run `bfa59f1029f54b479728ee9db6c625ef` (`ai` profile, 173/173 slices, 9,538 repos inserted, 9,574 READMEs fetched); no second DB writer was introduced.
-- Suite: **242 tests pass, 0 skipped/xfailed; 87% coverage**.
+- Suite: **257 tests pass, 0 skipped/xfailed; 88.29% coverage**.
 
 ## Remaining operator actions
 

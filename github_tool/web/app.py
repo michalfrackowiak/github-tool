@@ -23,7 +23,7 @@ from markupsafe import Markup
 
 from ..config import Settings
 from ..db import Database
-from ..export import to_csv, to_markdown
+from ..export import REPO_COLUMNS, TREND_COLUMNS, to_csv, to_markdown
 from ..github import GitHubClient, GitHubError, OfflineError
 from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
 from ..links import generate_links
@@ -247,6 +247,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         keyword_slug = request.query_params.get("keyword", "rag")
         window = request.query_params.get("window", "30d")
         sort = request.query_params.get("sort", "stars")
+        if sort not in {"stars", "forks", "updated"}:
+            sort = "stars"
         source = request.query_params.get("source", "api")
         query_override = request.query_params.get("q", "").strip()
         langs = _langs(request)
@@ -270,6 +272,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         repos: list[Repo] = []
         total = 0
         error = None
+        language_counts: list[dict[str, Any]] = []
         if source == "local":
             if query_override:
                 repos = database.search_fts(query_override, limit=limit * 2)
@@ -314,6 +317,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                             query = f"{query} fork:true"
                         result = client.search_repositories(query, sort=sort, order="desc", per_page=min(limit, 100))
                         total += result.total_count
+                        if len(langs) > 1:
+                            language_counts.append({"language": lang, "count": result.total_count})
                         for repo in result.items:
                             seen.setdefault(repo.id, repo)
                     repos = _sort_repos(list(seen.values()), sort)[:limit]
@@ -410,6 +415,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_archived=include_archived,
                 include_forks=include_forks,
                 in_readme=in_readme,
+                limit=limit,
+                language_counts=language_counts,
             ),
         )
 
@@ -423,10 +430,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         language = request.query_params.get("language") or None
         min_stars = _int_param(request, "min_stars", 50, 0)
         license_name = request.query_params.get("license") or None
+        keyword = request.query_params.get("keyword") or None
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
         max_fork_ratio = _ratio_param(request)
         active_within = _optional_int_param(request, "active_within")
+        min_gain = _optional_int_param(request, "min_gain")
+        limit = _int_param(request, "limit", 100, 1, 500)
         error = None
         rows: list[TrendRow] = []
         try:
@@ -441,7 +451,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_forks=include_forks,
                 max_fork_ratio=max_fork_ratio,
                 active_within_days=active_within,
-                limit=100,
+                keyword=keyword,
+                min_gain=min_gain if min_gain is not None else 0,
+                limit=limit,
             )
         except ValueError as exc:
             error = str(exc)
@@ -451,6 +463,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "language": language or "",
             "min_stars": min_stars,
             "license": license_name or "",
+            "keyword": keyword or "",
+            "min_gain": min_gain if min_gain is not None else 0,
+            "limit": limit,
         }
         if include_archived:
             params["archived"] = "1"
@@ -481,6 +496,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_forks=include_forks,
                 max_fork_ratio=max_fork_ratio,
                 active_within=active_within,
+                keyword=keyword,
+                min_gain=min_gain if min_gain is not None else 0,
+                limit=limit,
                 error=error,
                 export_csv=export_csv,
                 export_md=export_md,
@@ -576,7 +594,18 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                         {
                             k: v
                             for k, v in params.items()
-                            if k in {"window", "sort", "language", "min_stars", "license"}
+                            if k
+                            in {
+                                "window",
+                                "sort",
+                                "language",
+                                "min_stars",
+                                "license",
+                                "forks",
+                                "archived",
+                                "active_within",
+                                "max_fork_ratio",
+                            }
                         }
                     ),
                 }
@@ -742,7 +771,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             }
         )
 
-    def _export_rows(request: Request) -> tuple[list[dict[str, Any]], str]:
+    def _export_rows(request: Request) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
         license_name = request.query_params.get("license") or None
@@ -765,9 +794,11 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_forks=include_forks,
                 max_fork_ratio=_ratio_param(request),
                 active_within_days=_optional_int_param(request, "active_within"),
+                keyword=request.query_params.get("keyword") or None,
+                min_gain=_optional_int_param(request, "min_gain") or 0,
                 limit=_int_param(request, "limit", 1000, 1, 5000),
             )
-            return _trend_export_rows(rows, window), f"Trending {window_key}"
+            return _trend_export_rows(rows, window), f"Trending {window_key}", TREND_COLUMNS
         rows = database.export_rows(
             language=request.query_params.get("language") or None,
             min_stars=_int_param(request, "min_stars", 0, 0),
@@ -783,29 +814,29 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 database, _readme_query(request, slug), limit=5000
             )
             rows = [r for r in rows if r["id"] in matching_ids]
-        return rows, "Repository index"
+        return rows, "Repository index", REPO_COLUMNS
 
     @app.get("/export.csv")
     def export_csv(request: Request) -> PlainTextResponse:
-        rows, _ = _export_rows(request)
+        rows, _, columns = _export_rows(request)
         return PlainTextResponse(
-            to_csv(rows),
+            to_csv(rows, columns=columns),
             media_type="text/csv",
             headers={"Content-Disposition": "attachment; filename=github-tool.csv"},
         )
 
     @app.get("/export.md")
     def export_md(request: Request) -> PlainTextResponse:
-        rows, title = _export_rows(request)
+        rows, title, columns = _export_rows(request)
         return PlainTextResponse(
-            to_markdown(rows, title=title),
+            to_markdown(rows, columns=columns, title=title),
             media_type="text/markdown",
             headers={"Content-Disposition": "attachment; filename=github-tool.md"},
         )
 
     @app.get("/export.json")
     def export_json(request: Request) -> JSONResponse:
-        rows, title = _export_rows(request)
+        rows, title, _columns = _export_rows(request)
         return JSONResponse(
             {"title": title, "rows": rows},
             headers={"Content-Disposition": "attachment; filename=github-tool.json"},

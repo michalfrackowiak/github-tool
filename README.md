@@ -69,7 +69,7 @@ The console entry point is `github-tool` (also `python -m github_tool`). All com
 | `github-tool search` | On-demand REST search, sorted by stars/forks/updated, with backoff and ETag cache; `--local` uses FTS, `--in-readme` matches README text, `--include-forks` adds `fork:true`. Every search is auto-saved as replayable history; `--save` still opts into storing result repos. | 2 |
 | `github-tool init-db` | Create or upgrade the SQLite schema and FTS5 index. | 3 |
 | `github-tool crawl` | Run a resumable crawl profile (keyword set × languages), slicing queries to stay under 1,000 results; `--in-readme` includes README text and `--include-forks` includes forks. | 3 |
-| `github-tool trends` | Compute 1/7/30/90/365-day star gains and trend sorts from the local index; `--max-fork-ratio` filters inflated star counts and `--active-within N` filters stale repos. | 4 |
+| `github-tool trends` | Compute 1/7/30/90/365-day star gains and trend sorts from the local index; sorts include `most_gained`, `fastest_growth`, `accelerating`, `new_rising`, `hot_new`, `stars`, `updated`; `--max-fork-ratio` filters inflated star counts, `--active-within N` filters stale repos, `--keyword` restricts to a keyword slug, `--min-gain N` drops low-gain rows, `--limit N` caps rows. | 4 |
 | `github-tool backfill` | Backfill star history for candidate repos, skipping archived repos, forks, and tiny repos. | 4 |
 | `github-tool snapshot` | Take daily star/fork snapshots, batched via GraphQL. | 4 |
 | `github-tool extract` | Extract install commands and hardware requirements (heuristics + optional LLM); `--manifests` adds dependency/base-image hints. | 6 |
@@ -88,6 +88,7 @@ python -m github_tool crawl --profile ai
 python -m github_tool backfill --min-stars 50
 python -m github_tool snapshot
 python -m github_tool trends --window 7d --language Python --sort most_gained --max-fork-ratio 0.5 --active-within 90
+python -m github_tool trends --sort hot_new --keyword rag --min-gain 5 --limit 30
 python -m github_tool extract --fetch-missing --manifests --limit 50
 python -m github_tool hints --source trending --language Python
 python -m github_tool serve
@@ -97,13 +98,15 @@ Global flags `--db PATH` and `--offline` work before or after the subcommand. In
 
 Every executed search (web or CLI, `api` or `local`) appends its normalized query and filters to `search_history`; `/saved` lists the last 20 with one-click replay and a clear-history action. Named saves remain separate and unchanged. The `/crawl` page can start one bounded background crawl at a time (max 5 slices, 3 pages per slice) through the same `Crawler.run()` used by the CLI. Each discovered repo is upserted immediately by the crawler, and job progress/summary/errors are available on `/crawl` and `/crawl/status/{job_id}`. Jobs heartbeat while running; stale or failed workers release the slot automatically. Keep the UI bound to loopback unless you add authentication — the form accepts no host, proxy, or token input.
 
+The `/search` form exposes sort (stars/forks/updated) and limit controls, and multi-language searches report per-language match counts. `/trends` adds a keyword filter, a min-gain floor, a limit selector (10/25/50/100), and the `hot_new` sort, all mirrored in the trend export URLs. Empty trend exports keep the trend-column header (`rank,full_name,gain,...`) instead of falling back to repo columns, and the Trends replay links on `/saved` carry the full applied-filter set. Plan and progress: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md).
+
 ## Architecture
 
 Four parts:
 
 1. **Collectors** — REST and GraphQL clients with token auth, retry/backoff, ETag caching, README fetching, and the star-history endpoint. OSS Insight sits behind an optional adapter.
 2. **Store** — SQLite with FTS5. Repos are keyed by the **numeric GitHub repo ID**, not the URL, because repos get renamed. Tables cover repos, star history, daily snapshots, keyword membership, crawl runs/slices/jobs, named saved searches plus automatic `search_history`, and install/hardware extraction.
-3. **Trend engine** — computes star gains for today, 7, 30, 90, and 365 days; sorts by absolute gain, relative growth, acceleration, and "new & rising".
+3. **Trend engine** — computes star gains for today, 7, 30, 90, and 365 days; sorts by absolute gain, relative growth, acceleration, "new & rising" (created within 90 days), and "hot new" (new repos ranked by relative growth).
 4. **UI** — local FastAPI + Jinja2 views (no external assets or CDN), CSV/Markdown export, and an offline mode that reads only from SQLite.
 
 Data flow: keyword map → sliced search queries → repo metadata + README (ETag-aware) → star history + daily snapshots → trend windows → UI/export. Star-history and OSS Insight are both behind adapters so the system can fall back to its own snapshots.
@@ -136,7 +139,7 @@ Details: [`docs/rate-limits.md`](docs/rate-limits.md) · validation evidence: [`
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**242 tests pass, 0 skipped/xfailed (87% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner, crawler resume/dedupe, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI, scheduler, logging redaction, the web UI (including auto-saved search history and the bounded crawl trigger), the desktop launcher, and both extraction-audit scripts.
+**257 tests pass, 0 skipped/xfailed (88.29% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner, crawler resume/dedupe, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI, scheduler, logging redaction, the web UI (including auto-saved search history and the bounded crawl trigger), the desktop launcher, and both extraction-audit scripts.
 
 Install the development tooling with `python -m pip install -e ".[dev]"` (or `python -m pip install -r requirements.txt`). GitHub Actions (`.github/workflows/ci.yml`) runs `ruff check .` and the test suite with coverage on pushes and pull requests targeting `main`.
 

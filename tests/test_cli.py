@@ -52,6 +52,20 @@ def test_trends_empty_state_returns_zero(tmp_path, capsys):
     assert "No rows" in out
 
 
+def test_export_trends_uses_trend_columns(tmp_path, capsys):
+    from github_tool.export import TREND_COLUMNS
+
+    code = main(["export", "--db", str(tmp_path / "export.db"), "--trends", "--format", "csv"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.splitlines()[0] == ",".join(TREND_COLUMNS)
+
+    code = main(["export", "--db", str(tmp_path / "export2.db"), "--trends", "--format", "md"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "# Trending" in out
+
+
 def test_extract_manifests_fetches_requirements_variants(monkeypatch, capsys, db, make_repo):
     from github_tool import cli
 

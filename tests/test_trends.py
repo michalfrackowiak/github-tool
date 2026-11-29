@@ -209,6 +209,62 @@ def test_get_trending_rejects_bad_sort_and_window(db):
         trends.get_trending(db, window=3, today=TODAY)
 
 
+def test_get_trending_hot_new_ranks_relative_growth_and_last_incomplete(db):
+    hot = make_repo(80, "acme/hot", stars=100, created_at=(TODAY - timedelta(days=10)).isoformat() + "T00:00:00Z")
+    hotter = make_repo(81, "acme/hotter", stars=1000, created_at=(TODAY - timedelta(days=5)).isoformat() + "T00:00:00Z")
+    quiet = make_repo(82, "acme/quiet-hot", stars=100, created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z")
+    for repo in (hot, hotter, quiet):
+        db.upsert_repo(repo)
+    seed_week(db, hot.id, 10)   # 10 / 90  => 11.11% relative growth
+    seed_week(db, hotter.id, 50)  # 50 / 950 => 5.26% relative growth
+
+    rows = trends.get_trending(db, window=7, sort="hot_new", today=TODAY)
+    assert [r.repo.id for r in rows] == [hot.id, hotter.id, quiet.id]
+    assert rows[0].is_new is True
+    assert rows[-1].relative_growth is None
+
+
+def test_get_trending_keyword_narrows_candidates(db):
+    rag = make_repo(90, "acme/rag-app", stars=100)
+    llm = make_repo(91, "acme/llm-app", stars=100)
+    plain = make_repo(92, "acme/plain-app", stars=100)
+    for repo in (rag, llm, plain):
+        db.upsert_repo(repo, keyword="rag" if repo is rag else ("llm" if repo is llm else None))
+
+    assert [r.repo.id for r in trends.get_trending(db, keyword="rag", min_stars=0, today=TODAY)] == [rag.id]
+    assert [r.repo.id for r in trends.get_trending(db, keyword="llm", min_stars=0, today=TODAY)] == [llm.id]
+    assert {r.repo.id for r in trends.get_trending(db, min_stars=0, today=TODAY)} == {rag.id, llm.id, plain.id}
+
+
+def test_get_trending_min_gain_filters_low_gain_rows(db):
+    strong = make_repo(95, "acme/strong", stars=100)
+    weak = make_repo(96, "acme/weak", stars=100)
+    db.upsert_repo(strong)
+    db.upsert_repo(weak)
+    seed_week(db, strong.id, 10)  # 70 stars gained
+    seed_week(db, weak.id, 1)    # 7 stars gained
+
+    rows = trends.get_trending(db, min_stars=0, min_gain=10, today=TODAY)
+    assert [r.repo.id for r in rows] == [strong.id]
+
+    rows_default = trends.get_trending(db, min_stars=0, today=TODAY)
+    assert [r.repo.id for r in rows_default] == [strong.id, weak.id]
+
+    with pytest.raises(ValueError):
+        trends.get_trending(db, min_stars=0, min_gain=-1, today=TODAY)
+
+
+def test_get_trending_limit_is_honored(db):
+    repos = [make_repo(97 + i, f"acme/limit{i}", stars=100) for i in range(3)]
+    for repo in repos:
+        db.upsert_repo(repo)
+        seed_week(db, repo.id, 5)  # 35 stars gained each
+
+    rows = trends.get_trending(db, min_stars=0, limit=2, today=TODAY)
+    assert len(rows) == 2
+    assert {r.repo.id for r in rows} == {repos[0].id, repos[1].id}
+
+
 # ------------------------------------------------------------------ filtering
 def test_candidate_and_trending_filters(db):
     normal = make_repo(70, "acme/normal", stars=100)
