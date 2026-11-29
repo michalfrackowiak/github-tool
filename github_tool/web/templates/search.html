@@ -23,6 +23,14 @@
       <option value="local" {% if source == 'local' %}selected{% endif %}>Local index</option>
     </select>
   </label>
+  <label>Sort
+    <select name="sort">
+      <option value="stars" {% if sort == 'stars' %}selected{% endif %}>Stars</option>
+      <option value="forks" {% if sort == 'forks' %}selected{% endif %}>Forks</option>
+      <option value="updated" {% if sort == 'updated' %}selected{% endif %}>Recently updated</option>
+    </select>
+  </label>
+  <label>Limit <input type="number" name="limit" min="1" max="100" value="{{ limit }}"></label>
   <label>Query override <input type="text" name="q" value="{{ q }}" placeholder="optional raw query"></label>
   <label>Min stars <input type="number" name="min_stars" min="0" value="{{ min_stars }}"></label>
   <label>License <input type="text" name="license" value="{{ license_name or '' }}" placeholder="e.g. MIT"></label>
@@ -38,7 +46,7 @@
 
 <div class="toolbar spread">
   <div>
-    <strong>{{ repos|length }}</strong> shown{% if total %} · <span class="muted">{{ "{:,}".format(total) }} per-language matches reported</span>{% endif %}
+    <strong>{{ repos|length }}</strong> shown{% if language_counts %} · {% for c in language_counts %}<span class="muted">{{ c.language }}: {{ "{:,}".format(c.count) }} matches</span>{% if not loop.last %} · {% endif %}{% endfor %}{% elif total %} · <span class="muted">{{ "{:,}".format(total) }} per-language matches reported</span>{% endif %}
   </div>
   <div class="buttons">
     <a class="button small" href="{{ sort_urls.stars }}">Stars</a>

@@ -140,6 +140,42 @@ def test_trends_page_shows_gain_and_new_badge(web, db, make_repo):
     assert "new" in response.text
 
 
+def test_trends_page_accepts_hot_new_keyword_min_gain_and_limit(web, db, make_repo):
+    today = _today()
+    created = (today - timedelta(days=10)).isoformat() + "T00:00:00Z"
+    db.upsert_repo(make_repo(211, "acme/hot", stars=100, created_at=created), keyword="rag")
+    db.save_star_days(211, [StarDay(today, 10), StarDay(today - timedelta(days=1), 5)])
+
+    client = web(client=FakeClient())
+    response = client.get("/trends?window=7d&sort=hot_new&keyword=rag&min_gain=0&limit=10")
+    assert response.status_code == 200
+    assert "acme/hot" in response.text
+    assert "hot_new" in response.text
+    assert "keyword=rag" in response.text
+    assert "min_gain=0" in response.text
+    assert "limit=10" in response.text
+
+
+def test_trends_export_includes_new_filter_params(web, db, make_repo):
+    db.upsert_repo(make_repo(212, "acme/export-trend", stars=100), keyword="rag")
+
+    client = web(client=FakeClient())
+    export_response = client.get(
+        "/export.csv?trends=1&window=7d&sort=most_gained&keyword=rag&min_gain=0&limit=10"
+    )
+    assert export_response.status_code == 200
+
+    page = client.get("/trends?window=7d&sort=hot_new&keyword=rag&min_gain=0&limit=10")
+    assert page.status_code == 200
+    match = re.search(r'href="(/export\.csv\?[^"]+)"', page.text)
+    assert match is not None
+    export_url = match.group(1)
+    assert "keyword=rag" in export_url
+    assert "min_gain=0" in export_url
+    assert "limit=10" in export_url
+    assert client.get(export_url).status_code == 200
+
+
 def test_repo_page_sanitises_readme_and_extracts_install_command(web, db, make_repo):
     readme = (
         "# Demo\n\n"
@@ -252,6 +288,49 @@ def test_web_search_include_forks_reaches_api_query(web):
     assert api.search_calls
     assert all("fork:true" in query for query, _ in api.search_calls)
     assert "forks=1" in response.text
+
+
+def test_search_page_has_sort_and_limit_controls(web):
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local")
+
+    assert response.status_code == 200
+    assert 'name="sort"' in response.text
+    assert 'name="limit"' in response.text
+    assert 'value="50"' in response.text
+
+
+def test_search_invalid_sort_falls_back_to_stars(web, db, make_repo):
+    db.upsert_repo(make_repo(209, "acme/invalid-sort", stars=100))
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local&sort=bogus")
+
+    assert response.status_code == 200
+    assert "acme/invalid-sort" in response.text
+
+
+def test_search_sort_forks_orders_results_by_forks(web, db, make_repo):
+    db.upsert_repo(make_repo(210, "acme/lo-fork", stars=100, forks=2))
+    db.upsert_repo(make_repo(211, "acme/hi-fork", stars=500, forks=9))
+    client = web(client=FakeClient())
+
+    response = client.get("/search?keyword=rag&source=local&sort=forks")
+
+    assert response.status_code == 200
+    assert response.text.index("acme/hi-fork") < response.text.index("acme/lo-fork")
+
+
+def test_api_search_multi_language_shows_per_language_breakdown(web, db, make_repo):
+    client = web(client=FakeClient(repos=[make_repo(212, "acme/multi", language="Python", stars=30)]))
+
+    response = client.get("/search?keyword=rag&source=api&language=Python&language=Go")
+
+    assert response.status_code == 200
+    assert "acme/multi" in response.text
+    assert "Python: 1" in response.text
+    assert "Go: 1" in response.text
 
 
 def test_offline_local_search_never_calls_client(web, db, make_repo):

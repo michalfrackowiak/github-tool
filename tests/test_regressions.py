@@ -162,6 +162,50 @@ def test_invalid_trend_sort_in_export_does_not_500(settings, db, make_repo):
     assert client.get("/export.md?trends=1&sort=bogus").status_code == 200
 
 
+def test_empty_trend_exports_use_trend_columns(settings, db, make_repo, today):
+    from github_tool.export import TREND_COLUMNS
+
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    csv_response = client.get("/export.csv?trends=1")
+    assert csv_response.status_code == 200
+    assert csv_response.text.splitlines()[0] == ",".join(TREND_COLUMNS)
+
+    md_response = client.get("/export.md?trends=1")
+    assert md_response.status_code == 200
+    assert "_No rows." in md_response.text
+
+    db.upsert_repo(make_repo(704, "acme/trend-export", stars=100))
+    db.save_star_days(704, [StarDay(today, 5), StarDay(today - timedelta(days=1), 3)])
+    md_rows = client.get("/export.md?trends=1").text
+    assert "| Rank |" in md_rows
+    assert "| Gain |" in md_rows
+    assert "| Id |" not in md_rows
+
+
+def test_saved_trends_replay_preserves_forks_filter(settings, db):
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+    response = client.post(
+        "/saved",
+        data={
+            "name": "rag forks",
+            "keyword": "rag",
+            "window": "7d",
+            "source": "api",
+            "sort": "stars",
+            "forks": "1",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    saved = client.get("/saved").text
+    match = re.search(r'href="(/trends\?[^"]+)"', saved)
+    assert match is not None
+    assert "forks=1" in match.group(1)
+    assert client.get(match.group(1)).status_code == 200
+
+
 def test_repo_page_shows_manifest_hints(settings, db, make_repo):
     from dataclasses import replace
 

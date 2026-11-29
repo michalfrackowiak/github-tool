@@ -12,7 +12,7 @@
   </label>
   <label>Sort
     <select name="sort">
-      {% for value, label in [('most_gained','Most gained'), ('fastest_growth','Fastest relative growth'), ('accelerating','Accelerating'), ('new_rising','New & rising'), ('stars','Total stars'), ('updated','Recently updated')] %}
+      {% for value, label in [('most_gained','Most gained'), ('fastest_growth','Fastest relative growth'), ('accelerating','Accelerating'), ('new_rising','New & rising'), ('hot_new','Hot new'), ('stars','Total stars'), ('updated','Recently updated')] %}
       <option value="{{ value }}" {% if value == sort %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
@@ -23,7 +23,19 @@
       {% for lang in languages %}<option value="{{ lang }}" {% if lang == language %}selected{% endif %}>{{ lang }}</option>{% endfor %}
     </select>
   </label>
+  <label>Keyword
+    <select name="keyword">
+      <option value="">All</option>
+      {% for k in keywords %}<option value="{{ k.slug }}" {% if k.slug == keyword %}selected{% endif %}>{{ k.name }}</option>{% endfor %}
+    </select>
+  </label>
   <label>Min stars <input type="number" name="min_stars" value="{{ min_stars }}" min="0" step="10"></label>
+  <label>Min gain <input type="number" name="min_gain" value="{{ min_gain if min_gain is not none else '' }}" min="0" step="1" placeholder="0"></label>
+  <label>Limit
+    <select name="limit">
+      {% for value in [10, 25, 50, 100] %}<option value="{{ value }}" {% if limit == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
   <label>License <input type="text" name="license" value="{{ license_name }}" placeholder="MIT"></label>
   <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
   <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>

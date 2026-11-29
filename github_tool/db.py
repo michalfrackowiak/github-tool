@@ -432,12 +432,18 @@ class Database:
         limit: int = 100,
         include_archived: bool = False,
         include_forks: bool = False,
+        keyword: str | None = None,
     ) -> list[Repo]:
         clauses = ["stars >= ?"]
         params: list[Any] = [min_stars]
         if language:
             clauses.append("language = ?")
             params.append(language)
+        if keyword:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM repo_keywords rk WHERE rk.repo_id = repos.id AND rk.keyword = ?)"
+            )
+            params.append(keyword)
         if not include_archived:
             clauses.append("archived = 0")
         if not include_forks:

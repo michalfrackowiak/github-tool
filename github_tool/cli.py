@@ -276,6 +276,8 @@ def cmd_trends(args: argparse.Namespace) -> int:
         max_fork_ratio=args.max_fork_ratio,
         active_within_days=args.active_within,
         limit=args.limit,
+        keyword=args.keyword,
+        min_gain=args.min_gain,
     )
     if args.json:
         print(json.dumps(_trend_export_rows(rows, window), indent=2))
@@ -423,7 +425,9 @@ def cmd_export(args: argparse.Namespace) -> int:
 
     settings = _settings(args)
     db = _db(settings)
+    columns: Any = None
     if args.trends:
+        from .export import TREND_COLUMNS
         from .trends import get_trending
 
         window = _window_days(args.window)
@@ -439,16 +443,23 @@ def cmd_export(args: argparse.Namespace) -> int:
             window,
         )
         title = f"Trending {args.language or 'all languages'} · {WINDOW_LABELS.get(args.window, str(window) + 'd')}"
+        columns = TREND_COLUMNS
     else:
         rows = db.export_rows(language=args.language, min_stars=args.min_stars, limit=args.limit)
         title = "Repository index"
     if args.output:
-        path = write_export(rows, args.output, fmt=args.format, title=title) if args.format in {"md", "markdown"} else write_export(rows, args.output, fmt=args.format)
+        if args.format in {"md", "markdown"}:
+            path = write_export(rows, args.output, fmt=args.format, columns=columns, title=title)
+        else:
+            path = write_export(rows, args.output, fmt=args.format, columns=columns)
         print(f"Wrote {len(rows)} rows to {path}")
     else:
         from .export import to_csv, to_markdown
 
-        print(to_csv(rows) if args.format == "csv" else to_markdown(rows, title=title))
+        if args.format == "csv":
+            print(to_csv(rows, columns=columns))
+        else:
+            print(to_markdown(rows, columns=columns, title=title))
     return 0
 
 
@@ -553,7 +564,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("trends", parents=[common], help="Show trending repos from the local index")
     p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window")
-    p.add_argument("--sort", default="most_gained", choices=["most_gained", "fastest_growth", "accelerating", "new_rising", "stars", "updated"], help="Ranking strategy")
+    p.add_argument("--sort", default="most_gained", choices=["most_gained", "fastest_growth", "accelerating", "new_rising", "hot_new", "stars", "updated"], help="Ranking strategy")
     p.add_argument("--language", help="Limit to a GitHub language")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
     p.add_argument("--license", help="Filter by license name")
@@ -561,6 +572,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--include-forks", action="store_true", help="Include forks")
     p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
     p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
+    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for the selected window")
     p.add_argument("--limit", type=int, default=30, help="Maximum rows to show")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p.set_defaults(func=cmd_trends)
@@ -593,7 +606,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=1000, help="Maximum rows to export")
     p.add_argument("--trends", action="store_true", help="Export the trend ranking instead of the repo index")
     p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window for trend exports")
-    p.add_argument("--sort", default="most_gained", choices=["most_gained", "fastest_growth", "accelerating", "new_rising", "stars", "updated"], help="Ranking strategy for trend exports")
+    p.add_argument("--sort", default="most_gained", choices=["most_gained", "fastest_growth", "accelerating", "new_rising", "hot_new", "stars", "updated"], help="Ranking strategy for trend exports")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("serve", parents=[common], help="Run the local web UI")

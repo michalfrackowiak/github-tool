@@ -22,6 +22,7 @@ SORTS = (
     "fastest_growth",
     "accelerating",
     "new_rising",
+    "hot_new",
     "stars",
     "updated",
 )
@@ -57,6 +58,7 @@ def _candidates(
     include_forks: bool = False,
     language: str | None = None,
     license: str | None = None,
+    keyword: str | None = None,
     limit: int | None = None,
     max_fork_ratio: float | None = None,
 ) -> list[Repo]:
@@ -66,6 +68,7 @@ def _candidates(
         limit=limit if limit is not None else _UNBOUNDED,
         include_archived=include_archived,
         include_forks=include_forks,
+        keyword=keyword,
     )
     if license:
         wanted = license.strip().lower()
@@ -320,6 +323,17 @@ def _sorted_rows(rows: list[TrendRow], sort: str, window: int) -> list[TrendRow]
             ),
             reverse=True,
         )
+    if sort == "hot_new":
+        hot = [r for r in rows if r.is_new]
+        return sorted(
+            hot,
+            key=lambda r: (
+                r.relative_growth_for(window) is not None,
+                r.relative_growth_for(window) or 0,
+                r.gain(window),
+            ),
+            reverse=True,
+        )
     if sort == "stars":
         return sorted(rows, key=lambda r: r.repo.stars, reverse=True)
     if sort == "updated":
@@ -348,6 +362,8 @@ def get_trending(
     today: date | None = None,
     max_fork_ratio: float | None = None,
     active_within_days: int | None = None,
+    keyword: str | None = None,
+    min_gain: int = 0,
 ) -> list[TrendRow]:
     """Rank candidate repos by recent star activity."""
     if window not in WINDOWS_DAYS:
@@ -360,6 +376,8 @@ def get_trending(
         raise ValueError("max_fork_ratio must be a finite non-negative number")
     if active_within_days is not None and active_within_days < 0:
         raise ValueError("active_within_days must be non-negative")
+    if min_gain < 0:
+        raise ValueError("min_gain must be non-negative")
 
     today = _today(today)
     repos = _candidates(
@@ -369,6 +387,7 @@ def get_trending(
         include_forks=include_forks,
         language=language,
         license=license,
+        keyword=keyword,
         max_fork_ratio=max_fork_ratio,
     )
     if active_within_days is not None:
@@ -388,6 +407,7 @@ def get_trending(
         for repo in repos
     ]
     rows = _sorted_rows(rows, sort, window)
+    rows = [r for r in rows if r.gain(window) >= min_gain]
     if limit is not None:
         rows = rows[:limit]
     return rows
