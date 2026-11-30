@@ -25,7 +25,24 @@ SORTS = (
     "hot_new",
     "stars",
     "updated",
+    # Phase 14: the mirror of most_gained (losing stars is signal too), the
+    # relative-growth ranking with a star ceiling, and the one that needs
+    # per-day shape.
+    "decaying",
+    "breakout",
+    "cooling",
 )
+
+# The one sort whose comparator reads per-day rows rather than window totals.
+# Kept next to SORTS so a new daily-shape ranking is one name in one place.
+_DAILY_SHAPE_SORTS = frozenset({"cooling"})
+
+# Rankings about momentum that has stopped or reversed. ``min_gain`` is a floor
+# on the gain column, so applying it to these would delete every row they exist
+# to surface: a repo that is losing stars is below the default floor of 0 by
+# definition. They are listed together so the exception is one decision, not a
+# special case per sort.
+_NO_GAIN_FLOOR_SORTS = frozenset({"decaying", "cooling"})
 
 _UNBOUNDED = 1_000_000
 
@@ -264,11 +281,15 @@ def compute_trend_row(
     *,
     today: date | None = None,
     windows: dict[int, tuple[int, bool]] | None = None,
+    daily: Sequence[StarDay] | None = None,
 ) -> TrendRow:
     """Compute all window gains and derived metrics for one repo.
 
     ``windows`` may be supplied by a bulk query so a ranked view can avoid
-    opening one database connection per candidate repo.
+    opening one database connection per candidate repo. ``daily`` accepts the
+    matching per-day rows from that same read; they are kept as offsets from
+    today, which is the only shape ``TrendRow.cooling_for`` needs, and the row
+    carries them only when the caller asked for them.
     """
     today = _today(today)
     created = _parse_date(repo.created_at)
@@ -281,6 +302,11 @@ def compute_trend_row(
     )
     for window in WINDOWS_DAYS:
         gains[window], has_data[window] = windows[window]
+    daily_gains: dict[int, int] | None = None
+    if daily is not None:
+        daily_gains = {
+            (today - point.day).days: point.gained for point in daily
+        }
 
     if has_data[7]:
         relative_growth = round(
@@ -306,6 +332,7 @@ def compute_trend_row(
         acceleration=acceleration,
         is_new=is_new,
         has_data=has_data,
+        daily_gains=daily_gains,
     )
 
 
@@ -381,7 +408,132 @@ def _sorted_rows(rows: list[TrendRow], sort: str, window: int) -> list[TrendRow]
             ),
             reverse=True,
         )
+    if sort == "decaying":
+        # The exact mirror of most_gained: the most negative gain first, with
+        # incomplete windows last (a plain ``reverse`` on the flag below would
+        # put them first). ``star_daily.stars_gained`` can be negative, so the
+        # gain is already signed and the comparator is the only new work.
+        return sorted(
+            rows,
+            key=lambda r: (
+                window_is_complete(r, window),
+                -r.gain(window),
+                r.repo.stars,
+            ),
+            reverse=True,
+        )
+    if sort == "breakout":
+        # Relative growth among repos below ``max_stars``. The ceiling is a
+        # candidate filter in ``get_trending``, so this comparator is
+        # ``fastest_growth``'s; without a ceiling it is the same ranking, which
+        # is the documented difference rather than a hidden default.
+        return sorted(
+            rows,
+            key=lambda r: (
+                r.relative_growth_for(window) is not None,
+                r.relative_growth_for(window) or 0,
+                r.gain(window),
+            ),
+            reverse=True,
+        )
+    if sort == "cooling":
+        # ``cooling_for`` is None for a repo that never reversed, and reverse
+        # sorting puts that (False) last, so incomplete-data-last is inherited.
+        return sorted(
+            rows,
+            key=lambda r: (
+                r.cooling_for(window) is not None,
+                r.cooling_for(window) or 0.0,
+                r.gain(window),
+            ),
+            reverse=True,
+        )
     raise ValueError(f"Unknown trend sort: {sort!r}")
+
+
+def _language_percentiles(rows: list[TrendRow]) -> list[TrendRow]:
+    """Percentile of each row inside its own language for the applied sort.
+
+    Rows arrive already ranked, so a row's position inside its language group
+    is its rank under the applied sort: a 400-star repo growing 33% is the top
+    of Rust without leaving the one ranking the caller asked for. Computed
+    before ``limit`` so a page that shows ten rows and a page that shows a
+    hundred report the same position for the same repo. Repos with no language
+    are grouped with the other unlabelled ones rather than dropped —
+    "unlabelled" is a position, not a missing value.
+    """
+    groups: dict[str, list[TrendRow]] = {}
+    for row in rows:
+        groups.setdefault(row.repo.language or "", []).append(row)
+    for group in groups.values():
+        pool = len(group)
+        for rank, row in enumerate(group, start=1):
+            row.language_percentile = (
+                100.0
+                if pool < 2
+                else round(100 * (pool - rank) / (pool - 1), 1)
+            )
+    return rows
+
+
+def _trend_pool(
+    db,
+    *,
+    today: date,
+    min_stars: int = 50,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    language: str | None = None,
+    license: str | None = None,
+    keyword: str | None = None,
+    max_stars: int | None = None,
+    max_fork_ratio: float | None = None,
+    active_within_days: int | None = None,
+    with_daily: bool = False,
+) -> list[TrendRow]:
+    """One candidate pool, one bulk window read, one ``TrendRow`` per repo.
+
+    Every ranking in this module is a slice of what this returns, so a page
+    costs one candidate query plus one bulk read — never one connection per
+    repo. ``with_daily`` additionally carries the per-day rows from that same
+    read, which only the ``cooling`` ranking needs.
+    """
+    repos = _candidates(
+        db,
+        min_stars=min_stars,
+        include_archived=include_archived,
+        include_forks=include_forks,
+        language=language,
+        license=license,
+        keyword=keyword,
+        max_fork_ratio=max_fork_ratio,
+    )
+    if max_stars is not None:
+        repos = [r for r in repos if r.stars <= max_stars]
+    if active_within_days is not None:
+        cutoff = today - timedelta(days=active_within_days)
+        repos = [
+            r for r in repos
+            if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
+        ]
+    daily_by_id: dict[int, list[StarDay]] = {} if with_daily else None
+    by_id = db.bulk_trend_windows(
+        [r.id for r in repos],
+        WINDOWS_DAYS,
+        today,
+        {r.id: _parse_date(r.created_at) for r in repos},
+        daily_by_id=daily_by_id,
+    )
+    return [
+        compute_trend_row(
+            db,
+            repo,
+            today=today,
+            windows=by_id.get(repo.id),
+            daily=daily_by_id.get(repo.id) if daily_by_id is not None else None,
+        )
+        for repo in repos
+    ]
 
 
 def get_trending(
@@ -401,6 +553,7 @@ def get_trending(
     keyword: str | None = None,
     min_gain: int = 0,
     complete_only: bool = False,
+    max_stars: int | None = None,
 ) -> list[TrendRow]:
     """Rank candidate repos by recent star activity.
 
@@ -408,6 +561,12 @@ def get_trending(
     complete star history. It is applied after ranking and before
     ``min_gain``/``limit``, so the survivors keep their order and the counts the
     caller shows stay honest.
+
+    ``max_stars`` is the ceiling the ``breakout`` ranking exists for: repos
+    above it never enter the candidate pool, so a 400-star repo growing 33%
+    can outrank a 60,000-star repo growing 1%. It is a filter, applied to the
+    pool, so it also narrows every other sort — unlike ``limit``, which must
+    never pre-filter (see the note in ``_trend_pool`` callers).
     """
     if window not in WINDOWS_DAYS:
         raise ValueError(f"window must be one of {WINDOWS_DAYS}, got {window!r}")
@@ -421,42 +580,32 @@ def get_trending(
         raise ValueError("active_within_days must be non-negative")
     if min_gain < 0:
         raise ValueError("min_gain must be non-negative")
+    if max_stars is not None and max_stars < 0:
+        raise ValueError("max_stars must be non-negative")
 
     today = _today(today)
-    # ``limit`` must not reach ``_candidates``: that helper caps the candidate
-    # pool by star count, which would rank "most gained" only among the most
-    # starred repos and silently drop a fast-growing small repo. The cap is
-    # applied below, after ranking, so it means what the docs say.
-    repos = _candidates(
+    rows = _trend_pool(
         db,
+        today=today,
         min_stars=min_stars,
         include_archived=include_archived,
         include_forks=include_forks,
         language=language,
         license=license,
         keyword=keyword,
+        max_stars=max_stars,
         max_fork_ratio=max_fork_ratio,
+        active_within_days=active_within_days,
+        with_daily=sort in _DAILY_SHAPE_SORTS,
     )
-    if active_within_days is not None:
-        cutoff = today - timedelta(days=active_within_days)
-        repos = [
-            r for r in repos
-            if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
-        ]
-    by_id = db.bulk_trend_windows(
-        [r.id for r in repos],
-        WINDOWS_DAYS,
-        today,
-        {r.id: _parse_date(r.created_at) for r in repos},
-    )
-    rows = [
-        compute_trend_row(db, repo, today=today, windows=by_id.get(repo.id))
-        for repo in repos
-    ]
     rows = _sorted_rows(rows, sort, window)
     if complete_only:
         rows = [r for r in rows if window_is_complete(r, window)]
-    rows = [r for r in rows if r.gain(window) >= min_gain]
+    # ``min_gain`` is a floor on the gain column, so the momentum rankings are
+    # exempt: their rows are all below the default floor of 0 by definition.
+    if sort not in _NO_GAIN_FLOOR_SORTS:
+        rows = [r for r in rows if r.gain(window) >= min_gain]
+    rows = _language_percentiles(rows)
     if limit is not None:
         rows = rows[:limit]
     return rows
@@ -549,30 +698,18 @@ def leaderboards(
         raise ValueError("active_within_days must be non-negative")
 
     today = _today(today)
-    repos = _candidates(
+    # The same one-pass pool ``get_trending`` uses, so a board and a ranking can
+    # never disagree about which repos were eligible.
+    rows = _trend_pool(
         db,
+        today=today,
         min_stars=min_stars,
         include_archived=include_archived,
         include_forks=include_forks,
         license=license,
         max_fork_ratio=max_fork_ratio,
+        active_within_days=active_within_days,
     )
-    if active_within_days is not None:
-        cutoff = today - timedelta(days=active_within_days)
-        repos = [
-            r for r in repos
-            if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
-        ]
-    by_id = db.bulk_trend_windows(
-        [r.id for r in repos],
-        WINDOWS_DAYS,
-        today,
-        {r.id: _parse_date(r.created_at) for r in repos},
-    )
-    rows = [
-        compute_trend_row(db, repo, today=today, windows=by_id.get(repo.id))
-        for repo in repos
-    ]
     # Keyword grouping needs every (repo, keyword) pair, which is a different
     # question from the single-keyword candidate filter; the caller may already
     # hold that map, so it can be injected instead of re-read. Language boards
@@ -599,6 +736,161 @@ def leaderboards(
                 }
             )
     return boards
+
+
+def language_matrix(
+    db,
+    *,
+    periods: Sequence[int] = (1, 7, 30),
+    top: int = 1,
+    min_stars: int = 50,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    license: str | None = None,
+    max_fork_ratio: float | None = None,
+    active_within_days: int | None = None,
+    today: date | None = None,
+) -> list[dict]:
+    """Language × window matrix of the top movers, one row per language.
+
+    It pivots ``leaderboards(category="language")`` rather than re-deriving its
+    cost rule, so the matrix and the Boards page rank the same mover for the
+    same filters by construction. One candidate pool and one bulk window read
+    feed every cell; the only added work is the pivot. Each row carries
+    ``language``, ``pool`` (how many repos that language contributed), and
+    ``cells`` as one ``{"days", "entries"}`` per period in the order asked for.
+    """
+    boards = leaderboards(
+        db,
+        periods=periods,
+        category="language",
+        top=top,
+        min_stars=min_stars,
+        include_archived=include_archived,
+        include_forks=include_forks,
+        license=license,
+        max_fork_ratio=max_fork_ratio,
+        active_within_days=active_within_days,
+        today=today,
+    )
+    by_language: dict[str, dict[int, dict]] = {}
+    for board in boards:
+        by_language.setdefault(board["category"], {})[board["period"]] = board
+    wanted = list(dict.fromkeys(int(period) for period in periods))
+    return [
+        {
+            "language": name,
+            "pool": next(iter(cells.values()))["pool"],
+            "cells": [
+                {
+                    "days": period,
+                    "entries": cells[period]["entries"] if period in cells else [],
+                }
+                for period in wanted
+            ],
+        }
+        for name, cells in by_language.items()
+    ]
+
+
+def compare_window(
+    db,
+    *,
+    window: int = 7,
+    top: int = 10,
+    min_stars: int = 50,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    language: str | None = None,
+    license: str | None = None,
+    keyword: str | None = None,
+    max_stars: int | None = None,
+    max_fork_ratio: float | None = None,
+    active_within_days: int | None = None,
+    today: date | None = None,
+) -> dict[str, list[TrendRow]]:
+    """Top gainers beside top decliners for one window, from a single pass.
+
+    Two rankings over one candidate pool and one bulk window read, so the two
+    halves of the page cannot disagree about which repos were eligible. No
+    ``min_gain`` floor is applied: a decliner's gain is below any floor by
+    definition, and filtering it would empty the worse half of the page.
+    Returns ``{"gainers": [...], "decliners": [...]}`` in ranking order. Each
+    side is additionally restricted to repos that really moved in that
+    direction, so the two headings are true: without it the default ranking
+    is "sorted by gain", and a repo that lost stars would sit in a list headed
+    "gainers".
+    """
+    if window not in WINDOWS_DAYS:
+        raise ValueError(f"window must be one of {WINDOWS_DAYS}, got {window!r}")
+    if top < 1:
+        raise ValueError("top must be at least 1")
+    if max_stars is not None and max_stars < 0:
+        raise ValueError("max_stars must be non-negative")
+
+    rows = _trend_pool(
+        db,
+        today=_today(today),
+        min_stars=min_stars,
+        include_archived=include_archived,
+        include_forks=include_forks,
+        language=language,
+        license=license,
+        keyword=keyword,
+        max_stars=max_stars,
+        max_fork_ratio=max_fork_ratio,
+        active_within_days=active_within_days,
+    )
+    return {
+        "gainers": [r for r in _sorted_rows(rows, "most_gained", window) if r.gain(window) > 0][:top],
+        "decliners": [r for r in _sorted_rows(rows, "decaying", window) if r.gain(window) < 0][:top],
+    }
+
+
+def new_repos(
+    db,
+    *,
+    window: int = 30,
+    limit: int = 20,
+    min_stars: int = 0,
+    language: str | None = None,
+    license: str | None = None,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    max_fork_ratio: float | None = None,
+    today: date | None = None,
+) -> list[Repo]:
+    """Repos created inside the window, ranked by their own star count.
+
+    The one view that needs no star history: "what appeared this month" is a
+    candidate question, not a trend one, so it costs a single candidate query.
+    A repo GitHub never gave a creation date for is left out rather than
+    guessed into the window, and ``limit`` caps the answer after sorting.
+    """
+    if window <= 0:
+        raise ValueError("window must be positive")
+    if max_fork_ratio is not None and (
+        not math.isfinite(max_fork_ratio) or max_fork_ratio < 0
+    ):
+        raise ValueError("max_fork_ratio must be a finite non-negative number")
+
+    today = _today(today)
+    cutoff = today - timedelta(days=window)
+    fresh = [
+        repo
+        for repo in _candidates(
+            db,
+            min_stars=min_stars,
+            include_archived=include_archived,
+            include_forks=include_forks,
+            language=language,
+            license=license,
+            max_fork_ratio=max_fork_ratio,
+        )
+        if (created := _parse_date(repo.created_at)) is not None and created >= cutoff
+    ]
+    fresh.sort(key=lambda repo: (-repo.stars, repo.full_name))
+    return fresh[:limit] if limit is not None else fresh
 
 
 def discover_hints(

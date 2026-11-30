@@ -888,3 +888,280 @@ def test_leaderboards_accepts_an_injected_keyword_membership_map(db):
 
     assert [board["category"] for board in boards] == ["hint"]
     assert boards[0]["entries"][0][1].repo.full_name == "acme/injected"
+
+# ------------------------------------------------------- Phase 14: new sorts
+# 7.1 decaying: the exact mirror of most_gained, because star_daily can be
+# negative (unstarrers and repo migrations are real signal).
+def test_get_trending_decaying_ranks_the_largest_net_loss_first(db):
+    loser = make_repo(400, "acme/losing", stars=2000)
+    gainer = make_repo(401, "acme/gaining", stars=2000)
+    flat = make_repo(402, "acme/flat", stars=2000)
+    for repo in (loser, gainer, flat):
+        db.upsert_repo(repo)
+    seed_daily(db, loser.id, {offset: -50 for offset in range(7)})  # -350
+    seed_week(db, gainer.id, 20)                                   # +140
+    seed_week(db, flat.id, 0)                                      # 0
+
+    rows = trends.get_trending(db, window=7, sort="decaying", min_stars=0, today=TODAY)
+
+    assert [r.repo.id for r in rows] == [loser.id, flat.id, gainer.id]
+
+
+def test_decaying_sorts_incomplete_data_last(db):
+    observed = make_repo(410, "acme/observed-loss", stars=2000)
+    known = make_repo(411, "acme/known-loss", stars=2000)
+    for repo in (observed, known):
+        db.upsert_repo(repo)
+    # One stored day only: the biggest observed loss, but not a full window.
+    seed_daily(db, observed.id, {2: -400})
+    seed_week(db, known.id, -10)  # -70 across a complete window
+
+    rows = trends.get_trending(db, window=7, sort="decaying", min_stars=0, today=TODAY)
+
+    assert [r.repo.id for r in rows] == [known.id, observed.id]
+    assert rows[-1].gain(7) == -400
+
+
+def test_get_trending_breakout_ranks_a_small_fast_grower_first(db):
+    small = make_repo(420, "acme/small-fast", stars=400)
+    huge = make_repo(421, "acme/huge-slow", stars=60_000)
+    for repo in (small, huge):
+        db.upsert_repo(repo)
+    # +100 of 400 (33%) versus +600 of 60,000 (1%).
+    for repo, total in ((small, 100), (huge, 600)):
+        seed_daily(db, repo.id, {offset: 0 for offset in range(7)} | {0: total})
+
+    rows = trends.get_trending(
+        db, window=7, sort="breakout", max_stars=5000, min_stars=0, today=TODAY
+    )
+
+    # The ceiling drops the huge repo from the pool, whatever it gained.
+    assert [r.repo.id for r in rows] == [small.id]
+
+    # Without a ceiling the ranking is fastest_growth's: same winner, but the
+    # huge repo is still in the table. That is the documented difference.
+    wide = trends.get_trending(db, window=7, sort="breakout", min_stars=0, today=TODAY)
+    assert [r.repo.id for r in wide] == [small.id, huge.id]
+
+
+def test_max_stars_ceiling_is_a_candidate_filter(db):
+    big = make_repo(430, "acme/big", stars=10_000)
+    small = make_repo(431, "acme/small", stars=100)
+    for repo in (big, small):
+        db.upsert_repo(repo)
+    seed_week(db, big.id, 100)  # +700: far more than the small repo's +70
+
+    rows = trends.get_trending(db, max_stars=500, min_stars=0, today=TODAY)
+
+    assert {r.repo.full_name for r in rows} == {"acme/small"}
+    with pytest.raises(ValueError):
+        trends.get_trending(db, min_stars=0, max_stars=-1, today=TODAY)
+
+
+def test_get_trending_cooling_ranks_reversed_momentum_first(db):
+    cooled = make_repo(440, "acme/cooled", stars=2000)
+    steady = make_repo(441, "acme/steady", stars=2000)
+    for repo in (cooled, steady):
+        db.upsert_repo(repo)
+    # +40/day in the first half of the window, -10/day since it peaked.
+    seed_daily(db, cooled.id, {offset: 40 for offset in (3, 4, 5, 6)})
+    seed_daily(db, cooled.id, {offset: -10 for offset in (0, 1, 2)})
+    seed_week(db, steady.id, 10)
+
+    rows = trends.get_trending(db, window=7, sort="cooling", min_stars=0, today=TODAY)
+
+    assert [r.repo.id for r in rows] == [cooled.id, steady.id]
+    assert rows[0].cooling_for(7) == pytest.approx(50.0)
+    # A repo that never turned negative is merely calm, so it has no cooling.
+    assert rows[1].cooling_for(7) is None
+
+
+def test_cooling_never_launders_a_partial_window(db):
+    spiky = make_repo(450, "acme/two-day-spike", stars=2000)
+    cooled = make_repo(451, "acme/cooled", stars=2000)
+    for repo in (spiky, cooled):
+        db.upsert_repo(repo)
+    # Two stored days, both inside the 2-day tolerance: the bigger apparent
+    # reversal, but not a full window's worth of shape.
+    seed_daily(db, spiky.id, {2: -400, 3: 40})
+    seed_daily(db, cooled.id, {offset: 40 for offset in (3, 4, 5, 6)})
+    seed_daily(db, cooled.id, {offset: -10 for offset in (0, 1, 2)})
+
+    rows = trends.get_trending(db, window=7, sort="cooling", min_stars=0, today=TODAY)
+
+    assert [r.repo.id for r in rows] == [cooled.id, spiky.id]
+    assert rows[1].cooling_for(7) is None
+    assert rows[1].gain(7) == -360
+
+
+def test_cooling_for_needs_a_peak_a_reversal_and_a_full_window():
+    def row(daily: dict[int, int], *, complete: bool = True) -> trends.TrendRow:
+        return TrendRow(
+            repo=Repo(1, "acme/shape", "https://github.com/acme/shape", stars=5000),
+            gains={1: 0, 7: 0, 30: 0, 90: 0, 365: 0},
+            relative_growth=None,
+            acceleration=None,
+            is_new=False,
+            has_data={1: True, 7: True, 30: True, 90: True, 365: True} if complete
+            else {1: False, 7: False, 30: False, 90: False, 365: False},
+            daily_gains=daily,
+        )
+
+    reversed_momentum = {3: 40, 4: 40, 5: 40, 6: 40, 2: -10, 1: -10, 0: -10}
+    assert row(reversed_momentum).cooling_for(7) == pytest.approx(50.0)
+    assert row(reversed_momentum).cooling_for(1) is None  # a single day has no shape
+    # No daily rows at all: nothing to measure, so no number.
+    assert row({}).cooling_for(7) is None
+    # Still rising, never rose, or flat: cooling is not "low gain".
+    assert row({offset: 10 for offset in range(7)}).cooling_for(7) is None
+    assert row({offset: -10 for offset in range(7)}).cooling_for(7) is None
+    assert row({offset: 0 for offset in range(7)}).cooling_for(7) is None
+    # A missing day is a zero-gain day, exactly as star_series treats it.
+    assert row({3: 40, 4: 40, 5: 40, 6: 40, 2: -10, 1: -10, 0: -10}).cooling_for(7) == pytest.approx(50.0)
+    # A partial window never produces a plausible-looking number.
+    assert row({2: -400, 3: 40}, complete=False).cooling_for(7) is None
+
+
+# 7.4 percentile: a row's position inside its own language for the applied sort.
+def test_language_percentile_ranks_inside_the_language(db):
+    python_top = make_repo(460, "acme/py-top", stars=1000, language="Python")
+    python_second = make_repo(461, "acme/py-second", stars=1000, language="Python")
+    only_rust = make_repo(462, "acme/rust-only", stars=1000, language="Rust")
+    unlabelled = make_repo(463, "acme/unlabelled", stars=1000, language=None)
+    for repo in (python_top, python_second, only_rust, unlabelled):
+        db.upsert_repo(repo)
+    seed_week(db, python_top.id, 20)      # +140
+    seed_week(db, python_second.id, 10)   # +70
+    seed_week(db, unlabelled.id, 1)       # +7
+
+    rows = trends.get_trending(db, window=7, sort="most_gained", min_stars=0, today=TODAY)
+    by_name = {r.repo.full_name: r for r in rows}
+
+    assert by_name["acme/py-top"].language_percentile == 100.0
+    assert by_name["acme/py-second"].language_percentile == 0.0
+    # A language of one repo is its own top repo, not an error.
+    assert by_name["acme/rust-only"].language_percentile == 100.0
+    assert by_name["acme/unlabelled"].language_percentile == 100.0
+
+    # Computed over the whole ranked pool, so a smaller page keeps the number.
+    capped = trends.get_trending(db, window=7, limit=1, min_stars=0, today=TODAY)
+    assert [r.repo.full_name for r in capped] == ["acme/py-top"]
+    assert capped[0].language_percentile == 100.0
+
+
+# ------------------------------------------------- Phase 14: new view engines
+def test_language_matrix_pivots_one_bulk_read_per_language(db):
+    python = make_repo(470, "acme/py", stars=100, language="Python")
+    gopher = make_repo(471, "acme/go", stars=100, language="Go")
+    for repo in (python, gopher):
+        db.upsert_repo(repo)
+    seed_daily(db, python.id, {0: 12})
+    seed_daily(db, python.id, {offset: 2 for offset in range(1, 7)})
+    original = db.bulk_trend_windows
+    calls: list[list[int]] = []
+
+    def counted(repo_ids, *args, **kwargs):
+        calls.append(list(repo_ids))
+        return original(repo_ids, *args, **kwargs)
+
+    db.bulk_trend_windows = counted
+    try:
+        matrix = trends.language_matrix(db, periods=(1, 7), top=1, min_stars=0, today=TODAY)
+    finally:
+        db.bulk_trend_windows = original
+
+    # One pool, one bulk read, then in-memory slicing per (language, period).
+    assert len(calls) == 1
+    assert [row["language"] for row in matrix] == ["Go", "Python"]  # alphabetical tie
+    assert [cell["days"] for cell in matrix[1]["cells"]] == [1, 7]
+    today_cell, week_cell = matrix[1]["cells"]
+    assert [(rank, row.repo.full_name) for rank, row in today_cell["entries"]] == [
+        (1, "acme/py")
+    ]
+    assert [(rank, row.repo.full_name) for rank, row in week_cell["entries"]] == [
+        (1, "acme/py")
+    ]
+    assert week_cell["entries"][0][1].gain(7) == 24
+
+
+def test_language_matrix_reuses_the_leaderboards_ranking(db):
+    python = make_repo(480, "acme/py", stars=100, language="Python")
+    for repo in (python,):
+        db.upsert_repo(repo)
+    seed_week(db, python.id, 5)
+
+    matrix = trends.language_matrix(db, periods=(7,), top=3, min_stars=0, today=TODAY)
+    boards = trends.leaderboards(
+        db, periods=(7,), category="language", top=3, min_stars=0, today=TODAY
+    )
+
+    # The same rows in the same order as the Boards page, so the two views
+    # cannot disagree about who the top mover is.
+    assert [(row["language"], row["pool"]) for row in matrix] == [
+        (board["category"], board["pool"]) for board in boards
+    ]
+    assert [
+        [(rank, row.repo.full_name) for rank, row in cell["entries"]]
+        for row in matrix for cell in row["cells"]
+    ] == [
+        [(rank, row.repo.full_name) for rank, row in board["entries"]] for board in boards
+    ]
+
+
+def test_compare_window_ranks_both_sides_from_one_pass(db):
+    gainer = make_repo(490, "acme/gainer", stars=1000)
+    loser = make_repo(491, "acme/loser", stars=1000)
+    for repo in (gainer, loser):
+        db.upsert_repo(repo)
+    seed_week(db, gainer.id, 30)                 # +210
+    seed_daily(db, loser.id, {offset: -20 for offset in range(7)})  # -140
+    original = db.bulk_trend_windows
+    calls: list[list[int]] = []
+
+    def counted(repo_ids, *args, **kwargs):
+        calls.append(list(repo_ids))
+        return original(repo_ids, *args, **kwargs)
+
+    db.bulk_trend_windows = counted
+    try:
+        sides = trends.compare_window(db, window=7, top=5, min_stars=0, today=TODAY)
+    finally:
+        db.bulk_trend_windows = original
+
+    assert len(calls) == 1
+    assert set(sides) == {"gainers", "decliners"}
+    assert [r.repo.full_name for r in sides["gainers"]] == ["acme/gainer"]
+    assert [r.repo.full_name for r in sides["decliners"]] == ["acme/loser"]
+
+
+def test_compare_window_does_not_apply_min_gain_to_the_decliners(db):
+    loser = make_repo(495, "acme/loser", stars=1000)
+    db.upsert_repo(loser)
+    seed_daily(db, loser.id, {offset: -20 for offset in range(7)})
+
+    sides = trends.compare_window(db, window=7, top=5, min_stars=0, today=TODAY)
+
+    assert sides["gainers"] == []
+    assert [r.repo.full_name for r in sides["decliners"]] == ["acme/loser"]
+
+
+def test_new_repos_lists_repos_created_inside_the_window_by_stars(db):
+    fresh = make_repo(
+        500, "acme/fresh", stars=50, created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z"
+    )
+    fresher = make_repo(
+        501, "acme/fresher", stars=900, created_at=(TODAY - timedelta(days=1)).isoformat() + "T00:00:00Z"
+    )
+    old = make_repo(502, "acme/old", stars=5000, created_at=(TODAY - timedelta(days=400)).isoformat() + "T00:00:00Z")
+    undated = make_repo(503, "acme/undated", stars=7000, created_at=None)
+    for repo in (fresh, fresher, old, undated):
+        db.upsert_repo(repo)
+
+    rows = trends.new_repos(db, window=30, limit=10, min_stars=0, today=TODAY)
+
+    # Ranked by stars, and a repo GitHub never dated is not guessed into the
+    # window: it is simply absent.
+    assert [repo.full_name for repo in rows] == ["acme/fresher", "acme/fresh"]
+
+    with pytest.raises(ValueError):
+        trends.new_repos(db, window=0, today=TODAY)
