@@ -445,4 +445,38 @@ windows the trend engine already computes.
       table/JSON equality with the web export), plus one test that the typed term
       resolves to a predefined keyword when it is one.
 
+## Review findings folded into Phase 17 (found while planning subtask 10)
+
+The Phase 17 review ran over the keyword section as it stands and reproduced five
+defects inside currently-green code (plus one honesty nit). They are all in the
+keyword section or the search it leans on, so they are fixed in this round, each
+with a regression test, before the hub lands on top of them.
+
+- [ ] F1 /search?source=local ignores keyword on the page but its export applies
+      it - a parity break: /export.csv?keyword=rag returns rows the page above it
+      never showed (pp.py:1265-1277 drops the kwarg, pp.py:2315 forwards it).
+      _local_search_repos already accepts the kwarg, so one owner gets one answer:
+      the page passes what the export passes.
+- [ ] F2 /leaderboards?categories=keywords prints "No repos indexed for this
+      category" for a keyword that *has* indexed repos, all below the star floor
+      (pp.py:672 merges the unfiltered keyword_counts() key set with the
+      filtered pool). The sentence branches on keyword_counts()[name], because
+      "nothing indexed" and "nothing passed your filters" are different truths.
+- [ ] F3 /trends?keyword=<typo> silently renders an empty ranking while
+      /search?keyword=<typo> refuses with a 400 (pp.py:1451 forwards the raw
+      string to get_trending; /search validates through get_keyword). The trend
+      filter now validates the slug the same way, so the two surfaces agree.
+- [ ] F4 CLI leaderboards recommends "Crawl/backfill first" on a populated index
+      whose repos all sit below --min-stars (cli.py:718-722): the CLI has no
+      keyword_counts() union, so the engine returns [] and the advice is wrong.
+      It now says nothing matched these filters when the index is non-empty.
+- [ ] F5 CLI languages prints "No languages indexed yet" for the same reason
+      (cli.py:518-522).
+- [ ] F6 The home page reports len(keyword_counts()) as "Keywords", which counts
+      the literal hint label discovery writes into 
+epo_keywords (pp.py:1203)
+      as if it were one of the twelve predefined keywords. The label now says what
+      the number is.
+
+
 ## Loop
