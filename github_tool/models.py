@@ -24,6 +24,21 @@ def utc_today() -> date:
     return datetime.now(timezone.utc).date()
 
 
+def format_signed(value: int | float | None, *, digits: int = 0, dash: str = "—") -> str:
+    """Signed number with thousands separators, or ``dash`` when unknown.
+
+    Shared by the CLI tables, the web templates, and the exports so "+1,234"
+    and "-70" are spelled the same wherever a gain appears. It exists because
+    of the ``decaying`` ranking: a hardcoded "+" printed "+-70" on three
+    screens, which reads as a positive gain that is not one.
+    """
+    if value is None:
+        return dash
+    if digits:
+        return f"{value:+,.{digits}f}"
+    return f"{value:+,}"
+
+
 @dataclass
 class RateLimit:
     limit: int | None = None
@@ -171,6 +186,14 @@ class TrendRow:
     # caller did not track completeness (e.g. a hand-built row); in that case
     # any window present in ``gains`` is assumed complete.
     has_data: dict[int, bool] | None = None
+    # Per-day star gains inside the selected ranking window, keyed by days
+    # before today (0 is today). ``None`` means the caller never loaded daily
+    # rows — a hand-built row, or a sort that does not need per-day shape.
+    daily_gains: dict[int, int] | None = None
+    # This row's percentile inside its own language for the applied sort, 0–100
+    # with 100 first. ``None`` until the engine ranks a whole pool: a single
+    # row has no position, and a guessed one would be a lie.
+    language_percentile: float | None = None
 
     def gain(self, window: int) -> int:
         return self.gains.get(window, 0)
@@ -219,3 +242,24 @@ class TrendRow:
         ):
             return None
         return round((self.gain(window) / window) / (self.gain(baseline) / baseline), 3)
+
+    def cooling_for(self, window: int) -> float | None:
+        """Daily-rate drop between the older and the newer half of the window.
+
+        Only computed when the repo really peaked inside the window and has
+        since turned negative: momentum that reversed, not merely a low total
+        gain, which is what ``decaying`` already reports. ``None`` for an
+        incomplete window, a window shorter than two days, or a repo that never
+        rose — a partial window must not be laundered into a plausible number.
+        """
+        if self.daily_gains is None or window < 2 or not self._complete(window):
+            return None
+        split = window // 2
+        # Offsets count backwards from today, so the older half is the larger
+        # offsets; a day with no stored row is a zero-gain day, exactly as
+        # ``star_series`` treats a gap.
+        older = [self.daily_gains.get(offset, 0) for offset in range(window - 1, split - 1, -1)]
+        recent = [self.daily_gains.get(offset, 0) for offset in range(split - 1, -1, -1)]
+        if max(older) <= 0 or sum(recent) >= 0:
+            return None
+        return round(sum(older) / len(older) - sum(recent) / len(recent), 2)

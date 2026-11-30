@@ -130,6 +130,7 @@ def test_trends_rates_flag_adds_rate_columns(tmp_path, capsys, make_repo):
         "fork_ratio",
         "relative_growth",
         "acceleration",
+        "language_percentile",
         "is_new",
         "license",
     }
@@ -562,3 +563,227 @@ def test_trends_complete_flag_drops_partial_rows(tmp_path, capsys, make_repo):
     table = capsys.readouterr().out
     assert "acme/complete-30" in table
     assert "acme/partial-30" not in table
+
+# ------------------------------------------------- Phase 14: new sorts and views
+def _seed_decaying_index(db_path, make_repo):
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    loser = make_repo(900, "acme/loser", stars=2000)
+    gainer = make_repo(901, "acme/gainer", stars=2000)
+    # One repo born inside the window, so the "new" view has something to rank.
+    born = make_repo(
+        902, "acme/newcomer", stars=700, created_at=(today - timedelta(days=3)).isoformat()
+    )
+    for repo in (loser, gainer, born):
+        database.upsert_repo(repo)
+    database.save_star_days(
+        900, [StarDay(today - timedelta(days=o), -50) for o in range(7)]
+    )
+    database.save_star_days(
+        901, [StarDay(today - timedelta(days=o), 20) for o in range(7)]
+    )
+    return db_path
+
+
+def test_trends_decaying_sort_prints_a_signed_loss(tmp_path, capsys, make_repo):
+    db_path = _seed_decaying_index(tmp_path / "decay.db", make_repo)
+
+    assert (
+        main(
+            [
+                "trends", "--db", str(db_path), "--window", "7d",
+                "--sort", "decaying", "--min-stars", "0", "--limit", "5",
+            ]
+        )
+        == 0
+    )
+    table = capsys.readouterr().out
+    # A loss is printed as a loss, never as "+-350" ...
+    assert "-350" in table
+    assert "+-350" not in table
+    # ... and a repo that gained stars is not listed as one that lost them.
+    assert "acme/gainer" not in table
+
+
+def test_trends_json_reports_the_language_percentile(tmp_path, capsys, make_repo):
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    db_path = tmp_path / "pct.db"
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    top = make_repo(950, "acme/py-top", stars=1000, language="Python")
+    second = make_repo(951, "acme/py-second", stars=1000, language="Python")
+    database.upsert_repo(top)
+    database.upsert_repo(second)
+    database.save_star_days(950, [StarDay(today - timedelta(days=o), 20) for o in range(7)])
+    database.save_star_days(951, [StarDay(today - timedelta(days=o), 10) for o in range(7)])
+
+    assert (
+        main(
+            ["trends", "--db", str(db_path), "--window", "7d", "--min-stars", "0", "--json"]
+        )
+        == 0
+    )
+    rows = json.loads(capsys.readouterr().out)
+    # Top of the language first, and the percentile is the position inside it.
+    assert [row["full_name"] for row in rows] == ["acme/py-top", "acme/py-second"]
+    assert [row["language_percentile"] for row in rows] == [100.0, 0.0]
+
+
+def test_trends_max_stars_flag_narrows_the_pool(tmp_path, capsys, make_repo):
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    db_path = tmp_path / "ceiling.db"
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    small = make_repo(910, "acme/small-fast", stars=400)
+    huge = make_repo(911, "acme/huge-slow", stars=60_000)
+    database.upsert_repo(small)
+    database.upsert_repo(huge)
+    database.save_star_days(910, [StarDay(today, 100)] + [StarDay(today - timedelta(days=o), 0) for o in range(1, 7)])
+    database.save_star_days(911, [StarDay(today, 600)] + [StarDay(today - timedelta(days=o), 0) for o in range(1, 7)])
+
+    assert (
+        main(
+            [
+                "trends", "--db", str(db_path), "--window", "7d", "--sort", "breakout",
+                "--max-stars", "5000", "--min-stars", "0",
+            ]
+        )
+        == 0
+    )
+    table = capsys.readouterr().out
+    assert "acme/small-fast" in table
+    assert "acme/huge-slow" not in table
+
+
+def test_new_command_lists_repos_created_inside_the_window(tmp_path, capsys, make_repo):
+    from github_tool.db import Database
+    from github_tool.models import utc_today
+
+    db_path = tmp_path / "new.db"
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    fresh = make_repo(920, "acme/fresh", stars=50, created_at=(today - timedelta(days=3)).isoformat())
+    fresher = make_repo(921, "acme/fresher", stars=900, created_at=(today - timedelta(days=1)).isoformat())
+    old = make_repo(922, "acme/old", stars=5000, created_at=(today - timedelta(days=400)).isoformat())
+    for repo in (fresh, fresher, old):
+        database.upsert_repo(repo)
+
+    assert main(["new", "--db", str(db_path), "--window", "30d", "--min-stars", "0"]) == 0
+    table = capsys.readouterr().out
+    assert "acme/fresher" in table and "acme/fresh" in table
+    assert "acme/old" not in table
+
+
+def test_languages_command_prints_the_matrix(tmp_path, capsys, make_repo):
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    db_path = tmp_path / "langs.db"
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    python_repo = make_repo(930, "acme/py", stars=100, language="Python")
+    gopher = make_repo(931, "acme/go", stars=100, language="Go")
+    database.upsert_repo(python_repo)
+    database.upsert_repo(gopher)
+    database.save_star_days(930, [StarDay(today - timedelta(days=o), 5) for o in range(7)])
+    database.save_star_days(931, [StarDay(today - timedelta(days=o), 3) for o in range(7)])
+
+    assert (
+        main(["languages", "--db", str(db_path), "--periods", "today,7d", "--min-stars", "0"])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "acme/py" in out and "acme/go" in out
+    # One block per language, one column per period.
+    assert "Today" in out and "Last 7 days" in out
+
+
+def test_compare_command_prints_both_sides(tmp_path, capsys, make_repo):
+    db_path = _seed_decaying_index(tmp_path / "compare.db", make_repo)
+
+    assert (
+        main(["compare", "--db", str(db_path), "--window", "7d", "--top", "5", "--min-stars", "0"])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "Gainers" in out and "Decliners" in out
+    assert out.index("Gainers") < out.index("Decliners")
+    assert "acme/gainer" in out.split("Decliners")[0]
+    assert "acme/loser" in out.split("Decliners")[1]
+    # Neither side drops the other, so the two halves cannot disagree.
+    assert "-350" in out
+
+
+def test_languages_json_matches_the_web_export(tmp_path, capsys, make_repo):
+    """The CLI emits exactly the rows the page's export button returns."""
+    from fastapi.testclient import TestClient
+
+    from github_tool.config import Settings
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+    from github_tool.web.app import create_app
+
+    db_path = str(tmp_path / "parity.db")
+    database = Database(db_path)
+    database.initialize()
+    today = utc_today()
+    for repo_id, name, per_day in ((940, "acme/py", 5), (941, "acme/go", 9)):
+        database.upsert_repo(
+            make_repo(repo_id, name, stars=100, language="Python" if repo_id == 940 else "Go")
+        )
+        database.save_star_days(
+            repo_id, [StarDay(today - timedelta(days=o), per_day) for o in range(7)]
+        )
+
+    assert (
+        main(["languages", "--db", db_path, "--periods", "today,7d", "--top", "2", "--min-stars", "0", "--json"])
+        == 0
+    )
+    cli_rows = json.loads(capsys.readouterr().out)
+    assert cli_rows
+    assert set(cli_rows[0]) == {
+        "language", "window", "rank", "full_name", "url", "stars", "gain", "complete",
+    }
+
+    client = TestClient(create_app(Settings(db_path=db_path), database, client=None))
+    payload = client.get(
+        "/export.json?view=languages&periods=today,7d&top=2&min_stars=0"
+    ).json()
+    assert cli_rows == payload["rows"]
+
+
+def test_compare_and_new_json_match_the_web_export(tmp_path, capsys, make_repo):
+    from fastapi.testclient import TestClient
+
+    from github_tool.config import Settings
+    from github_tool.db import Database
+    from github_tool.web.app import create_app
+
+    db_path = str(_seed_decaying_index(tmp_path / "parity2.db", make_repo))
+    client = TestClient(create_app(Settings(db_path=db_path), Database(db_path), client=None))
+
+    assert main(["compare", "--db", db_path, "--window", "7d", "--top", "3", "--min-stars", "0", "--json"]) == 0
+    cli_compare = json.loads(capsys.readouterr().out)
+    assert cli_compare and set(cli_compare[0]) == {
+        "side", "window", "rank", "full_name", "url", "language", "stars", "gain", "complete",
+    }
+    assert cli_compare == client.get("/export.json?view=compare&window=7d&top=3&min_stars=0").json()["rows"]
+
+    assert main(["new", "--db", db_path, "--window", "30d", "--min-stars", "0", "--json"]) == 0
+    cli_new = json.loads(capsys.readouterr().out)
+    assert set(cli_new[0]) == {
+        "rank", "full_name", "url", "language", "stars", "forks", "created_at", "license",
+    }
+    assert cli_new == client.get("/export.json?view=new&window=30d&min_stars=0").json()["rows"]

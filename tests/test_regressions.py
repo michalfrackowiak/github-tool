@@ -673,3 +673,73 @@ def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings
 
     payload = client.get("/export.json?trends=1&window=30d&min_stars=0&complete=1").json()
     assert [row["full_name"] for row in payload["rows"]] == filtered
+
+
+def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_repo, today):
+    """A repo that gained stars is not a repo that lost stars.
+
+    Without the guard, /trends?sort=decaying on an index where nobody lost
+    anything still listed five repos with +1 under a heading that says "Most
+    lost", and /views/compare said the opposite in the same request.
+    """
+    loser = make_repo(1001, "acme/loser", stars=1000)
+    flat = make_repo(1002, "acme/flat", stars=900)
+    winner = make_repo(1003, "acme/winner", stars=800)
+    for repo in (loser, flat, winner):
+        db.upsert_repo(repo)
+    # A signed daily gain: the endpoint reports removals as negative days.
+    db.save_star_days(loser.id, [StarDay(today - timedelta(days=o), -30) for o in range(7)])
+    db.save_star_days(flat.id, [StarDay(today - timedelta(days=o), 0) for o in range(7)])
+    db.save_star_days(winner.id, [StarDay(today - timedelta(days=o), 40) for o in range(7)])
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    page = client.get("/trends?window=7d&sort=decaying&min_stars=0&min_gain=0")
+    assert page.status_code == 200
+    assert "acme/loser" in page.text
+    assert "acme/flat" not in page.text
+    assert "acme/winner" not in page.text
+    # The page and its export agree on the same single row.
+    payload = client.get("/export.json?trends=1&window=7d&sort=decaying&min_stars=0").json()
+    assert [row["full_name"] for row in payload["rows"]] == ["acme/loser"]
+
+
+def test_view_exports_refuse_an_unknown_window_like_their_page(db, settings, make_repo):
+    """The Phase 14 view exports parse strictly, as their pages already do."""
+    db.upsert_repo(make_repo(1004, "acme/view", stars=100))
+    client = TestClient(create_app(settings, db, client=NoCallsClient()))
+
+    for page, export in (
+        ("/views/compare?window=60d", "/export.csv?view=compare&window=60d"),
+        ("/views/new?window=60d", "/export.json?view=new&window=60d"),
+    ):
+        assert client.get(page).status_code == 400
+        assert client.get(export).status_code == 400
+    assert client.get("/export.csv?view=languages&periods=60d").status_code == 400
+    # A valid window still exports from both the page and the file.
+    assert client.get("/export.csv?view=compare&window=7d").status_code == 200
+
+
+def test_cli_and_web_trend_export_rows_agree_column_for_column(db, settings, make_repo, today):
+    """The two _trend_export_rows copies cannot drift apart again."""
+    from github_tool.cli import _trend_export_rows as cli_export_rows
+    from github_tool.web.app import _trend_export_rows as web_export_rows
+
+    db.upsert_repo(make_repo(1005, "acme/parity", stars=1200))
+    db.save_star_days(1005, [StarDay(today - timedelta(days=o), 11) for o in range(30)])
+    from github_tool.trends import get_trending
+
+    rows = get_trending(db, window=7, min_stars=0, today=today, limit=5)
+
+    for rates in (False, True):
+        assert list(cli_export_rows(rows, 7, rates)[0]) == list(web_export_rows(rows, 7, rates)[0])
+        assert cli_export_rows(rows, 7, rates) == web_export_rows(rows, 7, rates)
+
+
+def test_languages_command_tolerates_a_repeated_period(db, settings, capsys):
+    """--periods 7d,7d must not crash the table printer with an IndexError."""
+    from github_tool.cli import main
+
+    assert main(["languages", "--db", str(settings.db_path), "--periods", "7d,7d", "--top", "1"]) == 0
+    assert main(["languages", "--db", str(settings.db_path), "--periods", "7d,,30d", "--top", "1"]) == 0
+    # An unknown window is still refused with the valid list, never coerced.
+    assert main(["languages", "--db", str(settings.db_path), "--periods", "bogus", "--top", "1"]) == 1

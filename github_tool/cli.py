@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any
+from typing import Any, Sequence
 
 from .config import Settings
 from .db import Database
@@ -17,7 +17,7 @@ from .export import TREND_RATE_FIELDS
 from .github import GitHubClient, GitHubError, OfflineError
 from .keywords import KEYWORDS, PROFILES, WINDOW_DAYS, WINDOW_LABELS, get_keyword, write_keyword_map
 from .links import generate_links
-from .models import utc_today
+from .models import Repo, format_signed, utc_today
 from .search_history import normalize_search_params, record_best_effort
 
 
@@ -84,7 +84,7 @@ def _table(headers: list[str], rows: list[list[Any]], widths: list[int] | None =
 
 def _velocity_cell(velocity: float | None) -> str:
     """Signed per-day rate, or an em dash when the window is incomplete."""
-    return "—" if velocity is None else f"{velocity:+.2f}"
+    return format_signed(velocity, digits=2)
 
 
 def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) -> list[dict[str, Any]]:
@@ -106,6 +106,9 @@ def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) ->
             "acceleration": (
                 "" if row.acceleration_for(window) is None
                 else row.acceleration_for(window)
+            ),
+            "language_percentile": (
+                "" if row.language_percentile is None else row.language_percentile
             ),
             "is_new": row.is_new,
             "license": row.repo.license or "",
@@ -288,6 +291,7 @@ def cmd_trends(args: argparse.Namespace) -> int:
         keyword=args.keyword,
         min_gain=args.min_gain,
         complete_only=args.complete,
+        max_stars=args.max_stars,
     )
     if args.json:
         print(json.dumps(_trend_export_rows(rows, window, rates=args.rates), indent=2))
@@ -302,7 +306,9 @@ def cmd_trends(args: argparse.Namespace) -> int:
             r.repo.full_name,
             r.repo.language or "-",
             f"{r.repo.stars:,}",
-            f"+{r.gain(window):,}",
+            # One signed-gain convention, so the decay ranking does not print
+            # "+-70" as if a loss were a gain.
+            format_signed(r.gain(window)),
             "-"
             if r.relative_growth_for(window) is None
             else f"{r.relative_growth_for(window):.1f}%",
@@ -322,6 +328,16 @@ def cmd_trends(args: argparse.Namespace) -> int:
     if not rows:
         print("\nNo rows. Crawl/backfill first: python -m github_tool crawl && python -m github_tool backfill")
     return 0
+
+
+# Day count -> the key the matrix printer and the page spell it with. Built
+# from WINDOW_DAYS so the CLI and the web name the same window the same way; a
+# plain day count (``--periods 3``) has no key and keeps its own spelling.
+_period_keys: dict[int, str] = {days: key for key, days in WINDOW_DAYS.items()}
+
+
+def _period_key(days: int) -> str:
+    return _period_keys.get(days, str(days))
 
 
 def _period_label(days: int) -> str:
@@ -383,6 +399,233 @@ def _indent(text: str, prefix: str = "  ") -> str:
     return "\n".join(prefix + line for line in text.splitlines())
 
 
+def _language_matrix_export_rows(matrix: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows for ``languages --json``, identical to the web export's rows.
+
+    Same keys, same order, same values as
+    ``/export.json?view=languages&periods=...&top=...``, so the two cannot drift
+    apart.
+    """
+    from .trends import window_is_complete
+
+    rows: list[dict[str, Any]] = []
+    for language in matrix:
+        for cell in language["cells"]:
+            for rank, row in cell["entries"]:
+                rows.append(
+                    {
+                        "language": language["language"],
+                        "window": cell["days"],
+                        "rank": rank,
+                        "full_name": row.repo.full_name,
+                        "url": row.repo.url,
+                        "stars": row.repo.stars,
+                        "gain": row.gain(cell["days"]),
+                        "complete": window_is_complete(row, cell["days"]),
+                    }
+                )
+    return rows
+
+
+def _print_language_matrix(
+    matrix: list[dict[str, Any]], period_keys: Sequence[str]
+) -> None:
+    """One table per language, one column per period: the page's matrix."""
+    from .trends import window_is_complete
+
+    if not matrix:
+        print(
+            "\nNo languages indexed yet. Crawl/backfill first: "
+            "python -m github_tool crawl && python -m github_tool backfill"
+        )
+        return
+    for language in matrix:
+        pool = language["pool"]
+        print(
+            f"{language['language']} · {pool} repo{'' if pool == 1 else 's'} indexed"
+        )
+        rows = []
+        for rank in range(1, max((len(cell["entries"]) for cell in language["cells"]), default=0) + 1):
+            cells: list[Any] = [rank]
+            for cell, key in zip(language["cells"], period_keys):
+                entry = next((e for r, e in cell["entries"] if r == rank), None)
+                if entry is None:
+                    cells.append("—")
+                    continue
+                gain = format_signed(entry.gain(cell["days"]))
+                if not window_is_complete(entry, cell["days"]):
+                    gain += " (partial)"
+                cells.append(f"{entry.repo.full_name} {gain}")
+            rows.append(cells)
+        headers = ["#"] + [_period_label(_window_days(key)) for key in period_keys]
+        print(_indent(_table(headers, rows), "  "))
+        print()
+
+
+def _compare_export_rows(
+    sides: dict[str, list[Any]], window: int
+) -> list[dict[str, Any]]:
+    """Rows for ``compare --json``, identical to the web export's rows."""
+    from .trends import window_is_complete
+
+    rows: list[dict[str, Any]] = []
+    for side in ("gainers", "decliners"):
+        for rank, row in enumerate(sides[side], start=1):
+            rows.append(
+                {
+                    "side": side,
+                    "window": window,
+                    "rank": rank,
+                    "full_name": row.repo.full_name,
+                    "url": row.repo.url,
+                    "language": row.repo.language or "",
+                    "stars": row.repo.stars,
+                    "gain": row.gain(window),
+                    "complete": window_is_complete(row, window),
+                }
+            )
+    return rows
+
+
+def _print_compare(sides: dict[str, list[Any]], window: int) -> None:
+    from .trends import window_is_complete
+
+    period = _period_label(window)
+    for side, title in (("gainers", "Gainers"), ("decliners", "Decliners")):
+        print(f"{title} — {period}")
+        rows = sides[side]
+        if not rows:
+            print("  No repos moved in this direction.")
+            print()
+            continue
+        table_rows = []
+        for rank, row in enumerate(rows, start=1):
+            gain = format_signed(row.gain(window))
+            if not window_is_complete(row, window):
+                gain += " (partial)"
+            table_rows.append(
+                [
+                    rank,
+                    row.repo.full_name,
+                    row.repo.language or "-",
+                    f"{row.repo.stars:,}",
+                    gain,
+                ]
+            )
+        print(_indent(_table(["#", "Repository", "Language", "Stars", "Gain"], table_rows), "  "))
+        print()
+
+
+def _new_repos_export_rows(repos: Sequence[Repo]) -> list[dict[str, Any]]:
+    """Rows for ``new --json``, identical to the web export's rows."""
+    return [
+        {
+            "rank": rank,
+            "full_name": repo.full_name,
+            "url": repo.url,
+            "language": repo.language or "",
+            "stars": repo.stars,
+            "forks": repo.forks,
+            # The stored stamp is ISO; the page and the file both show the day.
+            "created_at": (repo.created_at or "")[:10],
+            "license": repo.license or "",
+        }
+        for rank, repo in enumerate(repos, start=1)
+    ]
+
+
+def cmd_languages(args: argparse.Namespace) -> int:
+    from .trends import language_matrix
+
+    settings = _settings(args)
+    db = _db(settings)
+    periods = _leaderboard_periods(args.periods)
+    matrix = language_matrix(
+        db,
+        periods=periods,
+        top=args.top,
+        min_stars=args.min_stars,
+        license=args.license,
+        include_archived=args.include_archived,
+        include_forks=args.include_forks,
+        max_fork_ratio=args.max_fork_ratio,
+        active_within_days=args.active_within,
+        min_gain=args.min_gain,
+    )
+    if args.json:
+        print(json.dumps(_language_matrix_export_rows(matrix), indent=2))
+        return 0
+    # The table's period columns come from the same deduplicated, validated list
+    # the engine ranked with. Re-splitting the raw string here would give a
+    # repeated window (``--periods 7d,7d``) two header columns and one body
+    # column, which `_table` turns into an IndexError instead of an error line.
+    _print_language_matrix(matrix, [_period_key(p) for p in periods])
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    from .trends import compare_window
+
+    settings = _settings(args)
+    db = _db(settings)
+    window = _window_days(args.window)
+    sides = compare_window(
+        db,
+        window=window,
+        top=args.top,
+        min_stars=args.min_stars,
+        license=args.license,
+        include_archived=args.include_archived,
+        include_forks=args.include_forks,
+        max_fork_ratio=args.max_fork_ratio,
+        active_within_days=args.active_within,
+        keyword=args.keyword,
+        max_stars=args.max_stars,
+    )
+    if args.json:
+        print(json.dumps(_compare_export_rows(sides, window), indent=2))
+        return 0
+    _print_compare(sides, window)
+    return 0
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    from .trends import new_repos
+
+    settings = _settings(args)
+    db = _db(settings)
+    window = _window_days(args.window)
+    repos = new_repos(
+        db,
+        window=window,
+        limit=args.limit,
+        min_stars=args.min_stars,
+        language=args.language,
+        license=args.license,
+        include_archived=args.include_archived,
+        include_forks=args.include_forks,
+    )
+    if args.json:
+        print(json.dumps(_new_repos_export_rows(repos), indent=2))
+        return 0
+    if not repos:
+        print(f"\nNo repos created in the last {window} days match these filters.")
+        return 0
+    rows = [
+        [
+            rank,
+            repo.full_name,
+            repo.language or "-",
+            (repo.created_at or "")[:10],
+            f"{repo.stars:,}",
+            f"{repo.forks:,}",
+        ]
+        for rank, repo in enumerate(repos, start=1)
+    ]
+    print(_table(["#", "Repository", "Language", "Created", "Stars", "Forks"], rows))
+    return 0
+
+
 def _print_leaderboards(boards: list[dict[str, Any]]) -> None:
     """One block per category, one table per period, like the page renders."""
     from .trends import window_is_complete
@@ -403,7 +646,7 @@ def _print_leaderboards(boards: list[dict[str, Any]]) -> None:
             print(f"\n  {_period_label(board['period'])}")
             rows = []
             for rank, row in board["entries"]:
-                gain = f"+{row.gain(board['period']):,}"
+                gain = format_signed(row.gain(board["period"]))
                 if not window_is_complete(row, board["period"]):
                     gain += " (partial)"
                 rows.append(
@@ -592,6 +835,7 @@ def cmd_export(args: argparse.Namespace) -> int:
                 language=args.language,
                 min_stars=args.min_stars,
                 limit=args.limit,
+                max_stars=args.max_stars,
             ),
             window,
         )
@@ -665,6 +909,10 @@ def cmd_rate_limit(args: argparse.Namespace) -> int:
 
 # ----------------------------------------------------------------------- parser
 def build_parser() -> argparse.ArgumentParser:
+    # Sort choices and window keys come from the engine's own tuples, so a new
+    # ranking cannot exist in one place and not the other.
+    from .trends import SORTS
+
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=argparse.SUPPRESS, help="Path to the SQLite database")
     common.add_argument("--offline", action="store_true", default=argparse.SUPPRESS, help="Never make network calls")
@@ -717,16 +965,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("trends", parents=[common], help="Show trending repos from the local index")
     p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window")
-    p.add_argument("--sort", default="most_gained", choices=["most_gained", "fastest_growth", "accelerating", "new_rising", "hot_new", "stars", "updated"], help="Ranking strategy")
+    p.add_argument("--sort", default="most_gained", choices=list(SORTS), help="Ranking strategy")
     p.add_argument("--language", help="Limit to a GitHub language")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
+    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars; the breakout ranking only considers repos below it")
     p.add_argument("--license", help="Filter by license name")
     p.add_argument("--include-archived", action="store_true", help="Include archived repos")
     p.add_argument("--include-forks", action="store_true", help="Include forks")
     p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
     p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
     p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
-    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for the selected window")
+    p.add_argument(
+        "--min-gain", type=int, default=0,
+        help="Minimum star gain for the selected window (ignored by decaying and cooling, which rank the opposite direction)",
+    )
     p.add_argument("--limit", type=int, default=30, help="Maximum rows to show")
     p.add_argument("--rates", action="store_true", help="Add stars-per-day columns for the fixed 1d, 7d and 30d windows")
     p.add_argument("--complete", action="store_true", help="Only show repos whose star history covers the whole selected window")
@@ -752,6 +1004,47 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for each period")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
     p.set_defaults(func=cmd_leaderboards)
+
+    p = sub.add_parser("languages", parents=[common], help="Top mover per language, per window (matrix view)")
+    p.add_argument(
+        "--periods", default="today,7d,30d",
+        help="Comma-separated ranking windows: today, 7d, 30d, 90d, 365d",
+    )
+    p.add_argument("--top", type=int, default=1, help="Rows per language and period")
+    p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
+    p.add_argument("--license", help="Filter by license name")
+    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument("--include-forks", action="store_true", help="Include forks")
+    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
+    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain in each period")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
+    p.set_defaults(func=cmd_languages)
+
+    p = sub.add_parser("compare", parents=[common], help="Top gainers beside top decliners for one window")
+    p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window")
+    p.add_argument("--top", type=int, default=10, help="Rows per side")
+    p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
+    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars")
+    p.add_argument("--license", help="Filter by license name")
+    p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
+    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument("--include-forks", action="store_true", help="Include forks")
+    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
+    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
+    p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("new", parents=[common], help="Repos created inside a window, ranked by stars")
+    p.add_argument("--window", default="30d", choices=["today", "7d", "30d", "90d", "365d"], help="How recently the repo was created")
+    p.add_argument("--language", help="Limit to a GitHub language")
+    p.add_argument("--min-stars", type=int, default=0, help="Minimum stars")
+    p.add_argument("--license", help="Filter by license name")
+    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument("--include-forks", action="store_true", help="Include forks")
+    p.add_argument("--limit", type=int, default=20, help="Maximum rows to show")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+    p.set_defaults(func=cmd_new)
 
     p = sub.add_parser("backfill", parents=[common], help="Backfill star history for indexed repos")
     p.add_argument("ids", nargs="*", help="Repo ids (default: candidates)")
@@ -781,7 +1074,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=1000, help="Maximum rows to export")
     p.add_argument("--trends", action="store_true", help="Export the trend ranking instead of the repo index")
     p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window for trend exports")
-    p.add_argument("--sort", default="most_gained", choices=["most_gained", "fastest_growth", "accelerating", "new_rising", "hot_new", "stars", "updated"], help="Ranking strategy for trend exports")
+    p.add_argument("--sort", default="most_gained", choices=list(SORTS), help="Ranking strategy for trend exports")
+    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars for trend exports")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("serve", parents=[common], help="Run the local web UI")

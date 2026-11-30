@@ -716,12 +716,19 @@ class Database:
         windows: Sequence[int],
         today: date | None = None,
         created_by_id: Mapping[int, date | None] | None = None,
+        daily_by_id: dict[int, list[StarDay]] | None = None,
     ) -> dict[int, dict[int, tuple[int, bool]]]:
         """Window gains for many repos using a single connection.
 
         ``get_trending`` used to open one connection per candidate repo, which
         made large local indexes unusably slow. Rows are fetched in batches so
         SQLite's variable limit is never approached.
+
+        ``daily_by_id`` is an optional out-param for the one ranking that needs
+        per-day shape (``cooling``): it is filled from the read this method
+        already makes, so per-day data still costs one connection per request.
+        Repos with no daily rows are left out of it rather than mapped to an
+        empty list.
         """
         today = today or utc_today()
         ids = list(dict.fromkeys(repo_ids))
@@ -729,7 +736,7 @@ class Database:
             return {}
         earliest = (today - timedelta(days=max(max(windows) - 1, 0))).isoformat()
         through = today.isoformat()
-        daily_by_id: dict[int, list[tuple[date, int]]] = {rid: [] for rid in ids}
+        daily_rows: dict[int, list[tuple[date, int]]] = {rid: [] for rid in ids}
         snaps_by_id: dict[int, list[tuple[date, int]]] = {rid: [] for rid in ids}
         created_by_id = created_by_id or {}
         with self.connect() as conn:
@@ -741,7 +748,7 @@ class Database:
                     f"WHERE repo_id IN ({marks}) AND day>=? AND day<=? ORDER BY repo_id, day",
                     (*chunk, earliest, through),
                 ):
-                    daily_by_id[row["repo_id"]].append(
+                    daily_rows[row["repo_id"]].append(
                         (date.fromisoformat(row["day"]), int(row["stars_gained"]))
                     )
                 for row in conn.execute(
@@ -752,9 +759,17 @@ class Database:
                     snaps_by_id[row["repo_id"]].append(
                         (date.fromisoformat(row["day"]), int(row["stars"]))
                     )
+        if daily_by_id is not None:
+            daily_by_id.update(
+                {
+                    rid: [StarDay(day, gained) for day, gained in rows]
+                    for rid, rows in daily_rows.items()
+                    if rows
+                }
+            )
         return {
             rid: _windows_from_rows(
-                daily_by_id[rid], snaps_by_id[rid], windows, today, created_by_id.get(rid)
+                daily_rows[rid], snaps_by_id[rid], windows, today, created_by_id.get(rid)
             )
             for rid in ids
         }
