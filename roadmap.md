@@ -1,6 +1,6 @@
 # GitHub-Tool — Build Roadmap
 
-**Status:** Phases 0–14 implemented and validated on `main`; **Phase 15 (crawler configuration and steering) is complete on `feat/crawler-steering`**, and Phase 16 (Hugging Face models/datasets/spaces with statistics) is planned. The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Eight independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 558 tests pass with no skips/xfails. **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
+**Status:** Phases 0–16 implemented and validated on `main`; **Phase 17 (keyword hub: top keywords by window, free-text keyword search) is planned**. The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Eight independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 563 tests pass with no skips/xfails (90.03% coverage). **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
 
 | Phase | Focus | Estimate |
 |---|---|---|
@@ -21,6 +21,7 @@
 | 14 | More rankings and views (Phase 13 follow-up) | 2–3 days |
 | 15 | Crawler configuration and steering | 2–3 days |
 | 16 | Hugging Face models, datasets, spaces, and statistics | 3–5 days |
+| 17 | Keyword hub: top keywords by window, free-text keyword search | 1–2 days |
 
 ## Phase 0 — Validate (½ day)
 
@@ -236,3 +237,15 @@ Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtas
 | OSS Insight | `api.ossinsight.io/v1/trends/repos` | none | unavailable since 2026-03-01 | kept, marked unavailable |
 
 All HF reads are public and cheap enough to run unauthenticated; no account, credential, or paid tier is required for Phases 15–16, and `GITHUB_TOOL_OFFLINE=1` must gate every HF path exactly as it gates GitHub.
+
+## Phase 17 — Keyword hub: top keywords by window, free-text keyword search (1–2 days)
+
+Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtask 10. The keyword section is a *picker* only: a chip per predefined keyword on the home page, a keyword `<select>` on `/trends`, and a `keyword` leaderboard category that lists repos per keyword. Nothing answers the two questions a user actually arrives with — "which of my keywords is the hottest this week / this month" and "what about *this* term, which is not one of your twelve". Both are answered from data already in the index: the crawled-keyword membership in `repo_keywords` and the star-gain windows the trend engine already computes.
+
+- [ ] 17.1 Engine `trends.keyword_rankings()`: one candidate pool, one `bulk_trend_windows` read, one `keyword_membership()` — the `leaderboards()` cost rule, reused rather than re-derived, so a keyword row and the keyword board can never disagree about which repos were eligible. One row per (period, keyword): pool, total gain, per-repo average, rising repos, repos created inside the window, and the best mover. A keyword the index knows but that matched no repo stays listed with honest zeros and ranks after every keyword that actually moved; `keyword_members` can be injected so a caller already holding the map pays nothing twice.
+- [ ] 17.2 Free-text link-out: `links.generate_links_for_term()` uses a predefined keyword's topic/phrase variants when the term matches one and the raw text otherwise — one documented fallback instead of a 400, so "vector database" is a search URL rather than an error. `/links` gains an optional `q` param for a typed term while `keyword` keeps its existing unknown-keyword 400.
+- [ ] 17.3 Web `/keywords`: the search bar, "Top keywords — last 30 days" and "Top keywords — last 7 days" tables, and the keyword grid with indexed counts, plus CSV/MD/JSON exports through `view=keywords` that re-parse the same params and call the same owner (an unknown period refused with the page's own sentence, never coerced).
+- [ ] 17.4 CLI `keyword-rankings`: the same aggregates in the terminal, `--json` emitting exactly the web export rows (pinned by a test that compares the two), unknown `--periods` refused with the valid list.
+- [ ] 17.5 Nav + home entry points, README CLI/view rows, and a Phase 17 section in `docs/live-validation.md` with measured timings.
+
+**Done when:** both top-keyword windows and the free-text bar are reachable from the web UI and the CLI, the keyword page and its exports rank identical rows, no enum param is silently coerced, and the full pytest suite passes with `ruff check .` clean and coverage ≥ 85%.

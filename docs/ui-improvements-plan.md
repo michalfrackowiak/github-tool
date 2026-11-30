@@ -393,7 +393,56 @@ anonymous limit (500 req / 5 min per IP).
       window math, export parity, CLI/web 400 behaviour), and a Phase 16 section in
       `docs/live-validation.md` with real measured timings.
 
-## Loop
+## Subtask 10 — Keyword hub: top keywords by window, free-text keyword search (Phase 17)
 
-Repeat: run crawl in background → review → plan → implement (subagents) → verify →
-commit/push → PR → review → merge. Keep the local main synced after each merge.
+The keyword section is a *picker* today: a chip per predefined keyword on the home
+page, a keyword `<select>` on `/trends`, and a `keyword` leaderboard category that
+lists repos per keyword. Nothing answers the two questions a user actually arrives
+with — "which of my keywords is the hottest this week / this month" and "what about
+*this* term, which is not one of your twelve". Both are answerable from data already
+in the index: the crawled-keyword membership in `repo_keywords` and the star-gain
+windows the trend engine already computes.
+
+- [ ] 10.1 Engine `trends.keyword_rankings()` (trends.py, next to `leaderboards`):
+      the same one-pass cost rule — one candidate pool, one `bulk_trend_windows`
+      read, one `keyword_membership()` — so a keyword row and the Boards page
+      cannot disagree about which repos were eligible. One row per
+      (period, keyword) carrying `period`, `keyword`, `pool` (repos in that group),
+      `total_gain`, `avg_gain` (per-repo average over the pool), `rising`
+      (repos with a gain above 0), `new_repos` (created inside the window),
+      `best_repo`/`best_gain` (the top mover, or `None`). Ranking by total gain,
+      a keyword with no repos last (honest zeros, never dropped — a keyword the
+      index knows with nothing in it is information). Validation mirrors
+      `leaderboards()`: unknown period, empty period list, `top < 1`, negative
+      `min_gain`, or a non-finite ratio is refused with the valid list.
+      `keyword_members` is injectable so a caller holding the map pays nothing twice.
+- [ ] 10.2 Free-text terms: `keywords.resolve_keyword()`/`ad_hoc_keyword()` and
+      `links.generate_links_for_term()`. A predefined slug or name (case-folded
+      match included) keeps its topic+phrase variants; any other term becomes a
+      transient keyword whose query is the raw text. `generate_links()` keeps its
+      unknown-keyword `KeyError`; the new function is the documented fallback, so
+      no existing 400 contract changes silently. `/links` gains an optional `q`
+      param (the same name `/search` uses) for a typed term, `keyword` unchanged.
+- [ ] 10.3 Web `/keywords` (app.py + `templates/keywords.html`): the search bar
+      (local index / link-out views, matching the home page's two-button pattern),
+      "Top keywords — last 30 days" and "Top keywords — last 7 days" tables
+      (rank, keyword, repos, gain, avg per repo, rising, new, best mover), and the
+      keyword grid with indexed counts from `keyword_counts()`. Table rows link to
+      `/trends?keyword=<slug>&window=…` and `/search?keyword=<slug>`. One shared
+      param parser feeds the page and `view=keywords` in `/export.{csv,md,json}`
+      (`KEYWORD_COLUMNS` in export.py), so the export can only emit the page's own
+      rows; an unknown `periods` value is a 400 with the page's sentence.
+- [ ] 10.4 CLI `keyword-rankings` (cli.py): `--periods` (default `7d,30d`),
+      `--top`, `--min-stars`, `--license`, `--include-archived`, `--include-forks`,
+      `--max-fork-ratio`, `--active-within`, `--min-gain`, `--json`. `--json`
+      emits exactly the web export rows (a test compares the two directly), and an
+      unknown `--periods` value exits 1 with the valid list rather than defaulting.
+- [ ] 10.5 Entry points: a "Keywords" nav entry in `base.html`, a link from the
+      home page's Local index card, README CLI/views rows, and the Phase 17 section
+      in `docs/live-validation.md` with measured timings.
+- [ ] 10.6 Regression tests per item (engine aggregation and empties, term
+      fallback in links, `/keywords` page + export parity + 400 behaviour, CLI
+      table/JSON equality with the web export), plus one test that the typed term
+      resolves to a predefined keyword when it is one.
+
+## Loop
