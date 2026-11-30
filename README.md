@@ -2,7 +2,7 @@
 
 Discover GitHub repositories by keyword and rank them by popularity **and recent star growth**. GitHub does not natively report "stars gained in the last N days" for a keyword, so GitHub-Tool combines instant link-out views with a local index and its own star-history data.
 
-- **Phases 0–11 implemented** — link-out MVP, on-demand API search, resumable crawler, trend engine, web UI/export, extraction, hardening, README-search parity, activity/inflation sanity filters, fork-inclusive search, automatically saved searches, and a bounded web crawl trigger are in place. Phase 0 evidence is in [`docs/phase0-validation.md`](docs/phase0-validation.md); live end-to-end checks are in [`docs/live-validation.md`](docs/live-validation.md).
+- **Phases 0–13 implemented** — link-out MVP, on-demand API search, resumable crawler, trend engine, web UI/export, extraction, hardening, README-search parity, activity/inflation sanity filters, fork-inclusive search, automatically saved searches, a bounded web crawl trigger, the ranking and filter expansions (`hot_new`, keyword filter, min-gain floor, velocity rates, an "only complete data" toggle, quick-pick chips), and top-10 `/leaderboards` boards with terminal parity are all in place. Phase 0 evidence is in [`docs/phase0-validation.md`](docs/phase0-validation.md); live end-to-end checks are in [`docs/live-validation.md`](docs/live-validation.md).
 - **Known caveats** — OSS Insight's trend ranking is unavailable (since 2026-03-01; GitHub Trending is used as the live hint source instead); authenticated validation currently uses an existing token, and a fine-grained public read-only token is recommended for scheduled use; README extraction is line-verified and semantically reviewed, but an independent human spot-check is still recommended for business-critical use. See [`docs/extraction-validation.md`](docs/extraction-validation.md). Review outcomes are in [`docs/review-fixes.md`](docs/review-fixes.md).
 
 ## Quickstart (Windows / PowerShell)
@@ -41,6 +41,8 @@ python scripts\build_exe.py
 Double-click `dist\github-tool-web.exe`. It binds **only** `127.0.0.1`, picks port 8000 (or the next free port), and opens the browser automatically. Press Ctrl+C in the console window to stop it. `GITHUB_TOOL_DB`, `GITHUB_TOOL_OFFLINE`, and `GITHUB_TOOL_PORT` still apply; if no token is in the environment, the launcher reads `gh auth token` in-process (never printed or written to disk) so an existing `gh` login works. Public data works without a token at lower rate limits.
 
 For development without building, `python -m github_tool.launcher` does the same thing.
+
+A prebuilt single-file binary is committed in this repository at `dist\github-tool-web.exe`, rebuilt from the current `main` so it always carries the latest UI. Download that one file and double-click it — no Python install, no venv, no build step — or run `python scripts\build_exe.py` to rebuild it yourself after a source change.
 
 ## Configuration
 
@@ -141,7 +143,7 @@ Details: [`docs/rate-limits.md`](docs/rate-limits.md) · validation evidence: [`
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**347 tests pass, 0 skipped/xfailed (89.54% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner, crawler resume/dedupe, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI (including the `leaderboards` command and its JSON parity with the web export), scheduler, logging redaction, the web UI (including auto-saved search history, the bounded crawl trigger, the leaderboards boards, the complete-data toggle, and the trend quick picks), the desktop launcher, and both extraction-audit scripts.
+**348 tests pass, 0 skipped/xfailed (89.54% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner, crawler resume/dedupe, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI (including the `leaderboards` command and its JSON parity with the web export), scheduler, logging redaction, the web UI (including auto-saved search history, the bounded crawl trigger, the leaderboards boards, the complete-data toggle, and the trend quick picks), the desktop launcher, and both extraction-audit scripts.
 
 Install the development tooling with `python -m pip install -e ".[dev]"` (or `python -m pip install -r requirements.txt`). GitHub Actions (`.github/workflows/ci.yml`) runs `ruff check .` and the test suite with coverage on pushes and pull requests targeting `main`.
 
