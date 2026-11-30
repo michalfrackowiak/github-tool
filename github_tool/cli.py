@@ -18,6 +18,8 @@ from .config import Settings
 from .db import Database
 from .export import TREND_RATE_FIELDS
 from .github import GitHubClient, GitHubError, OfflineError
+from .hf import HuggingFaceClient
+from .hf_rankings import hf_boards, hf_trends
 from .keywords import KEYWORDS, PROFILES, WINDOW_DAYS, WINDOW_LABELS, get_keyword, write_keyword_map
 from .links import generate_links
 from .models import Repo, format_signed, utc_today
@@ -788,6 +790,352 @@ def cmd_backfill(args: argparse.Namespace) -> int:
     return 1 if stats.get("errors") and stats.get("fetched", 0) == 0 else 0
 
 
+# Command name to repo kind, so the browse commands and the fetch path spell
+# "model" once instead of three times each.
+HF_KIND_BY_COMMAND: dict[str, str] = {
+    "hf-models": "model",
+    "hf-datasets": "dataset",
+    "hf-spaces": "space",
+}
+
+
+def _hf_client(settings: Settings, db: Database) -> HuggingFaceClient:
+    return HuggingFaceClient(settings, cache=db)
+
+
+def _hf_trend_rows(rows: list[Any], counter: str, window: int, rates: bool = False) -> list[dict[str, Any]]:
+    """Flat trend rows for --json, one owner for the CLI and the web export."""
+    from .hf_rankings import HF_RATE_FIELDS, HF_WINDOWS
+
+    out: list[dict[str, Any]] = []
+    for rank, row in enumerate(rows, start=1):
+        entry: dict[str, Any] = {
+            "rank": rank,
+            "repo_id": row.repo.repo_id,
+            "url": row.repo.url,
+            "kind": row.repo.kind,
+            "author": row.repo.author or "",
+            "pipeline_tag": row.repo.pipeline_tag or "",
+            "library_name": row.repo.library_name or "",
+            "sdk": row.repo.sdk or "",
+            "counter": counter,
+            "window": window,
+            "value": row.value(counter),
+            "gain": row.gain(counter, window),
+            "complete": row.is_complete(counter, window),
+            "velocity": row.velocity_for(counter, window),
+            "relative": row.relative_for(counter, window),
+            "is_new": row.is_new,
+        }
+        if rates:
+            for name, days in HF_RATE_FIELDS:
+                entry[name] = row.velocity_for(counter, days)
+            entry["windows"] = list(HF_WINDOWS)
+        out.append(entry)
+    return out
+
+
+def _hf_board_rows(boards: list[dict[str, Any]], counter: str) -> list[dict[str, Any]]:
+    """Flat board rows, identical to the web export so the two cannot drift."""
+    from .hf_rankings import window_label
+
+    out: list[dict[str, Any]] = []
+    for board in boards:
+        for rank, row in board["entries"]:
+            out.append(
+                {
+                    "category": board["category"],
+                    "period": board["period"],
+                    "period_label": window_label(board["period"]),
+                    "rank": rank,
+                    "repo_id": row.repo.repo_id,
+                    "url": row.repo.url,
+                    "kind": row.repo.kind,
+                    "pipeline_tag": row.repo.pipeline_tag or "",
+                    "library_name": row.repo.library_name or "",
+                    "sdk": row.repo.sdk or "",
+                    "counter": counter,
+                    "value": row.value(counter),
+                    "gain": row.gain(counter, board["period"]),
+                    "complete": row.is_complete(counter, board["period"]),
+                }
+            )
+    return out
+
+
+def cmd_hf_list(args: argparse.Namespace) -> int:
+    """hf-models / hf-datasets / hf-spaces.
+
+    Two modes, one command: without `--fetch` it ranks the local index (which
+    works offline); with `--fetch` it queries the Hub, stores what it returns,
+    and reports how much was new. Keeping them together means a user who asks for
+    models does not have to remember a second command name.
+    """
+    from .hf_rankings import SORTS
+
+    kind = HF_KIND_BY_COMMAND[args.command]
+    if args.fetch:
+        return _hf_fetch_into_index(args, kind)
+
+    if args.rank_sort not in SORTS:
+        raise ValueError(
+            f"--rank-sort must be one of {', '.join(SORTS)}, got {args.rank_sort!r}"
+        )
+    settings = _settings(args)
+    db = _db(settings)
+    rows = hf_trends(
+        db,
+        counter=args.counter,
+        kind=kind,
+        window=_window_days(args.window),
+        sort=args.rank_sort,
+        pipeline_tag=args.pipeline_tag,
+        library_name=args.library,
+        sdk=args.sdk,
+        min_likes=args.min_likes,
+        keyword=args.keyword,
+        min_gain=args.min_gain,
+        complete_only=args.complete,
+        max_value=args.max_value,
+        limit=args.limit,
+    )
+    if args.json:
+        print(json.dumps(_hf_trend_rows(rows, args.counter, _window_days(args.window), rates=args.rates), indent=2))
+        return 0
+    _print_hf_trends(rows, counter=args.counter, window=_window_days(args.window), rates=args.rates, kind=kind)
+    return 0
+
+
+def _hf_fetch_into_index(args: argparse.Namespace, kind: str) -> int:
+    """Query the Hub and store the listing; reports how many were new."""
+    from .hf import HuggingFaceClient, validate_kind
+
+    settings = _settings(args)
+    db = _db(settings)
+    validate_kind(kind)
+    with HuggingFaceClient(settings, cache=db) as client:
+        page = client.list(
+            kind,
+            search=args.query or None,
+            sort=args.sort,
+            direction="-1" if not args.asc else "1",
+            limit=args.limit,
+            full=args.full,
+        )
+        stored = sum(1 for repo in page.repos if db.upsert_hf_repo(repo))
+    print(
+        json.dumps(
+            {"kind": kind, "fetched": len(page.repos), "new": stored, "query": args.query or ""},
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_hf_fetch_generic(args: argparse.Namespace) -> int:
+    from .hf import validate_kind
+
+    validate_kind(args.kind)
+    return _hf_fetch_into_index(args, args.kind)
+
+
+def cmd_hf_links(args: argparse.Namespace) -> int:
+    """Link indexed HF repos to their GitHub repository from the card.
+
+    A card that names no GitHub repo is counted as unlinked, never guessed at:
+    inventing a match is the failure mode this exists to prevent.
+    """
+    from .hf import HuggingFaceClient
+    from .hf_links import link_indexed_repos
+
+    settings = _settings(args)
+    db = _db(settings)
+    with HuggingFaceClient(settings, cache=db) as client:
+        stats = link_indexed_repos(
+            db,
+            client,
+            repo_ids=args.ids or None,
+            kind=args.kind,
+            limit=args.limit,
+            progress=lambda done, total: print(f"  linked {done}/{total}", file=sys.stderr),
+        )
+    print(json.dumps(stats, indent=2))
+    return 0
+
+
+def _print_hf_trends(rows, *, counter: str, window: int, rates: bool = False, kind: str = "model") -> None:
+    from .hf_rankings import HF_RATE_FIELDS, window_label
+
+    if not rows:
+        print(f"No Hugging Face {kind}s indexed yet. Run 'github-tool hf-models --fetch' first.")
+        return
+    gain_header = f"Gain {window_label(window)}"
+    headers = ["#", "Repo", "Value", gain_header]
+    widths = [4, 46, 12, 12]
+    if rates:
+        headers += [f"+/day ({days}d)" for _name, days in HF_RATE_FIELDS]
+        widths += [11, 13, 14]
+    headers.append("complete")
+    widths.append(10)
+    lines = ["  ".join(_clip(h, widths[i]).ljust(widths[i]) for i, h in enumerate(headers))]
+    lines.append("  ".join("-" * w for w in widths))
+    for rank, row in enumerate(rows, start=1):
+        cells: list[Any] = [
+            rank,
+            row.repo.repo_id,
+            format_signed(row.value(counter)),
+            format_signed(row.gain(counter, window)),
+        ]
+        if rates:
+            for _name, days in HF_RATE_FIELDS:
+                cells.append(format_signed(row.velocity_for(counter, days), digits=2))
+        cells.append("complete" if row.is_complete(counter, window) else "(partial)")
+        lines.append("  ".join(_clip(cells[i], widths[i]).ljust(widths[i]) for i in range(len(headers))))
+    print(chr(10).join(lines))
+
+
+def cmd_hf_snapshot(args: argparse.Namespace) -> int:
+    from .hf_stats import snapshot_hf_counters
+
+    # --kind is the repo kind itself, already constrained by the parser.
+    kind = args.kind or None
+    settings = _settings(args)
+    db = _db(settings)
+    with _hf_client(settings, db) as client:
+        stats = snapshot_hf_counters(
+            db,
+            client,
+            repo_ids=args.ids or None,
+            kind=kind,
+            limit=args.limit,
+            progress=lambda done, total: print(f"  snapshot {done}/{total}", file=sys.stderr),
+        )
+    print(json.dumps(stats, indent=2))
+    return 1 if stats.get("errors") and stats.get("fetched", 0) == 0 else 0
+
+
+def cmd_hf_trends(args: argparse.Namespace) -> int:
+    window = _window_days(args.window)
+    settings = _settings(args)
+    db = _db(settings)
+    rows = hf_trends(
+        db,
+        counter=args.counter,
+        kind=args.kind,
+        window=window,
+        sort=args.sort,
+        pipeline_tag=args.pipeline_tag,
+        library_name=args.library,
+        sdk=args.sdk,
+        min_likes=args.min_likes,
+        keyword=args.keyword,
+        min_gain=args.min_gain,
+        complete_only=args.complete,
+        max_value=args.max_value,
+        limit=args.limit,
+    )
+    if args.json:
+        print(json.dumps(_hf_trend_rows(rows, args.counter, window, rates=args.rates), indent=2))
+        return 0
+    _print_hf_trends(rows, counter=args.counter, window=window, rates=args.rates, kind=args.kind or "model")
+    return 0
+
+
+def cmd_hf_boards(args: argparse.Namespace) -> int:
+    from .hf_rankings import BOARD_CATEGORY_KEYS
+
+    if args.categories not in BOARD_CATEGORY_KEYS:
+        raise ValueError(
+            f"--categories must be one of {', '.join(BOARD_CATEGORY_KEYS)}, got {args.categories!r}"
+        )
+    periods = _hf_periods(args.periods)
+    settings = _settings(args)
+    db = _db(settings)
+    boards = hf_boards(
+        db,
+        counter=args.counter,
+        periods=periods,
+        category=BOARD_CATEGORY_KEYS[args.categories],
+        top=args.top,
+        kind=args.kind,
+        pipeline_tag=args.pipeline_tag,
+        library_name=args.library,
+        sdk=args.sdk,
+        min_likes=args.min_likes,
+        keyword=args.keyword,
+        min_gain=args.min_gain,
+    )
+    if args.json:
+        print(json.dumps(_hf_board_rows(boards, args.counter), indent=2))
+        return 0
+    _print_hf_boards(boards, counter=args.counter)
+    return 0
+
+
+def _hf_periods(value: str) -> list[int]:
+    """--periods spellings as day counts, deduplicated, refusing the unknown.
+
+    Reuses `_window_days` so the HF boards accept exactly the same spellings as
+    	rends --window and leaderboards --periods (`today`, `7d`, `30d`,
+    or a plain day count) instead of a second vocabulary for one concept.
+    """
+    from .hf_rankings import HF_WINDOWS
+
+    periods: list[int] = []
+    for raw in value.split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            days = _window_days(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{exc} Valid values: {', '.join(WINDOW_DAYS)} (or " + ", ".join(str(w) for w in HF_WINDOWS) + " days)"
+            ) from exc
+        if days not in HF_WINDOWS:
+            raise ValueError(
+                f"Unknown window {raw!r}; valid values: {', '.join(WINDOW_DAYS)} " + ("or " + ", ".join(str(w) for w in HF_WINDOWS) + " days")
+            )
+        if days not in periods:
+            periods.append(days)
+    if not periods:
+        raise ValueError(f"--periods must list at least one of {HF_WINDOWS}")
+    return periods
+
+
+def _print_hf_boards(boards: list[dict[str, Any]], *, counter: str) -> None:
+    from .hf_rankings import window_label
+
+    if not boards:
+        print("No Hugging Face repos indexed yet. Run 'github-tool hf-models --fetch' first.")
+        return
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for board in boards:
+        groups.setdefault(board["category"], []).append(board)
+    for name in sorted(groups):
+        rows = groups[name]
+        print(f"{name} — {rows[0].get('pool', 0)} repos indexed")
+        for board in rows:
+            print(f"  {window_label(board['period'])}")
+            if not board["entries"]:
+                print("    No repos qualify for this period.")
+                continue
+            table = _table(
+                ["#", "Repo", "Value", "Gain"],
+                [
+                    [
+                        rank,
+                        row.repo.repo_id,
+                        format_signed(row.value(counter)),
+                        format_signed(row.gain(counter, board["period"])),
+                    ]
+                    for rank, row in board["entries"]
+                ],
+                widths=[4, 44, 12, 12],
+            )
+            print(_indent(table, "    "))
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     from .trends import take_snapshots
 
@@ -1133,6 +1481,93 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--weeks", type=int, default=53, help="Weeks of star history to backfill")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars for candidate repos")
     p.set_defaults(func=cmd_backfill)
+
+    # ---- Hugging Face -------------------------------------------------
+    from .hf_rankings import BOARD_CATEGORY_KEYS, HF_COUNTERS, HF_KINDS, SORTS as HF_SORTS
+
+    def _hf_browse_parser(name: str, help_text: str):
+        q = sub.add_parser(name, parents=[common], help=help_text)
+        q.add_argument("query", nargs="?", help="Free-text search over ids, authors and cards")
+        q.add_argument("--sort", choices=("downloads", "likes", "trendingScore", "createdAt", "lastModified"), default="likes", help="Live listing order (fetch mode only)")
+        q.add_argument("--asc", action="store_true", help="Ascending instead of descending order (fetch mode only)")
+        q.add_argument("--limit", type=int, default=30, help="How many repos to fetch or show")
+        q.add_argument("--full", action="store_true", help="Fetch the full listing body (fetch mode only)")
+        q.add_argument("--fetch", action="store_true", help="Query the HF Hub and store the results (online only)")
+        # Ranking over the local index.
+        q.add_argument("--counter", choices=HF_COUNTERS, default="likes", help="Which counter to rank by")
+        q.add_argument("--window", choices=WINDOW_DAYS, default="7d", help="Growth window")
+        q.add_argument("--rank-sort", choices=HF_SORTS, default="most_gained", help="Local ranking order")
+        q.add_argument("--pipeline-tag", help="Only this pipeline tag")
+        q.add_argument("--library", help="Only this library")
+        q.add_argument("--sdk", help="Only this Space SDK")
+        q.add_argument("--min-likes", type=int, default=0, help="Minimum current counter value")
+        q.add_argument("--keyword", help="Only repos crawled under this keyword slug")
+        q.add_argument("--min-gain", type=int, default=0, help="Drop rows below this window gain")
+        q.add_argument("--max-value", type=int, help="Ceiling for the breakout ranking")
+        q.add_argument("--complete", action="store_true", help="Only fully covered windows")
+        q.add_argument("--rates", action="store_true", help="Add per-day rate columns for the fixed 1d/7d/30d windows")
+        q.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+        # One handler for all three: the command name decides the kind.
+        q.set_defaults(func=cmd_hf_list)
+        return q
+
+    _hf_browse_parser("hf-models", "Browse Hugging Face models")
+    _hf_browse_parser("hf-datasets", "Browse Hugging Face datasets")
+    _hf_browse_parser("hf-spaces", "Browse Hugging Face spaces")
+
+    p = sub.add_parser("hf-fetch", parents=[common], help="Query the Hugging Face Hub and store what it returns")
+    p.add_argument("--kind", choices=tuple(HF_KINDS), default="model", help="Which repo kind to fetch")
+    p.add_argument("query", nargs="?", help="Free-text search over ids, authors and cards")
+    p.add_argument("--sort", choices=("downloads", "likes", "trendingScore", "createdAt", "lastModified"), default="likes", help="Listing order")
+    p.add_argument("--asc", action="store_true", help="Ascending instead of descending")
+    p.add_argument("--limit", type=int, default=30, help="How many repos to fetch")
+    p.add_argument("--full", action="store_true", help="Fetch the full listing body")
+    p.set_defaults(func=cmd_hf_fetch_generic)
+
+    p = sub.add_parser("hf-snapshot", parents=[common], help="Store today's Hugging Face counters")
+    p.add_argument("ids", nargs="*", help="Repo ids (default: the indexed set)")
+    p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only snapshot this kind")
+    p.add_argument("--limit", type=int, help="Cap how many repos are read (the anonymous budget is 500/5min)")
+    p.set_defaults(func=cmd_hf_snapshot)
+
+    p = sub.add_parser("hf-trends", parents=[common], help="Rank indexed Hugging Face repos by counter growth")
+    p.add_argument("--counter", choices=HF_COUNTERS, default="likes", help="Which counter to rank by")
+    p.add_argument("--window", choices=WINDOW_DAYS, default="7d", help="Growth window")
+    p.add_argument("--sort", choices=HF_SORTS, default="most_gained", help="Local ranking order")
+    p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only this kind")
+    p.add_argument("--pipeline-tag", help="Only this pipeline tag")
+    p.add_argument("--library", help="Only this library")
+    p.add_argument("--sdk", help="Only this Space SDK")
+    p.add_argument("--min-likes", type=int, default=0, help="Minimum current counter value")
+    p.add_argument("--keyword", help="Only repos crawled under this keyword slug")
+    p.add_argument("--min-gain", type=int, default=0, help="Drop rows below this window gain")
+    p.add_argument("--max-value", type=int, help="Ceiling for the breakout ranking")
+    p.add_argument("--complete", action="store_true", help="Only fully covered windows")
+    p.add_argument("--rates", action="store_true", help="Add per-day rate columns for the fixed 1d/7d/30d windows")
+    p.add_argument("--limit", type=int, default=30, help="How many rows to show")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+    p.set_defaults(func=cmd_hf_trends)
+
+    p = sub.add_parser("hf-boards", parents=[common], help="Top-N most-gained Hugging Face repos per category, per period")
+    p.add_argument("--counter", choices=HF_COUNTERS, default="likes", help="Which counter to rank by")
+    p.add_argument("--periods", default="7d", help="Comma-separated windows in days (today is 1)")
+    p.add_argument("--categories", choices=tuple(BOARD_CATEGORY_KEYS), default="pipeline_tags", help="How to group the boards")
+    p.add_argument("--top", type=int, default=10, help="Rows per board")
+    p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only this kind")
+    p.add_argument("--pipeline-tag", help="Only this pipeline tag")
+    p.add_argument("--library", help="Only this library")
+    p.add_argument("--sdk", help="Only this Space SDK")
+    p.add_argument("--min-likes", type=int, default=0, help="Minimum current counter value")
+    p.add_argument("--keyword", help="Only repos crawled under this keyword slug")
+    p.add_argument("--min-gain", type=int, default=0, help="Drop rows below this window gain")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+    p.set_defaults(func=cmd_hf_boards)
+
+    p = sub.add_parser("hf-links", parents=[common], help="Link indexed Hugging Face repos to their GitHub repository from the card")
+    p.add_argument("ids", nargs="*", help="Repo ids (default: the indexed set)")
+    p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only link this kind")
+    p.add_argument("--limit", type=int, help="Cap how many cards are read")
+    p.set_defaults(func=cmd_hf_links)
 
     p = sub.add_parser("snapshot", parents=[common], help="Take today's star snapshots via GraphQL")
     p.add_argument("ids", nargs="*", help="Repo ids (default: all indexed repos)")
