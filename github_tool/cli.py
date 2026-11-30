@@ -278,6 +278,7 @@ def _print_crawl_plan(
     options: CrawlOptions,
     count_calls: int,
     slice_cap: int | None,
+    max_slices: int | None = None,
 ) -> None:
     from .crawler import projected_slices
     from .keywords import PROFILES
@@ -294,6 +295,13 @@ def _print_crawl_plan(
             f"at most {cap_total} if every one of them has to be split"
         )
     print(f"Projected count calls: at most {count_calls} ({len(slices)} at best)")
+    if max_slices:
+        # The run cuts the executed list, not the plan, so a preview that showed
+        # all of them would describe a crawl that will not happen.
+        print(
+            f"--max-slices {max_slices}: this run would execute the first "
+            f"{max_slices} slice(s) and leave the rest pending (resumable)"
+        )
     for i, sl in enumerate(slices, start=1):
         print(f"{i:>4}  {sl.query}")
 
@@ -324,6 +332,7 @@ def cmd_crawl(args: argparse.Namespace) -> int:
         _print_crawl_plan(
             args.profile, slices,
             options=options, count_calls=count_calls, slice_cap=args.slice_cap,
+            max_slices=args.max_slices,
         )
         return 0
 

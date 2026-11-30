@@ -59,6 +59,7 @@ from .crawl import (
     WEB_CRAWL_ALLOWED_PROFILES,
     WEB_CRAWL_MAX_MIN_STARS,
     WEB_CRAWL_MAX_PAGES,
+    WEB_CRAWL_MAX_STAR_CEILING,
     WEB_CRAWL_MAX_SLICES,
     CrawlRequest,
     resolve_job_run,
@@ -2126,10 +2127,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 outcome=_crawl_outcome(job, database),
                 profiles=sorted(WEB_CRAWL_ALLOWED_PROFILES),
                 max_slices=WEB_CRAWL_MAX_SLICES,
+                # The steering bounds come from web.crawl, not from the template,
+                # so a copy in HTML cannot drift from the value that validates.
+                max_min_stars=WEB_CRAWL_MAX_MIN_STARS,
+                max_star_ceiling=WEB_CRAWL_MAX_STAR_CEILING,
                 max_pages=WEB_CRAWL_MAX_PAGES,
                 slice_orders=SLICE_ORDERS,
                 license_keys=LICENSE_KEYS,
-                max_min_stars=WEB_CRAWL_MAX_MIN_STARS,
             ),
         )
 

@@ -271,15 +271,21 @@ GitHub would read as a search word), `--sample 0`, `--slice-cap 0`.
 | Profile | Keywords × languages | Composed queries | Projected count calls | Budget | Per-cell allowances |
 |---|---|---|---|---|---|
 | `default` | 12 × 9 | 315 | 2,592 | 2,592 | 8–12 |
-| `ai` | 8 × 4 | 92 (88 unique) | 728 | 768 | 19 (rag/llm), 12 (agents, vector-db, mcp), 4–8 (the rest) |
+| `ai` | 8 × 4 | 92 (88 unique) | 728 | 768 | 19 (rag), 12 (llm), 8 (agents, vector-db, mcp), 4 (inference, embeddings, fine-tuning) |
 | `systems` | 3 × 5 | 45 | 405 | 420 | 9 |
 | `web` | 4 × 6 | 72 | 576 | 576 | 8 |
 
 Before this phase every keyword × language × variant cell had its own 24-call
-allowance, so the same profiles could spend 7,560 (`ai`), 5,184 (`default`), 2,520
-(`systems`) and 3,456 (`web`) count requests on one run. The projection is what
-`--dry-run` prints, and `test_a_run_level_count_budget_bounds_the_planning_calls`
+allowance, so the same profiles could spend 2,208 (`ai`), 7,560 (`default`),
+1,080 (`systems`) and 1,728 (`web`) count requests on one run. The projection is
+what `--dry-run` prints, and `test_a_run_level_count_budget_bounds_the_planning_calls`
 asserts a real over-cap run spends exactly the projection.
+
+Verified by recomputation from `count_call_caps`/`projected_count_calls`:
+`default` 2,592, `ai` 728, `systems` 405, `web` 576 — so the range is **405–2,592**,
+and the per-cell allowances are `rag` 19, `llm` 12, `agents`/`vector-db`/`mcp` 8,
+`inference`/`embeddings`/`fine-tuning` 4 for `ai`, with every other profile's
+keywords sharing the default weight of 8.
 
 ### The web form
 

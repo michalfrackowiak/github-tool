@@ -759,6 +759,40 @@ def test_crawl_form_refuses_a_nonsensical_steering_request(web, db):
     assert "stars" in ", ".join(SLICE_ORDERS)
 
 
+def test_crawl_form_refuses_a_future_recency_floor(web, db):
+    """A floor the calendar has not reached cannot match a repo.
+
+    ``CrawlOptions`` refuses it, and the form now takes its final answer from
+    ``CrawlOptions`` — so this fails here with a 400 instead of reaching the
+    background worker and failing the job it already wrote.
+    """
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+
+    assert client.post(
+        "/crawl", data={"profile": "ai", "pushed_after": "2099-01-01"}
+    ).status_code == 400
+    assert db.active_crawl_job() is None
+
+
+def test_crawl_form_refuses_a_non_numeric_star_field(web, db):
+    """A mistyped star value is a refusal, never a silent 0.
+
+    Reading ``min_stars=abc`` as 0 would widen the crawl the user asked to
+    narrow, which is the one coercion this form exists to prevent.
+    """
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+
+    assert client.post(
+        "/crawl", data={"profile": "ai", "min_stars": "abc"}
+    ).status_code == 400
+    assert client.post(
+        "/crawl", data={"profile": "ai", "max_stars": "lots"}
+    ).status_code == 400
+    assert db.active_crawl_job() is None
+
+
 def test_crawl_form_round_trips_every_steering_field(web, db):
     from github_tool.crawler import CrawlOptions
     from github_tool.web.crawl import CrawlRequest
