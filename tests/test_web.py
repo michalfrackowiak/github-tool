@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import html
 from pathlib import Path
 import re
@@ -726,6 +726,127 @@ def test_crawl_form_validates_and_caps_numeric_options(web, db):
     job = db.active_crawl_job()
     assert job["params"]["max_slices"] == 5
     assert job["params"]["max_pages_per_slice"] == 3
+
+
+def test_crawl_form_refuses_a_nonsensical_steering_request(web, db):
+    from github_tool.web.crawl import SLICE_ORDERS
+
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: None
+
+    # A ceiling below the floor matches nothing; GitHub would happily answer 0.
+    assert client.post(
+        "/crawl", data={"profile": "ai", "min_stars": "500", "max_stars": "100"}
+    ).status_code == 400
+    # A malformed date, an unknown license key and an unknown order are refused
+    # with the same 400 rather than being silently dropped from the query.
+    assert client.post(
+        "/crawl", data={"profile": "ai", "pushed_after": "last tuesday"}
+    ).status_code == 400
+    assert client.post(
+        "/crawl", data={"profile": "ai", "created_after": "2026-13-01"}
+    ).status_code == 400
+    assert client.post(
+        "/crawl", data={"profile": "ai", "license": "mits"}
+    ).status_code == 400
+    assert client.post(
+        "/crawl", data={"profile": "ai", "slice_order": "sideways"}
+    ).status_code == 400
+    assert client.post(
+        "/crawl", data={"profile": "ai", "max_stars": "-5"}
+    ).status_code == 400
+    assert db.active_crawl_job() is None
+    assert "stars" in ", ".join(SLICE_ORDERS)
+
+
+def test_crawl_form_round_trips_every_steering_field(web, db):
+    from github_tool.crawler import CrawlOptions
+    from github_tool.web.crawl import CrawlRequest
+
+    seen: dict[str, object] = {}
+
+    class SteeringCrawler:
+        def __init__(self, settings, database, client):
+            pass
+
+        def run(self, **kwargs):
+            seen.update(kwargs)
+            from github_tool.crawler import CrawlSummary
+
+            return CrawlSummary(
+                run_id="steer-run", profile="ai", status="completed",
+                slices_total=1, slices_done=1,
+            )
+
+    client = web(client=FakeClient())
+    client.app.state.crawl_runner = lambda job_id, params: __import__(
+        "github_tool.web.app", fromlist=["run_crawl_job"]
+    ).run_crawl_job(
+        client.app.state.settings, job_id, params, db,
+        crawler_factory=SteeringCrawler,
+        client_factory=lambda settings, database: FakeClient(),
+    )
+    data = {
+        "profile": "ai",
+        "max_slices": "2",
+        "max_pages_per_slice": "2",
+        "min_stars": "250",
+        "max_stars": "9000",
+        "created_after": "2026-01-05",
+        "pushed_after": "2026-09-01",
+        "license": "mit",
+        "exclude_archived": "1",
+        "slice_order": "updated",
+        "in_readme": "1",
+        "include_forks": "1",
+    }
+    response = client.post("/crawl", data=data, follow_redirects=False)
+    assert response.status_code == 303
+
+    job = db.active_crawl_job()
+    assert job is None  # the fake worker finished it synchronously
+    stored = db.get_crawl_job(response.headers["location"].split("job=")[1])
+    params = stored["params"]
+    # The steering survives the crawl_jobs.params JSON round-trip...
+    assert params["min_stars"] == 250
+    assert params["max_stars"] == 9000
+    assert params["created_after"] == "2026-01-05"
+    assert params["pushed_after"] == "2026-09-01"
+    assert params["license"] == "mit"
+    assert params["exclude_archived"] is True
+    assert params["slice_order"] == "updated"
+    assert CrawlRequest.from_dict(params) == CrawlRequest.from_dict(params)
+    assert CrawlRequest.from_dict(params).as_dict() == params
+
+    # ...and reaches the crawler as the same CrawlOptions.
+    options = seen["options"]
+    assert isinstance(options, CrawlOptions)
+    assert options == CrawlOptions(
+        min_stars=250, max_stars=9000, created_after=date(2026, 1, 5),
+        pushed_after=date(2026, 9, 1), license="mit", exclude_archived=True,
+        slice_order="updated", in_readme=True, include_forks=True,
+        max_pages_per_slice=2,
+    )
+    # The page bound is still passed as its own argument (documented override).
+    assert seen["max_pages_per_slice"] == 2
+    assert seen["profile"] == "ai"
+    # An older job row without the new fields still rebuilds.
+    assert CrawlRequest.from_dict(
+        {"profile": "ai", "max_slices": 1, "max_pages_per_slice": 1}
+    ).slice_order == "stars"
+
+
+def test_crawl_page_offers_the_steering_controls(web):
+    client = web(client=FakeClient())
+    page = client.get("/crawl")
+    assert page.status_code == 200
+    for control in (
+        'name="min_stars"', 'name="max_stars"', 'name="created_after"',
+        'name="pushed_after"', 'name="license"', 'name="exclude_archived"',
+        'name="slice_order"',
+    ):
+        assert control in page.text
+    assert "best-match" in page.text
 
 
 def test_crawl_setup_failure_marks_job_failed(web, db):

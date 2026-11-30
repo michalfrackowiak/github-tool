@@ -98,10 +98,14 @@ legend { font-weight: 700; margin-bottom: 10px; font-size: 13px; text-transform:
 .quickpicks .pick:hover { border-color: var(--accent-2); text-decoration: none; }
 .quickpicks .pick[aria-current] { border-color: var(--accent); color: var(--accent); }
 .check { color: var(--ink); font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
-select, input[type=text], input[type=number], input[type=search] {
+select, input[type=text], input[type=number], input[type=search], input[type=date] {
   background: #0a1017; color: var(--ink); border: 1px solid var(--line);
   border-radius: 8px; padding: 8px 10px; font: inherit;
 }
+/* /crawl steering controls: two groups inside one form, stacked on phones. */
+.steering { display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.steering label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.steering label.checkbox { flex-direction: row; align-items: center; }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .actions, .buttons, .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .actions { margin-top: 8px; }

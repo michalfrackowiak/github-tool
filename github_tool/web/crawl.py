@@ -13,7 +13,13 @@ import threading
 from typing import Any
 
 from ..config import Settings
-from ..crawler import Crawler, CrawlOptions
+from ..crawler import (
+    LICENSE_KEYS,
+    SLICE_ORDERS,
+    Crawler,
+    CrawlOptions,
+    parse_iso_date,
+)
 from ..db import Database
 from ..github import GitHubClient
 
@@ -22,11 +28,24 @@ WEB_CRAWL_MAX_PAGES = 3
 # Curated subset: leave out `default`, which expands to every keyword and nine
 # languages. The web trigger gets bounded, reviewable profiles only.
 WEB_CRAWL_ALLOWED_PROFILES = frozenset({"ai", "systems", "web"})
+# Steering bounds for the same bounded trigger. A star floor is clamped to this
+# range; a ceiling above it is refused rather than clamped, because a ceiling
+# below the floor matches nothing and silently returning zero repos would look
+# like an empty ecosystem.
+WEB_CRAWL_MAX_MIN_STARS = 50_000
+WEB_CRAWL_MAX_STAR_CEILING = 1_000_000
 
 
 @dataclass(frozen=True)
 class CrawlRequest:
-    """Validated options accepted by the web crawl trigger."""
+    """Validated options accepted by the web crawl trigger.
+
+    Every steering field is persisted with the job (``as_dict`` → the JSON on
+    ``crawl_jobs.params``) and rebuilt by :meth:`from_dict`, so a resumed or
+    still-queued job keeps the qualifiers it was started with instead of
+    re-planning unsteered. Fields added later default, so a job row written by
+    an older build still rebuilds.
+    """
 
     profile: str
     max_slices: int
@@ -35,6 +54,13 @@ class CrawlRequest:
     fetch_readmes: bool = False
     in_readme: bool = False
     include_forks: bool = False
+    min_stars: int = 0
+    max_stars: int | None = None
+    created_after: str | None = None
+    pushed_after: str | None = None
+    license: str | None = None
+    exclude_archived: bool = False
+    slice_order: str = "stars"
 
     @staticmethod
     def _bounded_int(raw: str, cap: int) -> int | None:
@@ -43,6 +69,22 @@ class CrawlRequest:
         except (TypeError, ValueError):
             return None
         return max(1, min(value, cap))
+
+    @staticmethod
+    def _bounded_floor(raw: str) -> int:
+        """A star floor: clamped into range, never negative, never refused."""
+        try:
+            value = int(raw or 0)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, min(value, WEB_CRAWL_MAX_MIN_STARS))
+
+    @staticmethod
+    def _optional_date(raw: str) -> str | None:
+        """A validated ISO date, or ``None`` for an empty field."""
+        if raw is None or not str(raw).strip():
+            return None
+        return parse_iso_date(str(raw).strip()).isoformat()
 
     @classmethod
     def from_form(
@@ -54,10 +96,49 @@ class CrawlRequest:
         fetch_readmes: str,
         in_readme: str,
         include_forks: str,
+        *,
+        min_stars: str = "0",
+        max_stars: str = "",
+        created_after: str = "",
+        pushed_after: str = "",
+        license: str = "",
+        exclude_archived: str = "",
+        slice_order: str = "stars",
     ) -> CrawlRequest | None:
-        """Return validated options, or ``None`` for an invalid request."""
+        """Return validated options, or ``None`` for an invalid request.
+
+        Refused, never coerced: an unknown profile, a ceiling below the floor, a
+        malformed date, a mistyped license key (GitHub would silently turn it
+        into a search word) and an unknown order all return ``None`` so the route
+        answers 400 instead of crawling something the user did not ask for.
+        """
         slices = cls._bounded_int(max_slices, WEB_CRAWL_MAX_SLICES)
         pages = cls._bounded_int(max_pages_per_slice, WEB_CRAWL_MAX_PAGES)
+        floor = cls._bounded_floor(min_stars)
+        ceiling: int | None = None
+        created: str | None = None
+        pushed: str | None = None
+        license_key: str | None = None
+        if max_stars is not None and str(max_stars).strip():
+            try:
+                ceiling = int(str(max_stars).strip())
+            except ValueError:
+                return None
+            if ceiling < 0 or ceiling > WEB_CRAWL_MAX_STAR_CEILING:
+                return None
+            if ceiling < floor:
+                return None
+        try:
+            created = cls._optional_date(created_after)
+            pushed = cls._optional_date(pushed_after)
+        except ValueError:
+            return None
+        if license is not None and str(license).strip():
+            license_key = str(license).strip().lower()
+            if license_key not in LICENSE_KEYS:
+                return None
+        if slice_order not in SLICE_ORDERS:
+            return None
         if (
             profile not in WEB_CRAWL_ALLOWED_PROFILES
             or discovery not in {"rest", "graphql"}
@@ -73,13 +154,36 @@ class CrawlRequest:
             fetch_readmes=fetch_readmes == "1",
             in_readme=in_readme == "1",
             include_forks=include_forks == "1",
+            min_stars=floor,
+            max_stars=ceiling,
+            created_after=created,
+            pushed_after=pushed,
+            license=license_key,
+            exclude_archived=exclude_archived == "1",
+            slice_order=slice_order,
         )
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CrawlRequest:
         """Rebuild a request from the JSON stored on a job row."""
         allowed = {field.name for field in fields(cls)}
-        return cls(**{key: value for key, value in data.items() if key in allowed})
+        raw = {key: value for key, value in dict(data).items() if key in allowed}
+        return cls(
+            profile=raw.get("profile", "ai"),
+            max_slices=int(raw.get("max_slices") or WEB_CRAWL_MAX_SLICES),
+            max_pages_per_slice=int(raw.get("max_pages_per_slice") or WEB_CRAWL_MAX_PAGES),
+            discovery=raw.get("discovery") or "rest",
+            fetch_readmes=bool(raw.get("fetch_readmes")),
+            in_readme=bool(raw.get("in_readme")),
+            include_forks=bool(raw.get("include_forks")),
+            min_stars=int(raw.get("min_stars") or 0),
+            max_stars=raw.get("max_stars"),
+            created_after=raw.get("created_after"),
+            pushed_after=raw.get("pushed_after"),
+            license=raw.get("license") or None,
+            exclude_archived=bool(raw.get("exclude_archived")),
+            slice_order=raw.get("slice_order") or "stars",
+        )
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

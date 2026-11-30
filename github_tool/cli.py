@@ -9,7 +9,10 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
+
+if TYPE_CHECKING:  # the crawler is imported lazily to keep CLI startup light
+    from .crawler import CrawlOptions
 
 from .config import Settings
 from .db import Database
@@ -239,32 +242,99 @@ def _print_repos(repos: list[Any]) -> None:
     print(_table(["Repository", "Language", "Stars", "Forks", "License", "Description"], rows, [42, 14, 10, 9, 14, 60]))
 
 
+def _crawl_options(args: argparse.Namespace) -> CrawlOptions:
+    """Build the validated steering for one crawl run.
+
+    Every refusal here is a ``ValueError`` carrying the valid list, so the CLI
+    exits 1 with a readable message instead of silently coercing a value.
+    """
+    from .crawler import CrawlOptions, parse_iso_date
+    from .keywords import PROFILES
+
+    profile = PROFILES.get(args.profile)
+    floor = args.min_stars if args.min_stars is not None else (
+        profile.min_stars if profile is not None else 0
+    )
+    return CrawlOptions(
+        min_stars=floor,
+        max_stars=args.max_stars,
+        created_after=parse_iso_date(args.created_after),
+        pushed_after=parse_iso_date(args.pushed_after),
+        license=args.license,
+        exclude_archived=args.exclude_archived,
+        max_pages_per_slice=args.sample,
+        slice_order=args.order_by or CrawlOptions().slice_order,
+        in_readme=args.in_readme,
+        include_forks=args.include_forks,
+    )
+
+
+def _print_crawl_plan(
+    profile: str,
+    slices: list,
+    *,
+    options: CrawlOptions,
+    count_calls: int,
+    slice_cap: int | None,
+) -> None:
+    from .crawler import projected_slices
+    from .keywords import PROFILES
+
+    crawl_profile = PROFILES.get(profile)
+    print(f"Crawl plan for profile {profile} — no count, search or README request was made")
+    print(f"Steering: {options.summary()}")
+    print(f"Slice cap: {slice_cap if slice_cap is not None else 60} per query")
+    if crawl_profile is not None:
+        cap_total = projected_slices(crawl_profile, slice_cap=slice_cap)
+        print(
+            f"Queries: {len(slices)} composed (one per keyword x language x variant); "
+            f"at most {cap_total} if every one of them has to be split"
+        )
+    print(f"Projected count calls: at most {count_calls} ({len(slices)} at best)")
+    for i, sl in enumerate(slices, start=1):
+        print(f"{i:>4}  {sl.query}")
+
+
 def cmd_crawl(args: argparse.Namespace) -> int:
-    from .crawler import Crawler
+    from .crawler import Crawler, DryRunClient, projected_count_calls
+    from .keywords import PROFILES
 
     settings = _settings(args)
+    options = _crawl_options(args)
     db = _db(settings)
+
+    if args.plan_only or args.dry_run:
+        # A preview makes no request at all: the plan is composed from the
+        # profile's keyword x language x variant matrix, so --dry-run and
+        # --plan-only behave identically with and without --offline.
+        crawler = Crawler(settings, db, DryRunClient())
+        slices = crawler.plan_profile(
+            args.profile,
+            options=options,
+            dry=True,
+            slice_cap=args.slice_cap,
+        )
+        crawl_profile = PROFILES.get(args.profile)
+        count_calls = (
+            0 if crawl_profile is None else projected_count_calls(crawl_profile)
+        )
+        _print_crawl_plan(
+            args.profile, slices,
+            options=options, count_calls=count_calls, slice_cap=args.slice_cap,
+        )
+        return 0
+
     with _client(settings, db) as client:
         crawler = Crawler(settings, db, client)
-        if args.plan_only:
-            slices = crawler.plan_profile(
-                args.profile,
-                in_readme=args.in_readme,
-                include_forks=args.include_forks,
-            )
-            for sl in slices:
-                flag = " [overflow]" if sl.overflow else ""
-                print(f"{sl.estimated_count or 0:>5}  {sl.query}{flag}")
-            print(f"\n{len(slices)} slices planned. Estimated count calls: {len(slices)}.")
-            return 0
         summary = crawler.run(
             args.profile,
+            options=options,
             resume=args.resume,
             fetch_readmes=not args.no_readmes,
             discovery=args.discovery,
             max_slices=args.max_slices,
-            in_readme=args.in_readme,
-            include_forks=args.include_forks,
+            max_pages_per_slice=args.sample,
+            slice_cap=args.slice_cap,
         )
     print(json.dumps(summary.as_dict(), indent=2))
     return 1 if summary.status == "failed" else 0
@@ -911,6 +981,7 @@ def cmd_rate_limit(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     # Sort choices and window keys come from the engine's own tuples, so a new
     # ranking cannot exist in one place and not the other.
+    from .crawler import SLICE_ORDERS
     from .trends import SORTS
 
     common = argparse.ArgumentParser(add_help=False)
@@ -958,9 +1029,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-readmes", action="store_true", help="Skip README fetching")
     p.add_argument("--discovery", default="rest", choices=["rest", "graphql"], help="Discovery API for repository search")
     p.add_argument("--max-slices", type=int, help="Pause after this many slices (resume later)")
-    p.add_argument("--plan-only", action="store_true", help="Print the planned slices without crawling")
+    p.add_argument("--plan-only", action="store_true", help="Print the composed plan without making any request")
     p.add_argument("--in-readme", action="store_true", help="Match keywords inside README text while discovering")
     p.add_argument("--include-forks", action="store_true", help="Include forks while discovering")
+    p.add_argument("--min-stars", type=int, help="Minimum stars for discovered repos (default: the profile's floor)")
+    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars; refused when it is below the floor")
+    p.add_argument("--created-after", help="Only repos created on or after this date (YYYY-MM-DD)")
+    p.add_argument("--pushed-after", help="Only repos pushed to on or after this date (YYYY-MM-DD)")
+    p.add_argument("--license", help="License key qualifier such as mit or apache-2.0; an unknown key is refused, never ignored")
+    p.add_argument("--exclude-archived", action="store_true", help="Add archived:false to every slice query")
+    p.add_argument("--order-by", help="Slice result order: " + ", ".join(SLICE_ORDERS) + " (GraphQL discovery cannot sort and ignores it)")
+    p.add_argument("--slice-cap", type=int, help="Maximum slices the planner may emit per keyword x language x variant query")
+    p.add_argument("--sample", type=int, help="Maximum pages fetched per slice, to sample each slice instead of paging to its end")
+    p.add_argument("--dry-run", action="store_true", help="Print the projected plan and count-call total without making any request")
     p.set_defaults(func=cmd_crawl)
 
     p = sub.add_parser("trends", parents=[common], help="Show trending repos from the local index")
