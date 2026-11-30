@@ -13,6 +13,7 @@ import os
 
 API_VERSION = "2026-03-10"
 DEFAULT_DB = Path.home() / ".github-tool" / "github-tool.db"
+HF_URL = "https://huggingface.co"
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -53,10 +54,24 @@ class Settings:
     llm_url: str | None = field(default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_URL") or None)
     llm_key: str | None = field(default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_KEY") or None, repr=False)
     llm_model: str | None = field(default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_MODEL") or None)
+    # Hugging Face: every endpoint this tool reads is public, so the token only
+    # raises the anonymous rate limit (500 to 1,000 requests per 5 minutes) and
+    # unlocks gated repos. It is repr=False for the same reason the GitHub token
+    # is: a dataclass repr must never carry a credential.
+    hf_url: str = HF_URL
+    hf_token: str | None = field(
+        default_factory=lambda: os.environ.get("HF_TOKEN") or None,
+        repr=False,
+    )
 
     @property
     def authenticated(self) -> bool:
         return bool(self.token)
+
+    @property
+    def hf_configured(self) -> bool:
+        """Whether an HF token is set. Never exposes the token itself."""
+        return bool(self.hf_token)
 
     def redacted(self) -> dict[str, object]:
         """A safe representation for diagnostics."""
@@ -67,6 +82,7 @@ class Settings:
             "authenticated": self.authenticated,
             "offline": self.offline,
             "llm_configured": bool(self.llm_url and self.llm_key and self.llm_model),
+            "hf_configured": self.hf_configured,
         }
 
     def require_online(self) -> None:

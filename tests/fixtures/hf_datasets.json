@@ -1,0 +1,1178 @@
+[
+  {
+    "_id": "63990f21cc50af73d29ecfa3",
+    "id": "fka/prompts.chat",
+    "author": "fka",
+    "cardData": {
+      "license": "cc0-1.0",
+      "tags": [
+        "ChatGPT",
+        "prompts",
+        "AI",
+        "GPT",
+        "Claude",
+        "Gemini",
+        "Llama",
+        "Mistral",
+        "LLM",
+        "prompt-engineering",
+        "conversational-ai",
+        "text-generation",
+        "chatbot",
+        "awesome-list"
+      ],
+      "task_categories": [
+        "question-answering",
+        "text-generation"
+      ],
+      "size_categories": [
+        "100K<n<1M"
+      ]
+    },
+    "disabled": false,
+    "gated": false,
+    "lastModified": "2026-11-30T03:15:29.000Z",
+    "likes": 10114,
+    "private": false,
+    "sha": "bac07e1fb14ece2b309260a7cafbd22ec32b1921",
+    "description": "\n  \n  \n  a.k.a. Awesome ChatGPT Prompts\n\n\nThis is a Dataset Repository mirror of prompts.chat — a social platform for AI prompts.\n\n\t\n\t\t\n\t\n\t\n\t\t📢 Notice\n\t\n\nThis Hugging Face dataset is a mirror. For the latest prompts, features, and community contributions, please visit:\n\n🌐 Website: prompts.chat\n📦 GitHub: github.com/f/awesome-chatgpt-prompts\n\n\n\t\n\t\t\n\t\n\t\n\t\tAbout\n\t\n\nprompts.chat is an open-source platform where users can share, discover, and collect AI prompts from the community. The project can… See the full description on the dataset page: https://huggingface.co/datasets/fka/prompts.chat.",
+    "downloads": 22618,
+    "tags": [
+      "task_categories:question-answering",
+      "task_categories:text-generation",
+      "license:cc0-1.0",
+      "size_categories:1K<n<10K",
+      "format:csv",
+      "modality:text",
+      "library:datasets",
+      "library:pandas",
+      "library:polars",
+      "library:mlcroissant",
+      "region:us",
+      "ChatGPT",
+      "prompts",
+      "AI",
+      "GPT",
+      "Claude",
+      "Gemini",
+      "Llama",
+      "Mistral",
+      "LLM",
+      "prompt-engineering",
+      "conversational-ai",
+      "text-generation",
+      "chatbot",
+      "awesome-list"
+    ],
+    "createdAt": "2022-12-13T23:47:45.000Z",
+    "key": ""
+  },
+  {
+    "_id": "66212f29fb07c3e05ad0432e",
+    "id": "HuggingFaceFW/fineweb",
+    "author": "HuggingFaceFW",
+    "cardData": {
+      "license": "odc-by",
+      "task_categories": [
+        "text-generation"
+      ],
+      "language": [
+        "en"
+      ],
+      "pretty_name": "FineWeb",
+      "size_categories": [
+        "n>1T"
+      ],
+      "configs": [
+        {
+          "config_name": "default",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/*/*"
+            }
+          ]
+        },
+        {
+          "config_name": "sample-10BT",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "sample/10BT/*"
+            }
+          ]
+        },
+        {
+          "config_name": "sample-100BT",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "sample/100BT/*"
+            }
+          ]
+        },
+        {
+          "config_name": "sample-350BT",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "sample/350BT/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2025-05",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2025-05/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2025-08",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2025-08/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2025-13",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2025-13/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2025-18",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2025-18/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2025-21",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2025-21/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2025-26",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2025-26/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-51",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-51/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-46",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-46/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-42",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-42/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-38",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-38/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-33",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-33/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-30",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-30/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-26",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-26/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-22",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-22/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-18",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-18/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2024-10",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2024-10/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2023-50",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2023-50/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2023-40",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2023-40/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2023-23",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2023-23/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2023-14",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2023-14/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2023-06",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2023-06/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2022-49",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2022-49/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2022-40",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2022-40/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2022-33",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2022-33/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2022-27",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2022-27/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2022-21",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2022-21/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2022-05",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2022-05/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-49",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-49/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-43",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-43/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-39",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-39/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-31",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-31/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-25",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-25/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-21",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-21/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-17",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-17/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-10",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-10/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2021-04",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2021-04/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-50",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-50/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-45",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-45/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-40",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-40/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-34",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-34/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-29",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-29/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-24",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-24/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-16",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-16/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-10",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-10/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2020-05",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2020-05/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-51",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-51/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-47",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-47/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-43",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-43/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-39",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-39/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-35",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-35/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-30",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-30/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-26",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-26/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-22",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-22/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-18",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-18/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-13",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-13/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-09",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-09/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2019-04",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2019-04/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-51",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-51/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-47",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-47/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-43",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-43/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-39",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-39/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-34",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-34/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-30",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-30/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-26",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-26/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-22",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-22/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-17",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-17/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-13",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-13/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-09",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-09/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2018-05",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2018-05/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-51",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-51/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-47",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-47/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-43",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-43/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-39",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-39/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-34",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-34/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-30",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-30/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-26",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-26/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-22",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-22/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-17",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-17/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-13",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-13/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-09",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-09/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2017-04",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2017-04/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-50",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-50/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-44",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-44/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-40",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-40/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-36",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-36/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-30",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-30/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-26",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-26/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-22",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-22/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-18",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-18/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2016-07",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2016-07/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-48",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-48/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-40",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-40/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-35",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-35/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-32",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-32/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-27",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-27/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-22",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-22/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-18",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-18/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-14",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-14/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-11",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-11/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2015-06",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2015-06/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-52",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-52/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-49",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-49/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-42",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-42/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-41",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-41/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-35",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-35/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-23",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-23/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-15",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-15/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2014-10",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2014-10/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2013-48",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2013-48/*"
+            }
+          ]
+        },
+        {
+          "config_name": "CC-MAIN-2013-20",
+          "data_files": [
+            {
+              "split": "train",
+              "path": "data/CC-MAIN-2013-20/*"
+            }
+          ]
+        }
+      ]
+    },
+    "disabled": false,
+    "gated": false,
+    "lastModified": "2025-07-11T20:16:53.000Z",
+    "likes": 3948,
+    "private": false,
+    "sha": "9bb295ddab0e05d785b879661af7260fed5140fc",
+    "description": "\n\t\n\t\t\n\t\n\t\n\t\t🍷 FineWeb\n\t\n\n\n    \n\n\n\n15 trillion tokens of the finest data the 🌐 web has to offer\n\n\n\t\n\t\t\n\t\n\t\n\t\tWhat is it?\n\t\n\nThe 🍷 FineWeb dataset consists of more than 18.5T tokens (originally 15T tokens) of cleaned and deduplicated english web data from CommonCrawl. The data processing pipeline is optimized for LLM performance and ran on the 🏭 datatrove library, our large scale data processing library. \n🍷 FineWeb was originally meant to be a fully open replication of 🦅 RefinedWeb, with a… See the full description on the dataset page: https://huggingface.co/datasets/HuggingFaceFW/fineweb.",
+    "downloads": 405951,
+    "tags": [
+      "task_categories:text-generation",
+      "language:en",
+      "license:odc-by",
+      "size_categories:10B<n<100B",
+      "format:parquet",
+      "modality:tabular",
+      "modality:text",
+      "library:datasets",
+      "library:dask",
+      "library:polars",
+      "library:mlcroissant",
+      "arxiv:2306.01116",
+      "arxiv:2109.07445",
+      "arxiv:2406.17557",
+      "doi:10.57967/hf/2493",
+      "region:us"
+    ],
+    "createdAt": "2024-04-18T14:33:13.000Z",
+    "key": ""
+  },
+  {
+    "_id": "639244f571c51c43091df168",
+    "id": "Anthropic/hh-rlhf",
+    "author": "Anthropic",
+    "cardData": {
+      "license": "mit",
+      "tags": [
+        "human-feedback"
+      ]
+    },
+    "disabled": false,
+    "gated": false,
+    "lastModified": "2023-05-26T18:47:34.000Z",
+    "likes": 2633,
+    "private": false,
+    "sha": "09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa",
+    "description": "\n\t\n\t\t\n\t\n\t\n\t\tDataset Card for HH-RLHF\n\t\n\n\n\t\n\t\t\n\t\n\t\n\t\tDataset Summary\n\t\n\nThis repository provides access to two different kinds of data:\n\nHuman preference data about helpfulness and harmlessness from Training a Helpful and Harmless Assistant with Reinforcement Learning from Human Feedback. These data are meant to train preference (or reward) models for subsequent RLHF training. These data are not meant for supervised training of dialogue agents. Training dialogue agents on these data is likely… See the full description on the dataset page: https://huggingface.co/datasets/Anthropic/hh-rlhf.",
+    "downloads": 50346,
+    "tags": [
+      "license:mit",
+      "size_categories:100K<n<1M",
+      "format:json",
+      "modality:text",
+      "library:datasets",
+      "library:dask",
+      "library:polars",
+      "library:mlcroissant",
+      "arxiv:2204.05862",
+      "region:us",
+      "human-feedback"
+    ],
+    "createdAt": "2022-12-08T20:11:33.000Z",
+    "key": ""
+  }
+]
