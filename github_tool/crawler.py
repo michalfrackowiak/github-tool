@@ -22,7 +22,7 @@ from . import keywords
 from .config import Settings
 from .db import Database
 from .models import utc_today
-from .planner import QuerySlice, plan_slices
+from .planner import DEFAULT_MAX_SLICES, QuerySlice, plan_slices
 
 MAX_SEARCH_RESULTS = 1000
 MAX_PAGES = 10
@@ -277,7 +277,7 @@ def projected_slices(
 ) -> int:
     """Worst-case slice count for one run: one per query, split up to the cap."""
     languages = max(1, len(crawl_profile.language_budget()))
-    cap = slice_cap if slice_cap is not None else 60
+    cap = slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES
     queries = sum(
         languages * len(keyword_variants(slug)) for slug in crawl_profile.keywords
     )
@@ -404,7 +404,7 @@ class Crawler:
                         license=options.license,
                         exclude_archived=options.exclude_archived,
                         max_count_calls=caps[slug],
-                        max_slices=slice_cap if slice_cap is not None else 60,
+                        max_slices=slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES,
                         memo=memo,
                         in_readme=options.in_readme,
                         include_forks=options.include_forks,

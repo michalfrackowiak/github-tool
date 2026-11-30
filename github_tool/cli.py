@@ -279,11 +279,12 @@ def _print_crawl_plan(
 ) -> None:
     from .crawler import projected_slices
     from .keywords import PROFILES
+    from .planner import DEFAULT_MAX_SLICES
 
     crawl_profile = PROFILES.get(profile)
     print(f"Crawl plan for profile {profile} — no count, search or README request was made")
     print(f"Steering: {options.summary()}")
-    print(f"Slice cap: {slice_cap if slice_cap is not None else 60} per query")
+    print(f"Slice cap: {slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES} per query")
     if crawl_profile is not None:
         cap_total = projected_slices(crawl_profile, slice_cap=slice_cap)
         print(

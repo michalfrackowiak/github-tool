@@ -60,7 +60,7 @@ class CrawlRequest:
     pushed_after: str | None = None
     license: str | None = None
     exclude_archived: bool = False
-    slice_order: str = "stars"
+    slice_order: str = SLICE_ORDERS[0]
 
     @staticmethod
     def _bounded_int(raw: str, cap: int) -> int | None:
@@ -103,7 +103,7 @@ class CrawlRequest:
         pushed_after: str = "",
         license: str = "",
         exclude_archived: str = "",
-        slice_order: str = "stars",
+        slice_order: str = SLICE_ORDERS[0],
     ) -> CrawlRequest | None:
         """Return validated options, or ``None`` for an invalid request.
 
@@ -182,7 +182,7 @@ class CrawlRequest:
             pushed_after=raw.get("pushed_after"),
             license=raw.get("license") or None,
             exclude_archived=bool(raw.get("exclude_archived")),
-            slice_order=raw.get("slice_order") or "stars",
+            slice_order=raw.get("slice_order") or SLICE_ORDERS[0],
         )
 
     def as_dict(self) -> dict[str, Any]:

@@ -359,6 +359,13 @@ def test_invalid_discovery_raises(db, settings):
 
 
 # ------------------------------------------------------------ slice ordering
+def test_each_order_maps_to_one_rest_sort_pair():
+    assert CrawlOptions(slice_order="stars").rest_sort == ("stars", "desc")
+    assert CrawlOptions(slice_order="updated").rest_sort == ("updated", "desc")
+    # best-match is GitHub's default: no sort parameter at all.
+    assert CrawlOptions(slice_order="best-match").rest_sort == (None, None)
+
+
 def test_rest_slice_order_steers_the_sort_parameter(db, settings):
     q = "topic:rag language:Python stars:>=20"
     client = FakeClient(

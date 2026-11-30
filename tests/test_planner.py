@@ -331,6 +331,15 @@ def test_ceiling_above_the_lowest_segment_clamps_the_plan():
     assert any("stars:10..49" in sl.query for sl in slices)
 
 
+def test_an_inverted_star_range_is_refused_rather_than_composed():
+    # The planner never asks for a slice above the ceiling; a hand-built one is
+    # a query GitHub cannot answer, so it is a defect rather than a string.
+    with pytest.raises(ValueError):
+        compose_query("rag", None, (100000, None), max_stars=20000)
+    with pytest.raises(ValueError):
+        compose_query("rag", None, (100, 50))
+
+
 def test_a_ceiling_below_the_floor_is_refused():
     with pytest.raises(ValueError):
         plan_slices(

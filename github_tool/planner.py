@@ -18,6 +18,8 @@ from .models import utc_today
 
 MAX_RESULTS = 1000
 GITHUB_EPOCH = date(2008, 1, 1)
+# Slices one query may be split into before the plan is cut short.
+DEFAULT_MAX_SLICES = 60
 
 STAR_SEGMENTS: tuple[tuple[int, int | None], ...] = (
     (0, 9),
@@ -140,19 +142,25 @@ def compose_query(
 ) -> str:
     """Assemble one crawl query — the single place a qualifier is emitted.
 
-    Every steering option Threads through here so the REST path, the GraphQL
+    Every steering option threads through here so the REST path, the GraphQL
     path and every test that asserts an exact query string see the same string.
     Fixed qualifier order: ``base in:readme fork:true language:X stars:lo..hi
     created:lo..hi pushed:>=DATE license:X archived:false``.
     """
     parts = [base]
+    star_lo, star_hi = _star_bounds(stars, min_stars, max_stars)
+    if star_hi is not None and star_lo > star_hi:
+        raise ValueError(
+            f"Star range {star_lo}..{star_hi} is inverted; the planner never "
+            "plans a slice above its ceiling, so a caller building one by hand "
+            "is asking for a query GitHub cannot answer"
+        )
     if in_readme:
         parts.append("in:readme")
     if include_forks:
         parts.append("fork:true")
     if language:
         parts.append(f"language:{language}")
-    star_lo, star_hi = _star_bounds(stars, min_stars, max_stars)
     if star_hi is not None or star_lo > 0:
         if star_lo == 0 and stars[1] is None and min_stars == 0:
             # A ceiling with no floor is the open-ended <= form. A planned slice
@@ -186,7 +194,7 @@ def plan_slices(
     exclude_archived: bool = False,
     max_results: int = MAX_RESULTS,
     today: date | None = None,
-    max_slices: int = 60,
+    max_slices: int = DEFAULT_MAX_SLICES,
     max_count_calls: int | None = None,
     memo: dict[str, int] | None = None,
     in_readme: bool = False,

@@ -349,8 +349,8 @@ Phase 15 is complete. Measured on the live index (29.6k repos, offline):
 request, the projected count-call total for the `ai` profile is 728 against the
 768-call budget (the four built-in profiles project 576–2,592 instead of the
 5,184 the old per-cell allowance could reach), and the `/crawl` steering fieldset
-renders 200 with every control present. Suite as shipped: **420 tests,
-0 skipped/xfailed, 90.90% coverage**, `ruff check .` clean. Live timings and the
+renders 200 with every control present. Suite as shipped: **422 tests,
+0 skipped/xfailed, 90.93% coverage**, `ruff check .` clean. Live timings and the
 exact commands are in [`docs/live-validation.md`](live-validation.md) under
 Phase 15.
 
