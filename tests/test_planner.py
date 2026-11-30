@@ -442,3 +442,114 @@ def test_max_slices_emits_one_explicit_truncation_marker():
     assert len(markers) == 1
     assert markers[0].overflow is True
     assert markers[0].estimated_count is None
+
+
+# --------------------------------------------------------------------------
+# Phase 15 review fixes: the star ceiling must bound the plan, never widen it
+# --------------------------------------------------------------------------
+
+
+def _bucketed_counts(base: str, ceiling: int) -> "object":
+    """A counter that forces segmentation, then accepts every real bucket.
+
+    Both whole-range spellings must come back too big — the bare keyword query
+    and the one with the ceiling folded in — or the planner takes its cheap path
+    and emits a single slice, and the bucketing under test never runs.
+    """
+
+    def count(query: str) -> int:
+        if query in (base, f"{base} stars:<={ceiling}"):
+            return 5000
+        if "stars:" in query:
+            return 5
+        return 10 ** 9
+
+    return count
+
+
+def _star_range(query: str) -> tuple[int, int] | None:
+    match = re.search(r"stars:(?:(\d+)\.\.(\d+)|>=(\d+)|<=(\d+))", query)
+    if not match:
+        return None
+    lo = int(match.group(1) or match.group(3) or match.group(4) or 0)
+    hi = int(match.group(2) or match.group(3) or match.group(4) or lo)
+    return lo, hi
+
+
+def test_ceiling_does_not_widen_a_below_ceiling_segment():
+    """A segment whose own range fits under the ceiling keeps that range.
+
+    Folding the ceiling into every segment (`stars:1000..20000`) would widen a
+    bucket the planner deliberately narrowed. The segment is clamped to
+    `min(segment_ceiling, max_stars)` — never the other way round — and
+    segments whose floor is already above the ceiling are not planned at all.
+    """
+    ceiling = 20_000
+    base = "topic:rag language:Python"
+    slices = plan_slices(
+        "rag",
+        "Python",
+        _bucketed_counts(base, ceiling),
+        base_query="topic:rag",
+        max_stars=ceiling,
+        today=date(2026, 11, 30),
+    )
+
+    queries = [sl.query for sl in slices]
+    assert "topic:rag language:Python stars:1000..4999" in queries
+    assert "topic:rag language:Python stars:0..9" in queries
+    # Nothing is planned above the ceiling, in any form.
+    for query in queries:
+        lo, hi = _star_range(query)
+        assert hi <= ceiling, query
+        assert "stars:>=100000" not in query
+    assert all(not sl.overflow for sl in slices)
+
+
+def test_ceiling_above_a_segment_leaves_that_segment_alone():
+    """A ceiling larger than a segment's own range must not truncate it.
+
+    A 1,000,000-star ceiling says nothing about the 100,000-and-above bucket, so
+    that bucket keeps its own width and is only *bounded* by the ceiling
+    (``stars:100000..1000000``) rather than collapsed onto the ceiling or made a
+    point query. A segment whose floor is already above the ceiling is dropped
+    outright instead of being planned as a query the ceiling rules out.
+    """
+    ceiling = 1_000_000
+    base = "topic:rag language:Python"
+    queries = [
+        sl.query
+        for sl in plan_slices(
+            "rag",
+            "Python",
+            _bucketed_counts(base, ceiling),
+            base_query="topic:rag",
+            max_stars=ceiling,
+            today=date(2026, 11, 30),
+        )
+    ]
+    assert "topic:rag language:Python stars:100000..1000000" in queries
+    for query in queries:
+        lo, hi = _star_range(query)
+        assert hi <= ceiling, query
+        assert lo <= ceiling, query
+
+
+def test_license_keys_are_only_values_github_search_accepts():
+    """Every allowlisted license must be a value the search qualifier accepts.
+
+    Verified live against `GET /search/repositories?q=license:<key>`: a key the
+    search index does not know returns HTTP 422 rather than degrading to a text
+    search, so an over-permissive allowlist would only move the failure to the
+    first planning request. The seven keys GitHub rejects are recorded in the
+    crawler comment and must not come back without a new live check.
+    """
+    from github_tool.crawler import LICENSE_KEYS
+
+    rejected = {
+        "apache-1.1", "cdla-permissive-2.0", "cdla-sharing-1.0", "mpl-1.1",
+        "noassertion", "python-2.0", "zpl-2.1",
+    }
+    assert rejected.isdisjoint(LICENSE_KEYS)
+    assert len(LICENSE_KEYS) == len(set(LICENSE_KEYS))
+    assert "mit" in LICENSE_KEYS and "apache-2.0" in LICENSE_KEYS

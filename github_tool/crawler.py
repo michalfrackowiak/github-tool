@@ -42,18 +42,21 @@ REST_SORT_BY_ORDER_BY: dict[str, tuple[str | None, str | None]] = {
     "best-match": (None, None),
 }
 
-# GitHub's ``license:`` qualifier takes a license *key*; an unknown key is not
-# rejected by the API, it silently becomes a search word. The keys below are the
-# ones GitHub's own license list publishes, so a typo is refused here instead.
+# The license keys GitHub's ``license:`` search qualifier actually accepts.
+# Verified live against ``GET /search/repositories?q=license:<key>``: a key the
+# search index does not know returns HTTP 422 "An invalid license was specified"
+# rather than degrading to a text search, so an over-permissive allowlist would
+# only push the failure to the first planning request instead of the local flag
+# check. Keys GitHub's *license picker* publishes but its *search* rejects are
+# deliberately absent (apache-1.1, cdla-permissive-2.0, cdla-sharing-1.0,
+# mpl-1.1, noassertion, python-2.0, zpl-2.1 — all confirmed 422 on 2026-11-30).
 LICENSE_KEYS: tuple[str, ...] = (
-    "afl-3.0", "agpl-3.0", "apache-1.1", "apache-2.0", "artistic-2.0",
+    "afl-3.0", "agpl-3.0", "apache-2.0", "artistic-2.0",
     "bsd-2-clause", "bsd-3-clause", "bsd-3-clause-clear", "bsl-1.0", "cc0-1.0",
-    "cc-by-4.0", "cc-by-sa-4.0", "cdla-permissive-2.0", "cdla-sharing-1.0",
-    "cecill-2.1", "ecl-2.0", "epl-1.0", "epl-2.0", "eupl-1.1", "eupl-1.2",
-    "gpl-2.0", "gpl-3.0", "isc", "lgpl-2.1", "lgpl-3.0", "lppl-1.3c", "mit",
-    "mit-0", "mpl-1.1", "mpl-2.0", "ms-pl", "ms-rl", "noassertion", "osl-3.0",
-    "postgresql", "python-2.0", "unlicense", "upl-1.0", "wtfpl", "zlib",
-    "zpl-2.1",
+    "cc-by-4.0", "cc-by-sa-4.0", "cecill-2.1", "ecl-2.0", "epl-1.0", "epl-2.0",
+    "eupl-1.1", "eupl-1.2", "gpl-2.0", "gpl-3.0", "isc", "lgpl-2.1", "lgpl-3.0",
+    "lppl-1.3c", "mit", "mit-0", "mpl-2.0", "ms-pl", "ms-rl", "osl-3.0",
+    "postgresql", "unlicense", "upl-1.0", "wtfpl", "zlib",
 )
 
 DEFAULT_COUNT_CALLS_PER_CELL = 24

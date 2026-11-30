@@ -134,6 +134,19 @@ The PR review recorded zero hard standards violations and these spec/judgement f
 
 This round also extracted crawl orchestration from `web/app.py` into `web/crawl.py` (Divergent Change), removing ~120 lines of worker code from the routes module. Suite is 242 tests, 0 skipped/xfailed, 87% coverage.
 
+## Phase 15 review round (crawler steering)
+
+Pre-merge review of `feat/crawler-steering`. The branch's core design held up — one query-builder (`planner.compose_query`), every option forwarded by both `plan_slices` and `plan_keyword`, the run-level count budget actually *enforced* through per-keyword caps rather than merely projected, a `DryRunClient` that raises on any attribute access, and a full `CrawlRequest` round-trip. Two defects were found and fixed in-branch:
+
+| Finding | Fix |
+|---|---|
+| `--order-by best-match` sent `sort=&order=` as empty values instead of omitting the parameters. GitHub tolerates it (verified live: same 200 and same default ranking as omitting them), so it was only latent — but it leaned on undocumented tolerance and left the ETag cache key (`sort=None`) inconsistent with the request URL. | `search_repositories` now omits `sort`/`order` entirely when the caller has no preference; regression test asserts the parameter is absent and that `sort=stars&order=desc` still rides along. |
+| `LICENSE_KEYS` listed 41 license keys, but **7 of them are rejected by GitHub's own `license:` search qualifier with HTTP 422** — `apache-1.1`, `cdla-permissive-2.0`, `cdla-sharing-1.0`, `mpl-1.1`, `noassertion`, `python-2.0`, `zpl-2.1` (confirmed by probing all 41 keys live on 2026-11-30). The allowlist's comment also claimed an unknown key "silently becomes a search word", which is false for those. An over-permissive allowlist only moved the failure from the local flag check to the first planning request. | The 7 rejected keys are removed, the comment records what was verified and that the remaining 34 are the values the search qualifier accepts, and a regression test pins the rejected set out of the allowlist. |
+
+Also verified and left as correct, with tests added to pin it: a star segment whose own range fits under the `max_stars` ceiling keeps that range (`stars:1000..4999` stays, never widened to `stars:1000..20000`), a segment whose floor is above the ceiling is not planned at all, and a ceiling larger than a segment bounds that segment rather than truncating it (`stars:100000..1000000`).
+
+Two claims were checked and are deliberately **not** changed: GitHub's `NOT` operator covers free-text terms only and repeating a qualifier *unions* rather than excludes, so no `NOT` exclusions were added; and GraphQL's search mutation has no sort field, so `--order-by` is ignored there with a documented reason and a test proving identical calls rather than a silently different ordering.
+
 ## Phase 14 review round (rankings and views)
 
 Pre-merge review of `feat/rankings-round-1`, including mutation testing (edit → run → restore) that confirmed each new test genuinely fails without its logic. Findings, all resolved in the same branch:
