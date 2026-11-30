@@ -505,6 +505,15 @@ def test_readme_documents_keywords_command():
     assert "`github-tool keywords`" in readme
 
 
+def test_readme_documents_leaderboards_and_the_prebuilt_exe():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    # Both claims ship as code in this repo: the CLI subcommand and the
+    # force-committed binary. A docs round that forgets either must fail here.
+    assert "`github-tool leaderboards`" in readme
+    assert "`github-tool trends`" in readme
+    assert "dist\\github-tool-web.exe" in readme
+
+
 def test_bulk_trend_windows_matches_single_repo_results(db, make_repo):
     db.upsert_repo(make_repo(904, "acme/bulk", stars=2000))
     today = utc_today()
