@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}{{ repo.repo_id }} · GitHub-Tool{% endblock %}
+{% block content %}
+<p class="muted small"><a href="/hf/trends">HF trends</a> / {{ repo.repo_id }}</p>
+<h1>{{ repo.repo_id }}</h1>
+<p class="muted">
+  {{ repo.kind | capitalize }} · {{ counter_labels.get('likes', 'Likes') }} {{ repo.likes }} ·
+  {% if 'downloads' in counters %}{{ counter_labels.get('downloads', 'Downloads') }} {{ repo.downloads }} ·{% endif %}
+  {% if repo.pipeline_tag %}pipeline {{ repo.pipeline_tag }} ·{% endif %}
+  {% if repo.library_name %}library {{ repo.library_name }} ·{% endif %}
+  {% if repo.sdk %}sdk {{ repo.sdk }} ·{% endif %}
+  created {{ repo.created_at[:10] if repo.created_at else '—' }}
+</p>
+<p><a href="{{ repo.url }}" rel="noopener">View on the Hub</a></p>
+
+{% if github_repos %}
+<h2>GitHub repository</h2>
+<ul>
+  {% for full_name in github_repos %}
+  <li><a href="/repo/{{ full_name }}">{{ full_name }}</a></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<h2>Counter windows</h2>
+<p class="muted small">Gain and coverage per window. A window your snapshots do not fully cover is marked <em>partial</em> rather than shown as a plausible number.</p>
+<div class="tablewrap">
+<table class="grid">
+  <thead>
+    <tr>
+      <th scope="col">Counter</th>
+      {% for key, days in window_labels.items() %}
+      <th scope="col" class="num">{{ window_labels[key] }}</th>
+      {% endfor %}
+    </tr>
+  </thead>
+  <tbody>
+    {% for counter in counters %}
+    <tr>
+      <td>{{ counter_labels.get(counter, counter) }}</td>
+      {% for key, days in window_labels.items() %}
+      {% set cell = windows.get(counter, {}).get(days) %}
+      <td class="num">{% if cell %}{{ cell[0] | signed }}{% if not cell[1] %} <span class="partial" title="Your snapshots do not cover the whole window">partial</span>{% endif %}{% else %}—{% endif %}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% if series %}
+<h2>Stored daily counters</h2>
+<p class="muted small">{{ series | length }} stored day{{ '' if series | length == 1 else 's' }}, oldest first. The Hub reports cumulative values, so a window gain is a difference between two rows here.</p>
+<div class="tablewrap">
+<table class="grid">
+  <thead>
+    <tr><th scope="col">Day</th>{% for counter in counters %}<th scope="col" class="num">{{ counter_labels.get(counter, counter) }}</th>{% endfor %}</tr>
+  </thead>
+  <tbody>
+    {% for day, values in series %}
+    <tr>
+      <td>{{ day }}</td>
+      {% for counter in counters %}<td class="num">{{ values.get(counter) if values.get(counter) is not none else '—' }}</td>{% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted small">No daily counter snapshots stored yet. Run <code>github-tool hf-snapshot</code>.</p>
+{% endif %}
+
+<div class="toolbar spread">
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}HF Trends · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Hugging Face trends</h1>
+<p class="muted">Rank indexed Hub repos by how one counter moved over a window. A window your own snapshots do not fully cover is flagged <em>partial</em> rather than shown as a plausible number.</p>
+
+<form class="toolbar" method="get" action="/hf/trends">
+  <label>Window
+    <select name="window">
+      {% for key, label, days in period_options %}<option value="{{ key }}" {% if key == window_key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Kind
+    <select name="kind">
+      <option value="">All</option>
+      {% for key, label in kind_options %}<option value="{{ key }}" {% if kind == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Counter
+    <select name="counter">
+      {% for name, label in counter_labels.items() %}
+      {% if name in valid_counters_for_kind or name == counter %}<option value="{{ name }}" {% if name == counter %}selected{% endif %}>{{ label }}</option>{% endif %}
+      {% endfor %}
+    </select>
+  </label>
+  <label>Sort
+    <select name="sort">
+      {% for value in sorts %}<option value="{{ value }}" {% if value == sort %}selected{% endif %}>{{ value | replace('_', ' ') }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Pipeline tag <input type="text" name="pipeline_tag" value="{{ request.query_params.get('pipeline_tag', '') }}" placeholder="text-generation"></label>
+  <label>Library <input type="text" name="library" value="{{ request.query_params.get('library', '') }}" placeholder="transformers"></label>
+  <label>SDK <input type="text" name="sdk" value="{{ request.query_params.get('sdk', '') }}" placeholder="gradio"></label>
+  <label>Min value <input type="number" name="min_likes" value="{{ request.query_params.get('min_likes', 0) }}" min="0" step="1"></label>
+  <label>Min gain <input type="number" name="min_gain" value="{{ request.query_params.get('min_gain', '') }}" min="0" step="1" placeholder="0"></label>
+  <label>Max value <input type="number" name="max_value" value="{{ request.query_params.get('max_value', '') }}" min="0" step="1" placeholder="any"></label>
+  <label>Keyword <input type="text" name="keyword" value="{{ request.query_params.get('keyword', '') }}" placeholder="rag"></label>
+  <label>Limit
+    <select name="limit">
+      {% for value in (10, 25, 50, 100) %}<option value="{{ value }}" {% if request.query_params.get('limit', '50') | int == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="rates" value="1" {% if rates %}checked{% endif %}> rates</label>
+  <label class="check"><input type="checkbox" name="complete" value="1" {% if complete_only %}checked{% endif %}> only complete data</label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<div class="toolbar spread">
+  <div><strong>{{ rows | length }}</strong> repos · {{ window_labels[window_key] if window_key in window_labels else window }} · {{ counter_labels.get(counter, counter) }}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+{% if rows %}
+<div class="tablewrap">
+<table class="grid">
+  <thead>
+    <tr>
+      <th scope="col">#</th>
+      <th scope="col">Repo</th>
+      <th scope="col">Kind</th>
+      <th scope="col">Pipeline</th>
+      <th scope="col">Library</th>
+      <th scope="col" class="num">Value</th>
+      <th scope="col" class="num">Gain</th>
+      <th scope="col" class="num">Relative</th>
+      {% if rates %}
+      <th scope="col" class="num" title="Counter gained per day over the fixed 1-day window">+/day (1d)</th>
+      <th scope="col" class="num" title="Counter gained per day over the fixed 7-day window">+/day (7d)</th>
+      <th scope="col" class="num" title="Counter gained per day over the fixed 30-day window">+/day (30d)</th>
+      {% endif %}
+      <th scope="col">Window</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td><a href="/hf/repo/{{ row.repo.author }}/{{ row.repo.name }}">{{ row.repo.repo_id }}</a></td>
+      <td>{{ row.repo.kind }}</td>
+      <td>{{ row.repo.pipeline_tag or '—' }}</td>
+      <td>{{ row.repo.library_name or row.repo.sdk or '—' }}</td>
+      <td class="num">{{ row.value(counter) | signed }}</td>
+      <td class="num">{{ row.gain(counter, window) | signed }}{% if not row.is_complete(counter, window) %} <span class="partial" title="Your snapshots do not cover the whole window">partial</span>{% endif %}</td>
+      <td class="num">{% if row.relative_for(counter, window) is not none %}{{ '%.1f' | format(row.relative_for(counter, window)) }}%{% else %}—{% endif %}</td>
+      {% if rates %}
+      <td class="num">{{ row.velocity_for(counter, 1) | signed(2) }}</td>
+      <td class="num">{{ row.velocity_for(counter, 7) | signed(2) }}</td>
+      <td class="num">{{ row.velocity_for(counter, 30) | signed(2) }}</td>
+      {% endif %}
+      <td>{% if row.is_complete(counter, window) %}complete{% else %}<span class="partial">partial</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>No repos to rank. Index a listing, then store a counter snapshot:</p>
+<pre><code>python -m github_tool hf-models --fetch --limit 30
+python -m github_tool hf-snapshot</code></pre>
+{% endif %}
+{% endblock %}

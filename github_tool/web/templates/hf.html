@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Hugging Face · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Hugging Face</h1>
+<p class="muted">Models, datasets, and Spaces from the Hugging Face Hub, indexed locally and ranked by how their counters move. Likes, downloads, and trendingScore stand in for stars, and growth comes from your own daily snapshots — not from any Hub endpoint.</p>
+
+{% if summary.counts %}
+<div class="toolbar spread">
+  <div><strong>{{ summary.counts.values() | sum }}</strong> repos indexed across {{ summary.counts | length }} kind{{ '' if summary.counts | length == 1 else 's' }}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+<div class="tabs">
+  {% for key, label in kind_tabs %}
+  <a href="/hf/trends?kind={{ key }}" class="tab">{{ label }} <span class="muted small">{{ summary.counts.get(key, 0) }}</span></a>
+  {% endfor %}
+</div>
+
+<table class="grid">
+  <thead>
+    <tr><th scope="col">Kind</th><th scope="col" class="num">Repos indexed</th><th scope="col">Most-liked</th></tr>
+  </thead>
+  <tbody>
+    {% for key, label in kind_tabs %}
+    {% set leader = summary.leaders.get(key) %}
+    <tr>
+      <td>{{ label }}</td>
+      <td class="num">{{ summary.counts.get(key, 0) }}</td>
+      <td>{% if leader %}<a href="/hf/repo/{{ leader.author }}/{{ leader.name }}">{{ leader.repo_id }}</a> <span class="muted small">· {{ leader.likes }} likes</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="toolbar spread">
+  <div class="muted small">
+    {% if summary.snapshot_days %}
+    Counter snapshots cover {{ summary.snapshot_days | length }} day{{ '' if summary.snapshot_days | length == 1 else 's' }} ({{ summary.snapshot_days[0] }} → {{ summary.snapshot_days[-1] }}), so only windows inside that range can be complete.
+    {% else %}
+    No counter snapshots yet, so no growth window is backed by data. Run <code>github-tool hf-snapshot</code>.
+    {% endif %}
+  </div>
+  <div><a class="button small" href="/hf/trends">Trends</a> <a class="button small" href="/hf/boards">Boards</a></div>
+</div>
+{% else %}
+<p>Nothing indexed yet. Pull a listing from the Hub first:</p>
+<pre><code>python -m github_tool hf-models --fetch --limit 30
+python -m github_tool hf-datasets --fetch --limit 30
+python -m github_tool hf-spaces --fetch --limit 30
+python -m github_tool hf-snapshot</code></pre>
+{% endif %}
+{% endblock %}

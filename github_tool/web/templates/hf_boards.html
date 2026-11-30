@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}HF Boards · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Hugging Face boards</h1>
+<p class="muted">Top {{ top }} most-gained Hub repos per category, per period. Same ranking engine as <a href="/hf/trends">HF trends</a>.</p>
+
+<form class="toolbar" method="get" action="/hf/boards">
+  <div class="checks">
+    <span class="muted small">Periods</span>
+    {% for key, label, days in period_options %}
+    <label class="check"><input type="checkbox" name="periods" value="{{ key }}" {% if key in period_keys %}checked{% endif %}> {{ label }}</label>
+    {% endfor %}
+  </div>
+  <div class="checks">
+    <span class="muted small">Category</span>
+    {% for key, label in category_options.items() %}
+    <label class="check"><input type="checkbox" name="categories" value="{{ key }}" {% if key in category_keys %}checked{% endif %}> {{ label }}</label>
+    {% endfor %}
+  </div>
+  <label>Counter
+    <select name="counter">
+      {% for name, label in counter_labels.items() %}<option value="{{ name }}" {% if name == counter %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Kind
+    <select name="kind">
+      <option value="">All</option>
+      <option value="model" {% if request.query_params.get('kind') == 'model' %}selected{% endif %}>Models</option>
+      <option value="dataset" {% if request.query_params.get('kind') == 'dataset' %}selected{% endif %}>Datasets</option>
+      <option value="space" {% if request.query_params.get('kind') == 'space' %}selected{% endif %}>Spaces</option>
+    </select>
+  </label>
+  <label>Top
+    <select name="top">
+      {% for value in top_options %}<option value="{{ value }}" {% if top == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Min value <input type="number" name="min_likes" value="{{ request.query_params.get('min_likes', 0) }}" min="0" step="1"></label>
+  <label>Min gain <input type="number" name="min_gain" value="{{ request.query_params.get('min_gain', '') }}" min="0" step="1" placeholder="0"></label>
+  <label>Keyword <input type="text" name="keyword" value="{{ request.query_params.get('keyword', '') }}" placeholder="rag"></label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+<div class="toolbar spread">
+  <div><strong>{{ boards | length }}</strong> boards · top {{ top }} · {{ period_keys | join(", ") }} · {{ counter_labels.get(counter, counter) }}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+{% if boards %}
+{% set seen = [] %}
+{% for board in boards %}
+{% if board.category not in seen %}
+{% set _ = seen.append(board.category) %}
+<h2>{{ board.category }} <span class="muted small">· {{ board.pool }} repos indexed</span></h2>
+{% for period_key in period_keys %}
+{% set cells = boards | selectattr('category', 'equalto', board.category) | selectattr('period', 'equalto', period_key | int) | list %}
+{% if cells %}
+<h3>{{ window_labels[period_key] if period_key in window_labels else period_key }} days</h3>
+<div class="tablewrap">
+<table class="grid">
+  <thead>
+    <tr>
+      <th scope="col">#</th>
+      <th scope="col">Repo</th>
+      {% if show_language %}<th scope="col">Kind</th>{% endif %}
+      <th scope="col" class="num">Value</th>
+      <th scope="col" class="num">Gain</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for cell in cells %}{% for rank, row in cell.entries %}
+    <tr>
+      <td>{{ rank }}</td>
+      <td><a href="/hf/repo/{{ row.repo.author }}/{{ row.repo.name }}">{{ row.repo.repo_id }}</a></td>
+      {% if show_language %}<td>{{ row.repo.kind }}</td>{% endif %}
+      <td class="num">{{ row.value(counter) | signed }}</td>
+      <td class="num">{{ row.gain(counter, cell.period) | signed }}{% if not row.is_complete(counter, cell.period) %} <span class="partial" title="Your snapshots do not cover the whole window">partial</span>{% endif %}</td>
+    </tr>
+    {% endfor %}{% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<h3>{{ window_labels[period_key] if period_key in window_labels else period_key }} days</h3>
+<p class="muted small">No repos qualify for this period.</p>
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% else %}
+<p>No boards to show. Index a listing, then store a counter snapshot:</p>
+<pre><code>python -m github_tool hf-models --fetch --limit 30
+python -m github_tool hf-snapshot</code></pre>
+{% endif %}
+{% endblock %}
