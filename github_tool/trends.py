@@ -516,7 +516,7 @@ def _trend_pool(
             r for r in repos
             if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
         ]
-    daily_by_id: dict[int, list[StarDay]] = {} if with_daily else None
+    daily_by_id: dict[int, list[StarDay]] | None = {} if with_daily else None
     by_id = db.bulk_trend_windows(
         [r.id for r in repos],
         WINDOWS_DAYS,
