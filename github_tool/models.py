@@ -260,8 +260,6 @@ class TrendRow:
         # ``star_series`` treats a gap.
         older = [self.daily_gains.get(offset, 0) for offset in range(window - 1, split - 1, -1)]
         recent = [self.daily_gains.get(offset, 0) for offset in range(split - 1, -1, -1)]
-        if not older or not recent:
-            return None
         if max(older) <= 0 or sum(recent) >= 0:
             return None
         return round(sum(older) / len(older) - sum(recent) / len(recent), 2)

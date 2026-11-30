@@ -84,7 +84,7 @@ def _table(headers: list[str], rows: list[list[Any]], widths: list[int] | None =
 
 def _velocity_cell(velocity: float | None) -> str:
     """Signed per-day rate, or an em dash when the window is incomplete."""
-    return "—" if velocity is None else f"{velocity:+.2f}"
+    return format_signed(velocity, digits=2)
 
 
 def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) -> list[dict[str, Any]]:
@@ -330,6 +330,16 @@ def cmd_trends(args: argparse.Namespace) -> int:
     return 0
 
 
+# Day count -> the key the matrix printer and the page spell it with. Built
+# from WINDOW_DAYS so the CLI and the web name the same window the same way; a
+# plain day count (``--periods 3``) has no key and keeps its own spelling.
+_period_keys: dict[int, str] = {days: key for key, days in WINDOW_DAYS.items()}
+
+
+def _period_key(days: int) -> str:
+    return _period_keys.get(days, str(days))
+
+
 def _period_label(days: int) -> str:
     """Display label for a ranking window, using the same words as the web UI."""
     key = next((key for key, value in WINDOW_DAYS.items() if value == days), None)
@@ -545,7 +555,11 @@ def cmd_languages(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(_language_matrix_export_rows(matrix), indent=2))
         return 0
-    _print_language_matrix(matrix, [key.strip() for key in args.periods.split(",")])
+    # The table's period columns come from the same deduplicated, validated list
+    # the engine ranked with. Re-splitting the raw string here would give a
+    # repeated window (``--periods 7d,7d``) two header columns and one body
+    # column, which `_table` turns into an IndexError instead of an error line.
+    _print_language_matrix(matrix, [_period_key(p) for p in periods])
     return 0
 
 

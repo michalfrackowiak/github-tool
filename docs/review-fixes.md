@@ -134,6 +134,24 @@ The PR review recorded zero hard standards violations and these spec/judgement f
 
 This round also extracted crawl orchestration from `web/app.py` into `web/crawl.py` (Divergent Change), removing ~120 lines of worker code from the routes module. Suite is 242 tests, 0 skipped/xfailed, 87% coverage.
 
+## Phase 14 review round (rankings and views)
+
+Pre-merge review of `feat/rankings-round-1`, including mutation testing (edit → run → restore) that confirmed each new test genuinely fails without its logic. Findings, all resolved in the same branch:
+
+| Finding | Fix |
+|---|---|
+| The `decaying` comparator ranked every non-negative row, so `/trends?sort=decaying` listed repos with `+1` under a heading that says "Most lost" while `/views/compare` reported "no decliners" in the same request | The branch now restricts `decaying` to rows with a negative window gain, so both surfaces agree; regression test seeds a `+40`, a `0`, and a `-30` repo and asserts only the last appears on the page and the export |
+| `github-tool languages --periods 7d,7d` crashed with an uncaught `IndexError` because the table re-split the raw `--periods` string instead of the engine's deduplicated list, giving two header columns and one body column | Table columns now derive from the same validated `periods` list; regression test pins `7d,7d` and `7d,,30d` (exit 0) plus `bogus` (exit 1) |
+| The three Phase 14 view exports coerced an unknown window (`WINDOW_DAYS.get(key, 7)`), so `/views/compare?window=60d` was a 400 but its export button silently returned the 7-day ranking | A new `InvalidExportParam` exception plus handler makes all three view exports parse with the same strict helpers as their pages; regression test asserts 400 on both sides for each view |
+| `views.README` sentence claimed every unknown window/period/sort is a 400, which was false for the two long-standing export paths | README now scopes the claim to Phase 14 pages *and* their exports, and states the older trend/board export paths' documented "return a valid ranking" behaviour explicitly |
+| `docs/live-validation.md` and `roadmap.md` claimed live verification for `cooling` and `breakout` that does not exist: on this index no repo reversed momentum in the window, and no repo below a 5,000-star ceiling has any star history | Both docs now record what the live run actually showed (0 rows / fall-through to gain order) and state that the three rankings are exercised by seeded unit tests, with live proof limited to wiring |
+| Duplicated `params` dict in `languages_view` (dead second copy ruff cannot flag) and unused `VIEW_PATHS` | Both removed |
+| Unreachable `if not older or not recent` guard in `cooling_for` (both halves are non-empty for any `window >= 2`) | Removed; the `window < 2` guard already covers it |
+| The "one shared signed convention" was four conventions, and `format_signed`'s `digits` parameter was unused | The web rate cells and the CLI `_velocity_cell` now both route through `format_signed(..., digits=2)` via a `signed` Jinja filter |
+| Nothing pinned the two `_trend_export_rows` copies against each other, so a column added to only one would pass the suite | Regression test calls both and asserts column-for-column equality with and without `rates` |
+
+Not changed, deliberately: `compare` has no language filter while `new` does (self-consistent, pinned by a test, and out of this round's scope), and `export --trends` threads `max_stars` but none of the other trend filters (a pre-existing gap from earlier rounds).
+
 ## Remaining operator actions (not code defects)
 
 1. Create a fine-grained, public read-only token instead of the broad `gh` scopes used for validation.

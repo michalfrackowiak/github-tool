@@ -409,12 +409,15 @@ def _sorted_rows(rows: list[TrendRow], sort: str, window: int) -> list[TrendRow]
             reverse=True,
         )
     if sort == "decaying":
-        # The exact mirror of most_gained: the most negative gain first, with
-        # incomplete windows last (a plain ``reverse`` on the flag below would
-        # put them first). ``star_daily.stars_gained`` can be negative, so the
-        # gain is already signed and the comparator is the only new work.
+        # The exact mirror of most_gained, restricted to repos that actually
+        # lost stars. A repo that gained nothing has not "lost the most stars",
+        # so ranking every non-negative row here would let the page claim a
+        # loss it never measured — and the decline side of /views/compare
+        # already applies this guard, so both surfaces must agree.
+        # ``star_daily.stars_gained`` can be negative, so the gain is signed.
+        losers = [r for r in rows if r.gain(window) < 0]
         return sorted(
-            rows,
+            losers,
             key=lambda r: (
                 window_is_complete(r, window),
                 -r.gain(window),

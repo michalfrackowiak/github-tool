@@ -1889,9 +1889,11 @@ def test_trends_decaying_sort_shows_a_signed_loss(web, db, make_repo):
     assert response.status_code == 200
     assert "-210" in response.text
     assert "+-210" not in response.text
-    # The biggest loss leads, and the winner of most_gained is last.
+    # The biggest loss leads, and a repo that gained stars never appears as a
+    # decliner — the same rule /views/compare applies to its decline side.
     body = response.text
-    assert body.index("acme/loser") < body.index("acme/py-top")
+    assert "acme/loser" in body
+    assert "acme/py-top" not in body
 
 
 def test_trends_breakout_ceiling_drops_larger_repos(web, db, make_repo):

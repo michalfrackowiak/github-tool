@@ -904,7 +904,9 @@ def test_get_trending_decaying_ranks_the_largest_net_loss_first(db):
 
     rows = trends.get_trending(db, window=7, sort="decaying", min_stars=0, today=TODAY)
 
-    assert [r.repo.id for r in rows] == [loser.id, flat.id, gainer.id]
+    # Only repos that lost stars are ranked: a repo that gained one, and a repo
+    # that held flat, have not "lost the most stars".
+    assert [r.repo.id for r in rows] == [loser.id]
 
 
 def test_decaying_sorts_incomplete_data_last(db):

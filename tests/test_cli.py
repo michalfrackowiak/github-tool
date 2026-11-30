@@ -602,10 +602,11 @@ def test_trends_decaying_sort_prints_a_signed_loss(tmp_path, capsys, make_repo):
         == 0
     )
     table = capsys.readouterr().out
-    # A loss is printed as a loss, never as "+-350".
+    # A loss is printed as a loss, never as "+-350" ...
     assert "-350" in table
     assert "+-350" not in table
-    assert table.index("acme/loser") < table.index("acme/gainer")
+    # ... and a repo that gained stars is not listed as one that lost them.
+    assert "acme/gainer" not in table
 
 
 def test_trends_json_reports_the_language_percentile(tmp_path, capsys, make_repo):

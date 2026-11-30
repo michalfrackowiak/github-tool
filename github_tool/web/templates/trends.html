@@ -93,7 +93,7 @@
       <td class="num">{% if r.relative_growth_for(window) is not none %}{{ "%.1f"|format(r.relative_growth_for(window)) }}%{% else %}—{% endif %}</td>
       <td class="num">{% if r.acceleration_for(window) is not none %}{{ "%.2f"|format(r.acceleration_for(window)) }}{% else %}—{% endif %}</td>
       <td class="num">{% if r.language_percentile is not none %}{{ "%.0f"|format(r.language_percentile) }}{% else %}—{% endif %}</td>
-      {% if rates %}<td class="num">{% if r.velocity_for(1) is not none %}{{ "%+.2f"|format(r.velocity_for(1)) }}{% else %}—{% endif %}</td><td class="num">{% if r.velocity_for(7) is not none %}{{ "%+.2f"|format(r.velocity_for(7)) }}{% else %}—{% endif %}</td><td class="num">{% if r.velocity_for(30) is not none %}{{ "%+.2f"|format(r.velocity_for(30)) }}{% else %}—{% endif %}</td>{% endif %}
+      {% if rates %}<td class="num">{{ r.velocity_for(1)|signed(2) }}</td><td class="num">{{ r.velocity_for(7)|signed(2) }}</td><td class="num">{{ r.velocity_for(30)|signed(2) }}</td>{% endif %}
       <td>{% if r.is_new %}<span class="badge">new</span>{% endif %}</td>
     </tr>
     {% endfor %}

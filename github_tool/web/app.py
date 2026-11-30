@@ -83,7 +83,7 @@ templates.env.filters["shortdate"] = lambda value: (value or "")[:10]
 templates.env.filters["urlencode"] = lambda value: quote(str(value), safe="")
 # One signed-gain convention for the templates, the CLI, and the exports, so a
 # loss is never printed as "+-70".
-templates.env.filters["signed"] = lambda value: format_signed(value)
+templates.env.filters["signed"] = lambda value, digits=0: format_signed(value, digits=digits)
 
 
 def _parse_iso_timestamp(text: str) -> datetime | None:
@@ -529,6 +529,26 @@ def _leaderboard_category_keys(request: Request, *, strict: bool) -> list[str] |
     return valid or ["languages"]
 
 
+def _invalid_choice_message(
+    *,
+    kind: str,
+    param: str,
+    unknown: Sequence[str],
+    valid: Sequence[str],
+) -> str:
+    """The 400 text for a value the form cannot produce.
+
+    Kept separate from the response so a page and its own export can raise the
+    same sentence: a user who pastes a bad URL into the CSV button should read
+    the same words as on the page that produced the button.
+    """
+    return (
+        f"Unknown {kind} {param}: "
+        f"{', '.join(repr(value) for value in unknown)}. "
+        f"Valid values: {', '.join(valid)}."
+    )
+
+
 def _invalid_choice(
     request: Request,
     *,
@@ -549,10 +569,8 @@ def _invalid_choice(
         "error.html",
         _context(
             request,
-            message=(
-                f"Unknown {kind} {param}: "
-                f"{', '.join(repr(value) for value in unknown)}. "
-                f"Valid values: {', '.join(valid)}."
+            message=_invalid_choice_message(
+                kind=kind, param=param, unknown=unknown, valid=valid
             ),
         ),
         status_code=400,
@@ -568,6 +586,29 @@ def _invalid_leaderboard_param(
 ) -> HTMLResponse:
     return _invalid_choice(
         request, kind="leaderboard", param=param, unknown=unknown, valid=valid
+    )
+
+
+class InvalidExportParam(ValueError):
+    """An export URL carried a value its own page would refuse.
+
+    The Phase 14 view exports parse with the same strict helpers their pages
+    use, so an unknown window surfaces as a 400 with the valid list instead of
+    a silently coerced ranking. The older trend/board export paths keep their
+    documented "never a 500" behaviour, pinned by earlier rounds' tests.
+    """
+
+
+def _export_view_error(request: Request, *, param: str, unknown: Sequence[str]) -> InvalidExportParam:
+    """The page's own 400 sentence, raised so the export 400s the same way.
+
+    Uses ``_invalid_choice_message`` rather than a second wording so a user who
+    sends a bad URL to the CSV button reads exactly what the page said.
+    """
+    return InvalidExportParam(
+        _invalid_choice_message(
+            kind="view", param=param, unknown=unknown, valid=WINDOW_DAYS
+        )
     )
 
 
@@ -692,15 +733,6 @@ def _leaderboard_export_rows(sections: Sequence[dict[str, Any]]) -> list[dict[st
 CRAWL_FINISHED_STATUSES = frozenset({"completed", "failed", "paused"})
 
 
-# The Phase 14 views live under /views/ so the URL says "this is a cut of the
-# index", not "this is a filter of /trends". Each one is its own page, nav entry
-# target, and export mode.
-VIEW_PATHS: dict[str, str] = {
-    "languages": "/views/languages",
-    "compare": "/views/compare",
-    "new": "/views/new",
-}
-
 # The three Phase 14 views, linked from each other so a reader can move between
 # the cuts of the index without going back to the top nav. The matrix is the
 # entry point, so "Views" in the nav points at it.
@@ -755,7 +787,15 @@ def _crawl_outcome(job: dict[str, Any] | None, database: Database) -> dict[str, 
 def _export_languages_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
     from ..trends import language_matrix
 
-    period_keys = _window_keys(request, strict=False) or []
+    # Strict, exactly like /views/languages: an unrecognised window in an export
+    # URL must fail loudly rather than silently rank a window nobody asked for.
+    period_keys = _window_keys(request, strict=True)
+    if period_keys is None:
+        raise _export_view_error(
+            request,
+            param="period",
+            unknown=[key for key in _split_csv_param(request, "periods") if key not in LEADERBOARD_PERIOD_KEYS],
+        )
     matrix = language_matrix(
         database,
         periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
@@ -790,8 +830,10 @@ def _export_languages_view(request: Request, database: Database) -> tuple[list[d
 def _export_compare_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
     from ..trends import compare_window
 
-    window_key = request.query_params.get("window", "7d")
-    window = WINDOW_DAYS.get(window_key, 7)
+    window_key = _view_window_key(request, "window", "7d")
+    if window_key is None:
+        raise _export_view_error(request, param="window", unknown=[request.query_params.get("window", "")])
+    window = WINDOW_DAYS[window_key]
     sides = compare_window(
         database,
         window=window,
@@ -827,8 +869,10 @@ def _export_compare_view(request: Request, database: Database) -> tuple[list[dic
 def _export_new_repos_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
     from ..trends import new_repos
 
-    window_key = request.query_params.get("window", "30d")
-    window = WINDOW_DAYS.get(window_key, 30)
+    window_key = _view_window_key(request, "window", "30d")
+    if window_key is None:
+        raise _export_view_error(request, param="window", unknown=[request.query_params.get("window", "")])
+    window = WINDOW_DAYS[window_key]
     repos = new_repos(
         database,
         window=window,
@@ -1461,19 +1505,6 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "active_within": active_within if active_within is not None else "",
             "min_gain": min_gain if min_gain is not None else "",
         }
-        params: dict[str, Any] = {
-            "periods": period_keys,
-            "top": top,
-            # min_stars always travels: dropping 0 would reinstate the engine
-            # default of 50 and silently drop small repos.
-            "min_stars": min_stars,
-            "license": license_name or "",
-            "archived": "1" if include_archived else "",
-            "forks": "1" if include_forks else "",
-            "max_fork_ratio": max_fork_ratio if max_fork_ratio is not None else "",
-            "active_within": active_within if active_within is not None else "",
-            "min_gain": min_gain if min_gain is not None else "",
-        }
         qs = _qs(params)
         export_csv = f"/export.csv?view=languages&{qs}"
         export_md = f"/export.md?view=languages&{qs}"
@@ -2085,6 +2116,12 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
     def handle_github_error(request: Request, exc: GitHubError) -> HTMLResponse:
         return templates.TemplateResponse(
             request, "error.html", _context(request, message=str(exc)), status_code=502
+        )
+
+    @app.exception_handler(InvalidExportParam)
+    def handle_invalid_export_param(request: Request, exc: InvalidExportParam) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request, "error.html", _context(request, message=str(exc)), status_code=400
         )
 
     return app

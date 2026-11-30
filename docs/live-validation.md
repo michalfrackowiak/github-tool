@@ -17,7 +17,7 @@
 | 7 | Tests / scheduler / logging | 348 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
 | 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (348 tests, 89.54% coverage) |
 | 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (348 tests, 89.54% coverage) |
-| 14 | New rankings, percentile column, three views, CLI parity | `decaying`/`breakout`/`cooling` each rank a different set for the same window, the `max_stars` ceiling rides into the trend export, the language-percentile column appears on the page and in the CSV, and `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (387 tests, 89.97% coverage) |
+| 14 | New rankings, percentile column, three views, CLI parity | the three new sorts are wired end to end (engine → CLI → page → both export copies) and pinned by unit tests with seeded signed/reversing data; on the live index the data behind them does not exist yet (0 negative 7-day gains, 0 repos with star history below a 5,000-star ceiling, 0 momentum reversals), so the pages honestly render empty instead of inventing signal; the language-percentile column appears on the page and in the CSV; `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (391 tests, 90.15% coverage) |
 
 ## Phase 1 — links
 
@@ -140,17 +140,25 @@ Measured timings on the live index (SQLite read cache warm, no crawl running dur
 
 ## Phase 14 — new rankings, percentile column, and three views (run 2026-11-30, offline)
 
-Offline checks against the live index (29,666 repos, `Settings(offline=True)`, same process). The suite stats come from the final Phase 14 verification run (387 tests, 89.97% coverage).
+Offline checks against the live index (29,666 repos, `Settings(offline=True)`, same process). The suite stats come from the final Phase 14 verification run (391 tests, 90.15% coverage).
 
-### The three new rankings rank three different questions
+### The three new rankings: what the live index can and cannot show
 
-`trends --window 7d --sort <sort> --limit 5` on the live index:
+`trends --window 7d --sort <sort> --limit 5` on the live index, measured before
+any claim was written down:
 
-| Sort | Row 1 | 7d gain | What it answers |
-|---|---|---|---|
-| `decaying` | `zai-org/ChatGLM2-6B` | +1 | the smallest net movement — on this index **no repo has a negative 7-day gain**, so the ranking is honest about being empty of real losses rather than inventing one |
-| `breakout --max-stars 5000` | `togethercomputer/RedPajama-Data` | +0 | relative growth below the ceiling: the 4,999/4,997/4,993-star repos, never the 60,000-star ones |
-| `cooling` | `stablyai/orca` | +10,273 | daily rate peaked earlier in the window and has since turned negative — note the *overall* gain is the largest on the index, which is exactly the signal `most_gained` cannot express |
+| Sort | Rows on this index | What it answers |
+|---|---|---|
+| `decaying` | **0** | largest net star loss. The index holds **no negative 7-day gain** in any of its 492 repos with star history, so the ranking correctly returns nothing. Before the review fix it returned five `+1` rows — repos that *gained* a star — under a heading that said "Most lost", which is precisely the kind of plausible-but-wrong number this tool refuses to print. |
+| `breakout --max-stars 5000` | 15,735 candidates, **0 with any star history** | relative growth below a star ceiling. Every repo under the ceiling lacks `star_daily`, so each row prints `Gain +0` and `Growth —`: the table is honestly "most-starred repos below 5,000", not a growth ranking. |
+| `cooling` | **0 repos reversed** (`cooling_for(7)` non-`None` for 0 of 492) | momentum that peaked and then turned negative. With nothing reversed, the sort falls through to the gain order and the table equals `most_gained` — again, no invented signal. |
+
+So on this index the three rankings are exercised by **unit tests with seeded
+data** (signed daily rows for `decaying`, a real peak-then-negative shape for
+`cooling`, a 400-star repo out-growing a 60,000-star one for `breakout`), not by
+live rows. What the live run *does* prove is the wiring: every sort reaches the
+CLI `choices` list, the page's sort select, both `_trend_export_rows` copies,
+and the `max_stars` param rides into the trend export URL.
 
 `cooling` reads the per-day rows out of the same `bulk_trend_windows` read that
 already loads them (the new `daily_by_id` out-param), so it costs the same one
@@ -194,7 +202,7 @@ because one ranking pass must cover every language in the index; it is the same
 one-pass cost rule as `/leaderboards` (cold 18s), pivoted rather than re-derived,
 and no cache was added for the same reason recorded in Phase 13.
 
-- Suite as shipped: **387 tests pass, 0 skipped/xfailed; 89.97% coverage**, `ruff check .` clean.
+- Suite as shipped: **391 tests pass, 0 skipped/xfailed; 90.15% coverage**, `ruff check .` clean.
 - Every new test was written before the change it covers and observed failing: the engine sorts and percentiles, the `min_gain` exemption for the momentum rankings, the `max_stars` ceiling, the percentile column, all three views (page shape, 400 behaviour, export parity, empty states), and the CLI table/JSON for all three new commands.
 - The percentile column is deliberately not offered on `/views/*`: those views already rank within one language or one direction, so a second rank-in-group column would repeat the row's own position.
 
