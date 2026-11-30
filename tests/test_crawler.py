@@ -344,7 +344,7 @@ def test_a_run_level_count_budget_bounds_the_planning_calls(monkeypatch, db, set
     assert all(sl.query for sl in slices)
 
 
-def test_a_resumed_run_keeps_the_steering_it_started_with(db, settings, monkeypatch):
+def test_unknown_profile_raises(db, settings):
     crawler = Crawler(settings, db, FakeClient())
     with pytest.raises(ValueError):
         crawler.plan_profile("does-not-exist")

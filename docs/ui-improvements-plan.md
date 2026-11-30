@@ -284,30 +284,75 @@ point `planner.compose_query` (planner.py:96‑108) and `Crawler.run`, so the
 to each new option: accepted by `plan_slices`, `plan_keyword`, `Crawler.run`,
 `cli.cmd_crawl`, `CrawlRequest`/`from_dict`, and the `/crawl` form.
 
-- [ ] 8.1 Frozen `CrawlOptions` in `crawler.py`: `min_stars`, `max_stars`,
+- [x] 8.1 Frozen `CrawlOptions` in `crawler.py`: `min_stars`, `max_stars`,
       `created_after`, `pushed_after`, `license`, `exclude_archived`,
       `max_pages_per_slice`, `slice_order`, `in_readme`, `include_forks`.
-      `Crawler.plan_profile` and `Crawler.run` read it instead of ad-hoc booleans.
-- [ ] 8.2 New qualifiers emitted **only** by `compose_query`: `pushed:>=DATE`
+      `Crawler.plan_profile` and `Crawler.run` read it instead of ad-hoc booleans,
+      and its `__post_init__` is the one owner of "is this steering legal": a
+      ceiling below the floor, a negative bound, a future date, a timestamp
+      instead of a date, an unknown order and a mistyped license key are refused
+      with the valid list rather than coerced (a mistyped license key matters
+      most — GitHub turns an unknown `license:` value into a search word, so the
+      crawl would silently return the wrong repos).
+- [x] 8.2 New qualifiers emitted **only** by `compose_query`: `pushed:>=DATE`
       (the `_window_qualifier` precedent at cli.py:36‑46), `created:>=DATE`,
-      `stars:<=N`, `license:X`, `archived:false`.
-- [ ] 8.3 `--order-by stars|updated|best-match` steering the REST call at
+      `stars:<=N`, `license:X`, `archived:false`, in that fixed order. Because
+      GitHub *unions* repeated qualifiers of the same kind instead of intersecting
+      them, the ceiling is folded into the single `stars:` clause and the recency
+      floor into the single `created:` clause — `stars:20..20000`, never
+      `stars:>=20 stars:<=20000`. `plan_slices` and `plan_keyword` accept and
+      forward all six new options, so the review rule at
+      `docs/review-fixes.md:118` holds for each of them, and the planner also
+      bounds itself: no star segment above the ceiling, no date split below the
+      floor.
+- [x] 8.3 `--order-by stars|updated|best-match` steering the REST call at
       crawler.py:313 (today hardcoded `stars`/`desc`); the GraphQL path documents
       that it has no sort knob and ignores it rather than silently differing.
-- [ ] 8.4 CLI `crawl` gains `--min-stars`, `--max-stars`, `--created-after`,
+      `best-match` now omits the `sort` parameter entirely — GitHub's own default,
+      and a different request from sorting by stars, which is why it is a value
+      rather than an alias. A test runs a GraphQL slice under `stars`, `updated`
+      and `best-match` and asserts the three produce byte-identical calls.
+- [x] 8.4 CLI `crawl` gains `--min-stars`, `--max-stars`, `--created-after`,
       `--pushed-after`, `--license`, `--exclude-archived`, `--order-by`,
       `--slice-cap`, `--sample N`, `--dry-run`; every flag has help text
       (`test_regressions.py:323 test_every_cli_option_has_help_text`).
-- [ ] 8.5 Web `/crawl` form gains the same controls, each bounded (floors clamped,
+      `--sample N` fills the `max_pages_per_slice` gap that had no CLI flag, and
+      `--slice-cap N` bounds the planner per keyword×language×variant query
+      (`--max-slices` stays a run-level, resumable cut). `--order-by` is
+      deliberately not an argparse `choices`, so an unknown value exits 1 with the
+      valid list instead of argparse's usage text.
+- [x] 8.5 Web `/crawl` form gains the same controls, each bounded (floors clamped,
       dates validated, unknown enum values rejected with the valid list) and
       round-tripped through `CrawlRequest`/`crawl_jobs.params` so a resumed job
-      keeps the steering it started with.
-- [ ] 8.6 Per-profile steering defaults on `CrawlProfile` (per-keyword weight used
+      keeps the steering it started with — every new field defaults, so a job row
+      written by an older build still rebuilds.
+- [x] 8.6 Per-profile steering defaults on `CrawlProfile` (per-keyword weight used
       to order/budget slices, a per-profile language budget) with
       `keyword_map_document()` still JSON-serializable.
-- [ ] 8.7 A run-level count budget (today `plan_profile` spends `max_count_calls=24`
+- [x] 8.7 A run-level count budget (today `plan_profile` spends `max_count_calls=24`
       per keyword×language×variant), with `--dry-run` reporting the projected call
       total before any request is made.
+
+8.3's one deliberate gap: the GraphQL path has no `sort` field, so a slice order
+is a REST-only knob. Rather than approximating it, `_run_graphql_slice` documents
+the reason and ignores the option, and `test_crawler.py` pins that both orders
+produce identical GraphQL calls. 8.4's second deliberate choice: `--dry-run` and
+`--plan-only` are now *request-free* — they compose the plan from the profile's
+keyword×language×variant matrix through a `DryRunClient` that fails any API call,
+print the steering, the composed queries, the slice cap and the projected
+count-call total, and behave identically with and without `--offline`. This
+replaces the old `--plan-only`, which spent live count calls and therefore failed
+outright in offline mode.
+
+Phase 15 is complete. Measured on the live index (29.6k repos, offline):
+`--dry-run`/`--plan-only` print the composed plan in 0.6–0.8s without a single
+request, the projected count-call total for the `ai` profile is 728 against the
+768-call budget (the four built-in profiles project 576–2,592 instead of the
+5,184 the old per-cell allowance could reach), and the `/crawl` steering fieldset
+renders 200 with every control present. Suite as shipped: **419 tests,
+0 skipped/xfailed, 90.90% coverage**, `ruff check .` clean. Live timings and the
+exact commands are in [`docs/live-validation.md`](live-validation.md) under
+Phase 15.
 
 ## Subtask 9 — Hugging Face models, datasets, spaces, and statistics (Phase 16)
 
