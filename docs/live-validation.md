@@ -17,6 +17,7 @@
 | 7 | Tests / scheduler / logging | 348 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
 | 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (348 tests, 89.54% coverage) |
 | 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (348 tests, 89.54% coverage) |
+| 14 | New rankings, percentile column, three views, CLI parity | `decaying`/`breakout`/`cooling` each rank a different set for the same window, the `max_stars` ceiling rides into the trend export, the language-percentile column appears on the page and in the CSV, and `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (386 tests, 89.97% coverage) |
 
 ## Phase 1 — links
 
@@ -136,6 +137,66 @@ Measured timings on the live index (SQLite read cache warm, no crawl running dur
 - The `leaderboards` CLI printed its grouped tables (14 category blocks, one table per period) against the same index, and `leaderboards --categories keywords --periods today,7d --top 5 --json` returned 100 rows that are byte-for-byte the `/export.json?leaderboards=1&categories=keywords&periods=today,7d&top=5` payload, with keys `category, period, rank, full_name, url, language, stars, gain, complete`.
 - The quick-pick chips were checked in the test suite (every preset's keyword slug/language/window resolves and renders 200), which is where they belong: on this live index `complete=1` filters everything out, so a hand-check of a preset's *result* row would have shown an empty table either way.
 - Suite as shipped: **348 tests pass, 0 skipped/xfailed; 89.54% coverage**, `ruff check .` clean.
+
+## Phase 14 — new rankings, percentile column, and three views (run 2026-11-30, offline)
+
+Offline checks against the live index (29,666 repos, `Settings(offline=True)`, same process). The suite stats come from the final Phase 14 verification run (386 tests, 89.97% coverage).
+
+### The three new rankings rank three different questions
+
+`trends --window 7d --sort <sort> --limit 5` on the live index:
+
+| Sort | Row 1 | 7d gain | What it answers |
+|---|---|---|---|
+| `decaying` | `zai-org/ChatGLM2-6B` | +1 | the smallest net movement — on this index **no repo has a negative 7-day gain**, so the ranking is honest about being empty of real losses rather than inventing one |
+| `breakout --max-stars 5000` | `togethercomputer/RedPajama-Data` | +0 | relative growth below the ceiling: the 4,999/4,997/4,993-star repos, never the 60,000-star ones |
+| `cooling` | `stablyai/orca` | +10,273 | daily rate peaked earlier in the window and has since turned negative — note the *overall* gain is the largest on the index, which is exactly the signal `most_gained` cannot express |
+
+`cooling` reads the per-day rows out of the same `bulk_trend_windows` read that
+already loads them (the new `daily_by_id` out-param), so it costs the same one
+connection per request; `test_get_trending_does_not_open_a_connection_per_repo`
+and `test_leaderboards_does_not_open_a_connection_per_repo` both still pass at
+their original connection counts.
+
+The percentile column populated for every ranked row; `export --trends --sort
+cooling --limit 3` emits `language_percentile` as column 10 with `100.0` for the
+top mover of each language.
+
+### The three views
+
+| Check | Status | Rows | Time |
+|---|---|---|---|
+| `/views/languages` | 200 | 15 languages, top-1 per language · per window | 40.4s cold, ~27s warm |
+| `/views/languages?periods=today,7d,30d,90d,365d&top=3` | 200 | 15 languages × 5 windows | 33.7s |
+| `/views/languages?periods=60d` | 400 — "Unknown view period: '60d'. Valid values: today, 7d, 30d, 90d, 365d" | — | 0.04s |
+| `/views/compare?window=7d&top=5` | 200 | 5 gainers (0 decliners: nothing lost stars) | 5.4s |
+| `/views/compare?window=60d` | 400 — same shape, `window` | — | 0.02s |
+| `/views/new` | 200 | 25 of the newest repos | 10.0s |
+| `/views/new?window=7d&limit=10` | 200 | 10 | 5.7s |
+| `/views/new?window=60d` | 400 — same shape, `window` | — | 0.03s |
+
+Both refusals answer in ~0.03s because no ranking runs before validation, and
+each lists the valid values rather than coercing to a default.
+
+`github-tool languages --periods today,7d,30d --top 3` printed the same matrix
+from the terminal: Python 9,682 repos indexed, TypeScript 4,446, Rust 1,281, Go
+1,099, JavaScript 16; `github-tool compare --window 7d --top 5 --min-stars 0`
+printed the gainers table (`stablyai/orca +10,273` first) with "No repos moved in
+this direction" for the decliners; `github-tool new --window 30d --limit 5` listed
+`erkamyaman/rust-anything` (created 2026-11-16, 11,533 stars) first. Tests pin
+that each command's `--json` is byte-for-byte the matching `/export.json` payload.
+
+Measured timings on the live index (SQLite read cache warm, no crawl running
+during the measurement): `/views/languages` 27–40s, `/views/compare` 5.4s,
+`/views/new` 10.0s, `/export.csv?view=languages` 5.1s, `/export.json?view=compare`
+5.1s, `/export.md?view=new` 11.8s. `/views/languages` is the expensive one
+because one ranking pass must cover every language in the index; it is the same
+one-pass cost rule as `/leaderboards` (cold 18s), pivoted rather than re-derived,
+and no cache was added for the same reason recorded in Phase 13.
+
+- Suite as shipped: **386 tests pass, 0 skipped/xfailed; 89.97% coverage**, `ruff check .` clean.
+- Every new test was written before the change it covers and observed failing: the engine sorts and percentiles, the `min_gain` exemption for the momentum rankings, the `max_stars` ceiling, the percentile column, all three views (page shape, 400 behaviour, export parity, empty states), and the CLI table/JSON for all three new commands.
+- The percentile column is deliberately not offered on `/views/*`: those views already rank within one language or one direction, so a second rank-in-group column would repeat the row's own position.
 
 ## Phase 9 — search parity and activity signal
 

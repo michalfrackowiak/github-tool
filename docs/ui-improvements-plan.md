@@ -216,31 +216,64 @@ Fifth reviewer pass; the ranking vocabulary stops at "most gained", which says
 nothing about repos losing stars, about small repos growing fast in relative
 terms, or about a repo's position inside its own language.
 
-- [ ] 7.1 `decaying` sort — rank by the largest *net star loss* over the selected
+- [x] 7.1 `decaying` sort — rank by the largest *net star loss* over the selected
       window, incomplete-data rows last. `star_daily.stars_gained` can be
       negative, so `gain(window)` is already signed; the work is the comparator
       in `_sorted_rows` plus a display convention that does not hardcode `+`
-      (`trends.html`, `cli.py` gain cells, `export._clean`).
-- [ ] 7.2 `breakout` sort — relative growth among repos **below** a star ceiling,
+      (`trends.html`, `cli.py` gain cells, `export._clean`). The display
+      convention landed as one shared `models.format_signed` plus a Jinja
+      `signed` filter, so the CLI, the templates, and the exports spell "+1,234"
+      and "-70" the same way; it also fixed the pre-existing "+-N" bug on
+      `/leaderboards`. One consequence the plan did not anticipate: the default
+      `min_gain` floor of 0 deletes every row `decaying` exists to show, so the
+      floor is now exempt for the momentum rankings (`decaying`, `cooling`) and
+      pinned by tests.
+- [x] 7.2 `breakout` sort — relative growth among repos **below** a star ceiling,
       so a 400-star repo growing 30% outranks a 60,000-star repo growing 1%.
       Distinct from `new_rising` (absolute gain), `fastest_growth` (all sizes),
       and `hot_new` (creation age only): the differentiator is relative measure
-      + a new `max_stars` param threaded into `get_trending`.
-- [ ] 7.3 `cooling` sort — repos whose daily gain peaked earlier in the window and
+      + a new `max_stars` param threaded into `get_trending`. It is a candidate
+      filter rather than a post-rank cap, so it narrows the pool (and therefore
+      every other sort) instead of silently ranking a different set; the CLI flag,
+      the web control, and the trend export all carry it, and an unset ceiling is
+      not advertised in the export URLs.
+- [x] 7.3 `cooling` sort — repos whose daily gain peaked earlier in the window and
       has since turned negative (momentum reversed *inside* the window). Derived
-      from `star_daily` rows already loaded; `None` for incomplete windows, so
-      partial windows never launder into a plausible number.
-- [ ] 7.4 Percentile column — each row's rank inside its own language for the
-      selected sort, on `/trends` and in both export builders.
-- [ ] 7.5 `/views/languages` — language × window matrix of the top mover per
+      from `star_daily` rows already loaded (they leave `bulk_trend_windows`
+      through a new `daily_by_id` out-param, so the one-pass-per-request rule
+      holds); `None` for incomplete windows, for a window shorter than two days,
+      and for a repo that never rose, so partial windows never launder into a
+      plausible number. A missing day is a zero-gain day, as `star_series` does.
+- [x] 7.4 Percentile column — each row's rank inside its own language for the
+      selected sort, on `/trends` and in both export builders (`language_percentile`,
+      same key order in both copies, pinned by `TREND_COLUMNS` and a page-vs-export
+      test). Computed over the whole ranked pool before `limit`, so the number does
+      not move when the page size changes.
+- [x] 7.5 `/views/languages` — language × window matrix of the top mover per
       language, from one candidate pool and one `bulk_trend_windows` call, then
-      in-memory slicing (the `leaderboards()` cost rule reused, not re-derived).
-- [ ] 7.6 `/views/compare` (top gainers beside top decliners for one window) and
-      `/views/new` (repos created inside the window ranked by stars).
-- [ ] 7.7 CLI parity: every new sort is a `trends --sort` value, every new view a
-      reachable command/flag, and every new column lands in **both**
-      `_trend_export_rows` copies (`web/app.py` and `cli.py`) with a test that the
-      page and its export agree.
+      in-memory slicing (the `leaderboards()` cost rule reused, not re-derived):
+      the page pivots `leaderboards(category="language")`, and a test pins that
+      its rows, order, and pool sizes are exactly the boards' ones.
+- [x] 7.6 `/views/compare` (top gainers beside top decliners for one window) and
+      `/views/new` (repos created inside the window ranked by stars). Both
+      compare sides come from a single `_trend_pool()` call; each side is
+      restricted to repos that really moved in that direction so the two headings
+      are true. `new` needs no star history at all, and an undated repo is left
+      out rather than guessed into the window.
+- [x] 7.7 CLI parity: every new sort is a `trends --sort` value (choices now come
+      from the engine's `SORTS` tuple, so a ranking cannot exist in one place and
+      not the other), every new view a reachable command (`languages`, `compare`,
+      `new`), and every new column lands in **both** `_trend_export_rows` copies
+      (`web/app.py` and `cli.py`) with a test that the page and its export agree —
+      including `--json` equality for all three new views.
+
+All seven items are done on `feat/rankings-round-1`. Measured on the live index
+(29.6k repos, offline): `decaying`, `breakout`, and `cooling` each rank a
+different set of repos for the same window, the percentile column is populated
+for every ranked row, and all three views render with 200 while an unknown
+window or period is a 400. Suite as shipped: **386 tests, 0 skipped/xfailed,
+89.97% coverage**, `ruff check .` clean. Live timings and the exact commands are
+in [`docs/live-validation.md`](live-validation.md) under Phase 14.
 
 ## Subtask 8 — Crawler configuration and steering (Phase 15)
 
