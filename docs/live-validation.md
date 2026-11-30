@@ -18,7 +18,7 @@
 | 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (348 tests, 89.54% coverage) |
 | 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (348 tests, 89.54% coverage) |
 | 14 | New rankings, percentile column, three views, CLI parity | the three new sorts are wired end to end (engine → CLI → page → both export copies) and pinned by unit tests with seeded signed/reversing data; on the live index the data behind them does not exist yet (0 negative 7-day gains, 0 repos with star history below a 5,000-star ceiling, 0 momentum reversals), so the pages honestly render empty instead of inventing signal; the language-percentile column appears on the page and in the CSV; `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (391 tests, 90.15% coverage) |
-| 15 | Crawler configuration and steering | every new qualifier is emitted by `compose_query` alone and pinned by exact-string tests; `--dry-run`/`--plan-only` compose the plan with **zero** requests (proved by the `DryRunClient` seam and by `--offline` accepting either flag), the count-call budget is respected, a resume keeps the composed queries it started with, and the `/crawl` steering fieldset renders 200 offline against the live index while `POST /crawl` still refuses offline with 503 (419 tests, 90.90% coverage) |
+| 15 | Crawler configuration and steering | every new qualifier is emitted by `compose_query` alone and pinned by exact-string tests; `--dry-run`/`--plan-only` compose the plan with **zero** requests (proved by the `DryRunClient` seam and by `--offline` accepting either flag), the count-call budget is respected, a resume keeps the composed queries it started with, and the `/crawl` steering fieldset renders 200 offline against the live index while `POST /crawl` still refuses offline with 503 (420 tests, 90.90% coverage) |
 
 ## Phase 1 — links
 
@@ -297,7 +297,7 @@ asserts a real over-cap run spends exactly the projection.
   `crawl --profile ai --dry-run …` 0.57s, `crawl --profile ai --plan-only --slice-cap 3`
   0.77s, `crawl --profile systems --plan-only` 0.59s. The previews are pure planning,
   so their cost is the DB open plus the keyword map, not the network.
-- Suite as shipped: **419 tests pass, 0 skipped/xfailed; 90.90% coverage**, `ruff check .` clean.
+- Suite as shipped: **420 tests pass, 0 skipped/xfailed; 90.90% coverage**, `ruff check .` clean.
 - Every new test was written before the change it covers and observed failing: the exact
   composed strings for all five new qualifiers, the fold-the-ceiling/fold-the-floor
   rule, the planner's own bounds, the forwarding through `plan_slices`/`plan_keyword`,
