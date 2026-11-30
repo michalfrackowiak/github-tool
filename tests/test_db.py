@@ -323,7 +323,9 @@ def test_initialize_upgrades_schema_version_and_adds_phase11_tables(tmp_path):
             "SELECT value FROM schema_meta WHERE key='version'"
         ).fetchone()[0]
     assert {"search_history", "crawl_jobs"} <= tables
-    assert version == "2"
+    assert int(version) == SCHEMA_VERSION == 3
+    # Phase 16 rides along in the same additive upgrade.
+    assert {"hf_repos", "hf_repo_keywords", "hf_daily"} <= tables
 
 
 def test_stale_crawl_job_is_released_and_run_lookup_is_time_bounded(db):

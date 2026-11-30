@@ -9,10 +9,10 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from .models import Repo, StarDay, utc_today
+from .models import HFDay, HFRepo, Repo, StarDay, utc_today
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Repo columns needed to rank and list repositories. Excludes the README text,
 # which listing/ranking paths never read, so those queries stay cheap.
@@ -189,6 +189,88 @@ CREATE TABLE IF NOT EXISTS hw_requirements (
     confidence TEXT NOT NULL,
     seen_at TEXT NOT NULL
 );
+
+-- ------------------------------------------------------ Phase 16: Hugging Face
+-- The Hub equivalent of repos/star_daily. ``hf_repos`` is keyed by the TEXT
+-- ``owner/name`` id the Hub uses (there is no numeric id), which is also why the
+-- FTS table mirrors it by rowid rather than by id.
+CREATE TABLE IF NOT EXISTS hf_repos (
+    repo_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    author TEXT,
+    likes INTEGER NOT NULL DEFAULT 0,
+    -- 0 for spaces: the Hub reports no download count for a space. The per-kind
+    -- column sets (github_tool.export) omit the column rather than print a 0.
+    downloads INTEGER NOT NULL DEFAULT 0,
+    trending_score REAL,
+    pipeline_tag TEXT,
+    library_name TEXT,
+    sdk TEXT,
+    tags TEXT NOT NULL DEFAULT '[]',
+    description TEXT,
+    gated TEXT,
+    private INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT,
+    last_modified TEXT,
+    github_full_name TEXT,
+    fetched_at TEXT,
+    -- One row per (id, kind): the same owner/name can be a model and a dataset,
+    -- and those are two different repos with two different counter histories.
+    PRIMARY KEY (repo_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_hf_repos_kind ON hf_repos(kind);
+CREATE INDEX IF NOT EXISTS idx_hf_repos_likes ON hf_repos(likes DESC);
+CREATE INDEX IF NOT EXISTS idx_hf_repos_pipeline ON hf_repos(pipeline_tag);
+CREATE INDEX IF NOT EXISTS idx_hf_repos_github ON hf_repos(github_full_name);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS hf_fts USING fts5(
+    repo_id,
+    description,
+    tags,
+    content='hf_repos',
+    content_rowid='rowid',
+    tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS hf_ai AFTER INSERT ON hf_repos BEGIN
+    INSERT INTO hf_fts(rowid, repo_id, description, tags)
+    VALUES (new.rowid, new.repo_id, new.description, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS hf_ad AFTER DELETE ON hf_repos BEGIN
+    INSERT INTO hf_fts(hf_fts, rowid, repo_id, description, tags)
+    VALUES ('delete', old.rowid, old.repo_id, old.description, old.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS hf_au AFTER UPDATE ON hf_repos BEGIN
+    INSERT INTO hf_fts(hf_fts, rowid, repo_id, description, tags)
+    VALUES ('delete', old.rowid, old.repo_id, old.description, old.tags);
+    INSERT INTO hf_fts(rowid, repo_id, description, tags)
+    VALUES (new.rowid, new.repo_id, new.description, new.tags);
+END;
+
+-- Crawled-keyword membership, mirroring repo_keywords (composite primary key).
+-- The composite foreign key mirrors hf_repos' own key, so a keyword link can
+-- name a model and a dataset that happen to share an owner/name.
+CREATE TABLE IF NOT EXISTS hf_repo_keywords (
+    repo_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    keyword TEXT NOT NULL,
+    PRIMARY KEY (repo_id, kind, keyword),
+    FOREIGN KEY (repo_id, kind) REFERENCES hf_repos(repo_id, kind) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_hf_repo_keywords_keyword ON hf_repo_keywords(keyword);
+
+-- One row per repo per day per counter. Unlike star_daily (which stores a daily
+-- *gain*, because GitHub's star-history endpoint reports gains), the Hub only
+-- exposes cumulative counters, so a row holds the value observed that day and a
+-- window gain is a difference. Composite key makes a re-snapshot idempotent.
+CREATE TABLE IF NOT EXISTS hf_daily (
+    repo_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    counter TEXT NOT NULL,
+    day TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (repo_id, kind, counter, day)
+);
+CREATE INDEX IF NOT EXISTS idx_hf_daily_series ON hf_daily(repo_id, counter, day DESC);
 """
 
 
@@ -235,6 +317,52 @@ def _windows_from_rows(
             continue
         snapped = snapshot_gain(days)
         out[days] = (snapped, True) if snapped is not None else (0, False)
+    return out
+
+
+def _hf_windows_from_rows(
+    daily: Sequence[tuple[date, int]],
+    windows: Sequence[int],
+    today: date,
+    created: date | None,
+) -> dict[int, tuple[int, bool]]:
+    """Window gains for one HF counter series, plus completeness.
+
+    ``hf_daily`` holds cumulative counter values (the only thing the Hub
+    reports), not daily gains, so the window is a close-to-close difference and
+    the completeness rule is ``Database.snapshot_gain``'s rather than
+    ``trends.star_gain``'s: both ends must be bracketed by a stored row within
+    two days, or the repo must have been created inside the window, because then
+    all of its history fits. A series with no baseline row — a repo's first week
+    of snapshots, say — is *not* a complete window, however many days it holds.
+
+    When the bracket is missing, the gain reported is the change across the days
+    actually stored, never across an assumed baseline: a partial window must not
+    be laundered into a plausible number, which is the invariant the whole
+    Phase 16 window math exists to keep.
+    """
+
+    out: dict[int, tuple[int, bool]] = {}
+    for days in windows:
+        since = today - timedelta(days=days)
+        if not daily:
+            out[days] = (0, False)
+            continue
+        latest_day, latest_value = daily[-1]
+        at_or_before = [(d, v) for d, v in daily if d <= since]
+        bracketed = bool(at_or_before)
+        if bracketed:
+            baseline_day, baseline_value = at_or_before[-1]
+            bracketed = (since - baseline_day).days <= 2 and (today - latest_day).days <= 2
+        in_window = [(d, v) for d, v in daily if since < d <= today]
+        if bracketed:
+            total = latest_value - baseline_value  # type: ignore[possibly-undefined]
+        elif in_window:
+            total = in_window[-1][1] - in_window[0][1]
+        else:
+            total = 0
+        complete = bracketed or (created is not None and created >= since)
+        out[days] = (total, complete)
     return out
 
 
@@ -314,6 +442,23 @@ class Database:
         for name, ddl in slice_additions.items():
             if name not in slice_columns:
                 conn.execute(f"ALTER TABLE crawl_slices ADD COLUMN {name} {ddl}")
+        # Phase 16: additive only, same rule. A database written by a build that
+        # already had the HF tables gains any column added since; one written
+        # before them gets the whole set created by ``SCHEMA`` above.
+        hf_repo_columns = {row[1] for row in conn.execute("PRAGMA table_info(hf_repos)").fetchall()}
+        hf_repo_additions = {
+            "author": "TEXT",
+            "sdk": "TEXT",
+            "description": "TEXT",
+            "gated": "TEXT",
+            "created_at": "TEXT",
+            "last_modified": "TEXT",
+            "github_full_name": "TEXT",
+            "fetched_at": "TEXT",
+        }
+        for name, ddl in hf_repo_additions.items():
+            if name not in hf_repo_columns:
+                conn.execute(f"ALTER TABLE hf_repos ADD COLUMN {name} {ddl}")
 
     # ------------------------------------------------------------------ repos
     def upsert_repo(self, repo: Repo, keyword: str | None = None) -> bool:
@@ -641,6 +786,476 @@ class Database:
                 "INSERT OR IGNORE INTO repo_keywords(repo_id, keyword) VALUES(?, ?)",
                 [(repo_id, k) for k in keywords],
             )
+
+    # ---------------------------------------------------------- Hugging Face
+    def upsert_hf_repo(self, repo: HFRepo, keyword: str | None = None) -> bool:
+        """Store one indexed HF repo; returns whether it was newly inserted.
+
+        Idempotent by ``repo_id``: a re-listing updates the same row instead of
+        appending a second one, which is what makes ``hf snapshot`` a no-op the
+        second time it runs on the same day.
+        """
+        with self.connect() as conn:
+            inserted = self._upsert_hf_repo(conn, repo, keyword)
+        return inserted
+
+    @staticmethod
+    def _upsert_hf_repo(conn: sqlite3.Connection, repo: HFRepo, keyword: str | None = None) -> bool:
+        existed = conn.execute(
+            "SELECT 1 FROM hf_repos WHERE repo_id=? AND kind=?", (repo.repo_id, repo.kind)
+        ).fetchone() is not None
+        conn.execute(
+            """
+            INSERT INTO hf_repos (repo_id, kind, author, likes, downloads, trending_score,
+                                  pipeline_tag, library_name, sdk, tags, description, gated,
+                                  private, created_at, last_modified, github_full_name, fetched_at)
+            VALUES (:repo_id, :kind, :author, :likes, :downloads, :trending_score,
+                    :pipeline_tag, :library_name, :sdk, :tags, :description, :gated,
+                    :private, :created_at, :last_modified, :github_full_name, :fetched_at)
+            ON CONFLICT(repo_id, kind) DO UPDATE SET
+                author=excluded.author,
+                likes=excluded.likes,
+                downloads=excluded.downloads,
+                trending_score=excluded.trending_score,
+                pipeline_tag=excluded.pipeline_tag,
+                library_name=excluded.library_name,
+                sdk=excluded.sdk,
+                tags=excluded.tags,
+                description=excluded.description,
+                gated=excluded.gated,
+                private=excluded.private,
+                created_at=excluded.created_at,
+                last_modified=excluded.last_modified,
+                github_full_name=COALESCE(excluded.github_full_name, hf_repos.github_full_name),
+                fetched_at=excluded.fetched_at
+            """,
+            {
+                "repo_id": repo.repo_id,
+                "kind": repo.kind,
+                "author": repo.author,
+                "likes": repo.likes,
+                # 0 when the Hub reports no download count for the kind (a space):
+            # the column is NOT NULL, and the per-kind column sets and the HF
+            # daily series both omit it rather than show a fabricated 0.
+            "downloads": repo.downloads or 0,
+                "trending_score": repo.trending_score,
+                "pipeline_tag": repo.pipeline_tag,
+                "library_name": repo.library_name,
+                "sdk": repo.sdk,
+                "tags": json.dumps(repo.tags or []),
+                "description": repo.description,
+                "gated": repo.gated,
+                "private": int(repo.private),
+                "created_at": repo.created_at,
+                "last_modified": repo.last_modified,
+                # A link is only ever written by the explicit card-link path, so a
+                # plain listing upsert must never wipe one.
+                "github_full_name": repo.github_full_name or None,
+                "fetched_at": _iso_now(),
+            },
+        )
+        if keyword:
+            conn.execute(
+                "INSERT OR IGNORE INTO hf_repo_keywords(repo_id, kind, keyword) VALUES(?, ?, ?)",
+                (repo.repo_id, repo.kind, keyword),
+            )
+        return not existed
+
+    @staticmethod
+    def _row_to_hf_repo(row: sqlite3.Row) -> HFRepo:
+        try:
+            tags = json.loads(row["tags"] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            tags = []
+        return HFRepo(
+            repo_id=row["repo_id"],
+            kind=row["kind"],
+            author=row["author"],
+            likes=int(row["likes"] or 0),
+            downloads=int(row["downloads"] or 0),
+            trending_score=row["trending_score"],
+            pipeline_tag=row["pipeline_tag"],
+            library_name=row["library_name"],
+            sdk=row["sdk"],
+            tags=tags,
+            description=row["description"],
+            gated=row["gated"],
+            private=bool(row["private"]),
+            created_at=row["created_at"],
+            last_modified=row["last_modified"],
+            github_full_name=row["github_full_name"],
+        )
+
+    def get_hf_repo(self, repo_id: str, kind: str | None = None) -> HFRepo | None:
+        """One indexed repo, or None. ``kind`` disambiguates a shared owner/name."""
+        sql = "SELECT * FROM hf_repos WHERE repo_id=?"
+        params: list[Any] = [str(repo_id)]
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        with self.connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return self._row_to_hf_repo(row) if row else None
+
+    def get_hf_repos(self, repo_ids: Sequence[str], kind: str | None = None) -> list[HFRepo]:
+        """Every indexed row for these ids, in the requested order.
+
+        Ids are looked up in batches so a long explicit list stays one statement
+        per batch, and an id that is not indexed is skipped rather than guessed
+        at. With ``kind`` the lookup is scoped to that kind, so a snapshot aimed
+        at models never touches a dataset that happens to share the owner/name.
+        """
+        wanted = list(dict.fromkeys(str(rid) for rid in repo_ids))
+        if not wanted:
+            return []
+        found: dict[tuple[str, str], HFRepo] = {}
+        with self.connect() as conn:
+            for start in range(0, len(wanted), 400):
+                chunk = wanted[start : start + 400]
+                marks = ",".join("?" for _ in chunk)
+                sql = f"SELECT * FROM hf_repos WHERE repo_id IN ({marks})"
+                params: list[Any] = list(chunk)
+                if kind is not None:
+                    sql += " AND kind=?"
+                    params.append(kind)
+                for row in conn.execute(sql, params):
+                    repo = self._row_to_hf_repo(row)
+                    found[(repo.repo_id, repo.kind)] = repo
+        if kind is not None:
+            return [found[(rid, kind)] for rid in wanted if (rid, kind) in found]
+        ordered: list[HFRepo] = []
+        for rid in wanted:
+            for (found_id, _found_kind), repo in found.items():
+                if found_id == rid:
+                    ordered.append(repo)
+        return ordered
+
+    def list_hf_repos(
+        self,
+        kind: str | None = None,
+        *,
+        pipeline_tag: str | None = None,
+        library_name: str | None = None,
+        sdk: str | None = None,
+        gated_only: bool = False,
+        min_likes: int = 0,
+        keyword: str | None = None,
+        limit: int = 100,
+    ) -> list[HFRepo]:
+        """Indexed repos, most-liked first, with the browse filters.
+
+        One statement for the candidate pool: the ranking engine calls this once
+        per request and then slices in memory, the same shape as ``list_repos``.
+        """
+        clauses = ["likes >= ?"]
+        params: list[Any] = [min_likes]
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if pipeline_tag:
+            clauses.append("pipeline_tag = ?")
+            params.append(pipeline_tag)
+        if library_name:
+            clauses.append("library_name = ?")
+            params.append(library_name)
+        if sdk:
+            clauses.append("sdk = ?")
+            params.append(sdk)
+        if gated_only:
+            clauses.append("gated IS NOT NULL")
+        if keyword:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM hf_repo_keywords hk "
+                "WHERE hk.repo_id = hf_repos.repo_id AND hk.keyword = ?)"
+            )
+            params.append(keyword)
+        params.append(limit)
+        sql = (
+            f"SELECT * FROM hf_repos WHERE {' AND '.join(clauses)} "
+            "ORDER BY likes DESC, repo_id LIMIT ?"
+        )
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_hf_repo(row) for row in rows]
+
+    def count_hf_repos(self, kind: str | None = None) -> int:
+        sql = "SELECT COUNT(*) FROM hf_repos"
+        params: list[Any] = []
+        if kind:
+            sql += " WHERE kind=?"
+            params.append(kind)
+        with self.connect() as conn:
+            return int(conn.execute(sql, params).fetchone()[0])
+
+    def hf_counts_by_kind(self) -> dict[str, int]:
+        """Row count per kind, for the index overview card."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT kind, COUNT(*) n FROM hf_repos GROUP BY kind"
+            ).fetchall()
+        return {row["kind"]: int(row["n"]) for row in rows}
+
+    def delete_hf_repo(self, repo_id: str, kind: str | None = None) -> bool:
+        sql = "DELETE FROM hf_repos WHERE repo_id=?"
+        params: list[Any] = [str(repo_id)]
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        with self.connect() as conn:
+            cur = conn.execute(sql, params)
+        return cur.rowcount > 0
+
+    def set_hf_keywords(self, repo_id: str, kind: str, keywords: Iterable[str]) -> None:
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO hf_repo_keywords(repo_id, kind, keyword) VALUES(?, ?, ?)",
+                [(repo_id, kind, keyword) for keyword in keywords],
+            )
+
+    def hf_keyword_membership(self) -> dict[tuple[str, str], list[str]]:
+        """Every (repo, keyword) pair in one query, keyed by (repo_id, kind)."""
+        members: dict[tuple[str, str], list[str]] = {}
+        with self.connect() as conn:
+            for row in conn.execute("SELECT repo_id, kind, keyword FROM hf_repo_keywords"):
+                members.setdefault((str(row["repo_id"]), str(row["kind"])), []).append(
+                    row["keyword"]
+                )
+        return members
+
+    @staticmethod
+    def _fts_query(query: str) -> str:
+        terms = [t for t in query.replace('"', " ").split() if t]
+        return " ".join(f'"{t.replace(chr(34), chr(34) * 2)}"' for t in terms)
+
+    def search_hf_fts(self, query: str, limit: int = 50) -> list[HFRepo]:
+        """Indexed HF repos whose id, description, or tags match every term."""
+        match = self._fts_query(query)
+        if not match:
+            return []
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.* FROM hf_fts f
+                JOIN hf_repos r ON r.rowid = f.rowid
+                WHERE hf_fts MATCH ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (match, limit),
+            ).fetchall()
+        return [self._row_to_hf_repo(row) for row in rows]
+
+    def link_hf_repo_github(self, repo_id: str, github_full_name: str, kind: str | None = None) -> bool:
+        """Record the explicit GitHub link for an HF repo.
+
+        The caller extracted ``github_full_name`` from a model card, so this is a
+        store-and-forget write: nothing here invents a link, and a name that
+        matches no indexed GitHub repo is still stored (the page then says the
+        mirror is not indexed, which is the truth).
+        """
+        sql = "UPDATE hf_repos SET github_full_name=? WHERE repo_id=?"
+        params: list[Any] = [github_full_name, str(repo_id)]
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        with self.connect() as conn:
+            cur = conn.execute(sql, params)
+        return cur.rowcount > 0
+
+    def hf_repos_for_github(self, github_full_name: str) -> list[HFRepo]:
+        """HF repos that declare this GitHub repo, most-liked first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM hf_repos WHERE LOWER(github_full_name)=LOWER(?) "
+                "ORDER BY likes DESC",
+                (str(github_full_name),),
+            ).fetchall()
+        return [self._row_to_hf_repo(row) for row in rows]
+
+    # ------------------------------------------------------- HF counter history
+    def save_hf_daily(
+        self,
+        repo_id: str,
+        kind: str,
+        counter: str,
+        day: date,
+        value: int,
+    ) -> None:
+        """Store (or overwrite) one counter observation for one day."""
+        with self.connect() as conn:
+            self._save_hf_daily(conn, repo_id, kind, counter, day, value)
+
+    def _save_hf_daily(
+        self,
+        conn: sqlite3.Connection,
+        repo_id: str,
+        kind: str,
+        counter: str,
+        day: date,
+        value: int,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO hf_daily(repo_id, kind, counter, day, value) VALUES(?, ?, ?, ?, ?) "
+            "ON CONFLICT(repo_id, kind, counter, day) DO UPDATE SET value=excluded.value",
+            (repo_id, kind, counter, day.isoformat(), int(value)),
+        )
+
+    def save_hf_counters(
+        self,
+        repo_id: str,
+        kind: str,
+        counters: Mapping[str, int],
+        day: date,
+    ) -> None:
+        """Store every counter for one repo in a single connection."""
+        if not counters:
+            return
+        with self.connect() as conn:
+            for counter, value in counters.items():
+                self._save_hf_daily(conn, repo_id, kind, counter, day, int(value))
+
+    def hf_daily_rows(
+        self,
+        repo_id: str,
+        counter: str,
+        days: int,
+        today: date | None = None,
+    ) -> list[HFDay]:
+        """The stored ``(day, value)`` series inside the inclusive window."""
+        today = today or utc_today()
+        since = today - timedelta(days=max(days - 1, 0))
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT day, value FROM hf_daily "
+                "WHERE repo_id=? AND counter=? AND day>=? AND day<=? ORDER BY day",
+                (repo_id, counter, since.isoformat(), today.isoformat()),
+            ).fetchall()
+        return [HFDay(date.fromisoformat(row["day"]), int(row["value"])) for row in rows]
+
+    def hf_daily_day_span(self, today: date | None = None) -> list[date]:
+        """Every day any counter was snapshotted, oldest first.
+
+        One statement for the index overview: "the newest snapshot is from X"
+        needs to know the newest stored day across all repos, not just one.
+        """
+        today = today or utc_today()
+        cutoff = today - timedelta(days=365)
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT day FROM hf_daily WHERE day>=? AND day<=? ORDER BY day",
+                (cutoff.isoformat(), today.isoformat()),
+            ).fetchall()
+        return [date.fromisoformat(row["day"]) for row in rows]
+
+    def hf_daily_day_count(self, repo_id: str, counter: str, days: int, today: date | None = None) -> int:
+        """How many of the window's days are actually stored.
+
+        Shown on the detail page next to the history, so a partial window is
+        stated as a number of days rather than presented as full coverage.
+        """
+        today = today or utc_today()
+        since = today - timedelta(days=max(days - 1, 0))
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) n FROM hf_daily "
+                "WHERE repo_id=? AND counter=? AND day>=? AND day<=?",
+                (repo_id, counter, since.isoformat(), today.isoformat()),
+            ).fetchone()
+        return int(row["n"])
+
+    def hf_windows(
+        self,
+        repo_id: str,
+        counters: Sequence[str] | str,
+        windows: Sequence[int],
+        today: date | None = None,
+        created: date | None = None,
+    ) -> dict[str, dict[int, tuple[int, bool]]]:
+        """All window gains for one repo's counters, from one connection.
+
+        ``created`` is the repo's creation *date* (parsed by the caller from the
+        stored ISO stamp): a repo born inside the window has all the history the
+        window can hold, which is the same exemption ``trends.star_gain`` grants.
+        """
+        today = today or utc_today()
+        wanted_counters = [counters] if isinstance(counters, str) else [str(c) for c in counters]
+        wanted_windows = list(dict.fromkeys(int(w) for w in windows))
+        if not wanted_counters or not wanted_windows:
+            return {}
+        earliest = today - timedelta(days=max(max(wanted_windows) - 1, 0) + 2)
+        series: dict[str, list[tuple[date, int]]] = {counter: [] for counter in wanted_counters}
+        with self.connect() as conn:
+            marks = ",".join("?" for _ in wanted_counters)
+            for row in conn.execute(
+                f"SELECT counter, day, value FROM hf_daily "
+                f"WHERE repo_id=? AND counter IN ({marks}) AND day>=? AND day<=? "
+                f"ORDER BY counter, day",
+                (repo_id, *wanted_counters, earliest.isoformat(), today.isoformat()),
+            ):
+                series[str(row["counter"])].append(
+                    (date.fromisoformat(row["day"]), int(row["value"]))
+                )
+        return {
+            counter: _hf_windows_from_rows(series[counter], wanted_windows, today, created)
+            for counter in wanted_counters
+        }
+
+    def bulk_hf_windows(
+        self,
+        repo_ids: Sequence[str],
+        *,
+        counters: Sequence[str],
+        windows: Sequence[int],
+        today: date | None = None,
+        created_by_id: Mapping[str, date | None] | None = None,
+    ) -> dict[str, dict[str, dict[int, tuple[int, bool]]]]:
+        """Window gains for many repos and counters using a single connection.
+
+        The HF equivalent of ``bulk_trend_windows``: the ranking engine calls
+        this once per request with the whole candidate pool, so a page never
+        opens one connection per repo. Repos are read in batches so SQLite's
+        variable limit is never approached.
+        """
+        today = today or utc_today()
+        ids = list(dict.fromkeys(str(i) for i in repo_ids))
+        wanted_counters = [str(c) for c in counters]
+        wanted_windows = list(dict.fromkeys(int(w) for w in windows))
+        if not ids or not wanted_counters or not wanted_windows:
+            return {}
+        # Two days of slack beyond the longest window: the newest row *before* a window
+# opens is its baseline, so the read has to reach that far back.
+        earliest = (today - timedelta(days=max(max(wanted_windows) - 1, 0) + 2)).isoformat()
+        through = today.isoformat()
+        daily: dict[tuple[str, str], list[tuple[date, int]]] = {
+            (repo_id, counter): [] for repo_id in ids for counter in wanted_counters
+        }
+        created_by_id = created_by_id or {}
+        with self.connect() as conn:
+            for start in range(0, len(ids), 400):
+                chunk = ids[start : start + 400]
+                marks = ",".join("?" for _ in chunk)
+                counter_marks = ",".join("?" for _ in wanted_counters)
+                for row in conn.execute(
+                    f"SELECT repo_id, counter, day, value FROM hf_daily "
+                    f"WHERE repo_id IN ({marks}) AND counter IN ({counter_marks}) "
+                    f"AND day>=? AND day<=? ORDER BY repo_id, counter, day",
+                    (*chunk, *wanted_counters, earliest, through),
+                ):
+                    key = (str(row["repo_id"]), str(row["counter"]))
+                    if key in daily:
+                        daily[key].append((date.fromisoformat(row["day"]), int(row["value"])))
+        return {
+            repo_id: {
+                counter: _hf_windows_from_rows(
+                    daily[(repo_id, counter)],
+                    wanted_windows,
+                    today,
+                    (created_by_id or {}).get(repo_id),
+                )
+                for counter in wanted_counters
+            }
+            for repo_id in ids
+        }
 
     # --------------------------------------------------------------- star data
     def save_star_days(self, repo_id: int, days: Iterable[StarDay]) -> None:
