@@ -1133,7 +1133,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
 
     @app.get("/trends", response_class=HTMLResponse)
     def trends_page(request: Request) -> HTMLResponse:
-        from ..trends import get_trending
+        from ..trends import SORTS, get_trending
 
         window_key = request.query_params.get("window", "7d")
         if window_key not in WINDOW_DAYS:
@@ -1153,9 +1153,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             )
         window = WINDOW_DAYS[window_key]
         sort = request.query_params.get("sort", "most_gained")
-        # An unknown sort is refused by the engine's ValueError below rather
-        # than coerced, so a ranking the select does not offer cannot be
-        # silently produced as "most gained".
+        if sort not in SORTS:
+            # The same rule for the ranking itself: a sort the select does not
+            # offer would be answered as "most gained" while the URL claimed
+            # otherwise, so list the valid values instead.
+            return _invalid_choice(
+                request, kind="trend", param="sort", unknown=[sort], valid=SORTS
+            )
         language = request.query_params.get("language") or None
         min_stars = _int_param(request, "min_stars", 50, 0)
         max_stars = _optional_int_param(request, "max_stars")

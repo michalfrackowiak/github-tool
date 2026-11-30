@@ -271,7 +271,7 @@ All seven items are done on `feat/rankings-round-1`. Measured on the live index
 (29.6k repos, offline): `decaying`, `breakout`, and `cooling` each rank a
 different set of repos for the same window, the percentile column is populated
 for every ranked row, and all three views render with 200 while an unknown
-window or period is a 400. Suite as shipped: **386 tests, 0 skipped/xfailed,
+window or period is a 400. Suite as shipped: **387 tests, 0 skipped/xfailed,
 89.97% coverage**, `ruff check .` clean. Live timings and the exact commands are
 in [`docs/live-validation.md`](live-validation.md) under Phase 14.
 

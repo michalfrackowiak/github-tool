@@ -1851,6 +1851,22 @@ def _seed_phase14(db, make_repo):
     return python_top, python_second, rust, loser, newborn
 
 
+def test_trends_page_refuses_an_unknown_sort_instead_of_coercing(web):
+    """Same rule as the window refusal: a ranking the select cannot produce is
+    a 400 listing the valid values, never a silently different ranking."""
+    client = web(client=FakeClient())
+
+    response = client.get("/trends?window=7d&sort=sideways")
+
+    assert response.status_code == 400
+    text = _plain_text(response.text)
+    assert "Unknown trend sort" in text
+    # The refusal names the value it refused (the repr quotes are escaped).
+    assert "sideways" in text
+    for sort in ("most_gained", "decaying", "breakout", "cooling", "fastest_growth"):
+        assert sort in text
+
+
 def test_trends_page_offers_the_new_sorts_with_explanations(web, db, make_repo):
     client = web(client=FakeClient())
     response = client.get("/trends?window=7d")

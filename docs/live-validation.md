@@ -17,7 +17,7 @@
 | 7 | Tests / scheduler / logging | 348 pytest tests pass; scheduler snippets render; `httpx` noise suppressed and token redaction active |
 | 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (348 tests, 89.54% coverage) |
 | 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (348 tests, 89.54% coverage) |
-| 14 | New rankings, percentile column, three views, CLI parity | `decaying`/`breakout`/`cooling` each rank a different set for the same window, the `max_stars` ceiling rides into the trend export, the language-percentile column appears on the page and in the CSV, and `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (386 tests, 89.97% coverage) |
+| 14 | New rankings, percentile column, three views, CLI parity | `decaying`/`breakout`/`cooling` each rank a different set for the same window, the `max_stars` ceiling rides into the trend export, the language-percentile column appears on the page and in the CSV, and `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (387 tests, 89.97% coverage) |
 
 ## Phase 1 — links
 
@@ -140,7 +140,7 @@ Measured timings on the live index (SQLite read cache warm, no crawl running dur
 
 ## Phase 14 — new rankings, percentile column, and three views (run 2026-11-30, offline)
 
-Offline checks against the live index (29,666 repos, `Settings(offline=True)`, same process). The suite stats come from the final Phase 14 verification run (386 tests, 89.97% coverage).
+Offline checks against the live index (29,666 repos, `Settings(offline=True)`, same process). The suite stats come from the final Phase 14 verification run (387 tests, 89.97% coverage).
 
 ### The three new rankings rank three different questions
 
@@ -194,7 +194,7 @@ because one ranking pass must cover every language in the index; it is the same
 one-pass cost rule as `/leaderboards` (cold 18s), pivoted rather than re-derived,
 and no cache was added for the same reason recorded in Phase 13.
 
-- Suite as shipped: **386 tests pass, 0 skipped/xfailed; 89.97% coverage**, `ruff check .` clean.
+- Suite as shipped: **387 tests pass, 0 skipped/xfailed; 89.97% coverage**, `ruff check .` clean.
 - Every new test was written before the change it covers and observed failing: the engine sorts and percentiles, the `min_gain` exemption for the momentum rankings, the `max_stars` ceiling, the percentile column, all three views (page shape, 400 behaviour, export parity, empty states), and the CLI table/JSON for all three new commands.
 - The percentile column is deliberately not offered on `/views/*`: those views already rank within one language or one direction, so a second rank-in-group column would repeat the row's own position.
 
