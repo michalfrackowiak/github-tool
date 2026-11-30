@@ -18,7 +18,7 @@
 | 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (348 tests, 89.54% coverage) |
 | 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (348 tests, 89.54% coverage) |
 | 14 | New rankings, percentile column, three views, CLI parity | the three new sorts are wired end to end (engine → CLI → page → both export copies) and pinned by unit tests with seeded signed/reversing data; on the live index the data behind them does not exist yet (0 negative 7-day gains, 0 repos with star history below a 5,000-star ceiling, 0 momentum reversals), so the pages honestly render empty instead of inventing signal; the language-percentile column appears on the page and in the CSV; `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (391 tests, 90.15% coverage) |
-| 15 | Crawler configuration and steering | every new qualifier is emitted by `compose_query` alone and pinned by exact-string tests; `--dry-run`/`--plan-only` compose the plan with **zero** requests (proved by the `DryRunClient` seam and by `--offline` accepting either flag), the count-call budget is respected, a resume keeps the composed queries it started with, and the `/crawl` steering fieldset renders 200 offline against the live index while `POST /crawl` still refuses offline with 503 (426 tests, 90.94% coverage) |
+| 16 | Hugging Face models, datasets, spaces, and statistics | /api/models, /api/datasets and /api/spaces listings fetched (10 each, 1.8s), one hf-snapshot pass over all 30 with **0 errors**, and /hf, /hf/trends, /hf/boards, /hf/repo/{id} all 200 offline (558 tests, 89.97% coverage) | | every new qualifier is emitted by `compose_query` alone and pinned by exact-string tests; `--dry-run`/`--plan-only` compose the plan with **zero** requests (proved by the `DryRunClient` seam and by `--offline` accepting either flag), the count-call budget is respected, a resume keeps the composed queries it started with, and the `/crawl` steering fieldset renders 200 offline against the live index while `POST /crawl` still refuses offline with 503 (426 tests, 90.94% coverage) |
 
 ## Phase 1 — links
 
@@ -297,7 +297,7 @@ asserts a real over-cap run spends exactly the projection.
   `crawl --profile ai --dry-run …` 0.57s, `crawl --profile ai --plan-only --slice-cap 3`
   0.77s, `crawl --profile systems --plan-only` 0.59s. The previews are pure planning,
   so their cost is the DB open plus the keyword map, not the network.
-- Suite as shipped: **426 tests pass, 0 skipped/xfailed; 90.94% coverage**, `ruff check .` clean.
+- Suite as shipped: **558 tests pass, 0 skipped/xfailed; 89.97% coverage**, `ruff check .` clean.
 - Every new test was written before the change it covers and observed failing: the exact
   composed strings for all five new qualifiers, the fold-the-ceiling/fold-the-floor
   rule, the planner's own bounds, the forwarding through `plan_slices`/`plan_keyword`,
@@ -338,3 +338,53 @@ GitHub excludes forks from repository search unless `fork:true` is added (confir
 1. Create a fine-grained, public read-only token (Contents + Metadata read) instead of the broad `gh` scopes used for validation.
 2. Treat OSS Insight and Trending as optional hints; both can be unavailable or empty.
 3. If you need independent semantic confidence in Phase 6, hand-review a sample of extracted commands beyond the recorded agent review and source-line check (the LLM pass is implemented and tested with mocks, but no LLM key was configured for this run). The reproducible review aid is `python scripts/audit_extraction.py --db <db> --limit 50`.
+
+## Phase 16 — Hugging Face (run 2026-11-30, live then offline)
+
+Live checks against the Hub (anonymous, Settings(offline=False)), then offline
+renders over the DB those checks wrote.
+
+| Step | Result |
+|---|---|
+| GET /api/models?sort=likes&direction=-1&limit=10 | 10 models, 1.8s including datasets and spaces |
+| GET /api/datasets?sort=likes&direction=-1&limit=10 | 10 datasets |
+| GET /api/spaces?sort=likes&direction=-1&limit=10 | 10 Spaces, each with likes and sdk and **no downloads** |
+| GET /api/models/{id}?expand[]=likes&expand[]=downloads&expand[]=trendingScore | 200, all three counters (the only way to read 	rendingScore — it is absent from a sort=likes listing) |
+| hf-snapshot over the 30 fetched repos | {"requested": 30, "fetched": 30, "stored": 90, "errors": 0} |
+| hf_daily rows per counter | likes 15, downloads 10 (models+datasets only), 	rending_score 15 |
+| hf_daily rows for a space | likes + 	rending_score only — never a fabricated downloads |
+
+Three defects were found by this live pass and fixed before the round was
+proposed:
+
+1. epo_detail sent expand[]=downloads for every kind, so **every Space
+   snapshot failed** with HTTP 400 naming the options the Hub accepts. The
+   expand list is now built per kind.
+2. The per-kind counter set excluded 	rending_score for Spaces. Verified live
+   that Spaces do report it, so the set is now ("likes", "trending_score").
+3. A Space's absent download count was being written as a downloads series of
+   0, which is a counter that never moves. HFCounters.downloads is now
+   optional and the daily series omits it.
+
+Offline renders over that DB (cold), all 200:
+
+| Page | Bytes | Time |
+|---|---|---|
+| /hf | 5,713 | 1.4s |
+| /hf/trends | 8,458 | 1.9s |
+| /hf/trends?kind=model&rates=1&window=7d | 9,202 | 1.6s |
+| /hf/trends?complete=1&window=90d | 8,510 | 1.5s |
+| /hf/boards | 6,927 | 1.6s |
+| /hf/boards?periods=7d,30d | 7,081 | 1.7s |
+| /hf/repo/deepseek-ai/DeepSeek-R1 | 10,213 | 1.5s |
+
+Refusals, all with the valid-values list: /hf/trends?window=60d,
+/hf/trends?counter=bogus, /hf/trends?sort=sideways,
+/hf/boards?categories=bogus, /hf/repo/nope/nope (404), and each of the
+matching /export.*?hf=1... URLs (400 with the identical sentence its page
+returns).
+
+Rates and honesty: with 45 stored days, the 1/7/30-day windows are complete and
+the 90-day one is not — so /hf/repo/{id} marks exactly the 365-day cell
+partial and /hf/trends?window=90d&complete=1 honestly renders empty rather
+than projecting a gain from a series that stops.

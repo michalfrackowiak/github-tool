@@ -363,33 +363,33 @@ windows the same way star history is derived, and never launder a partial window
 into a plausible number. All reads are public; `HF_TOKEN` only raises the
 anonymous limit (500 req / 5 min per IP).
 
-- [ ] 9.1 `github_tool/hf.py` `HuggingFaceClient` mirroring `GitHubClient`
+- [x] 9.1 `github_tool/hf.py` `HuggingFaceClient` mirroring `GitHubClient`
       (injectable `transport`/`sleep`/`clock`/`cache`, offline gate before any
       transport call, `RateLimit`-header handling, the same retry/backoff):
       `list(kind=model|dataset|space, ...)` over `/api/{kind}` and
       `repo_detail(kind, repo_id)` over `/api/{kind}/{repo_id}`. `Settings` gains
       `hf_url`/`hf_token` (`repr=False`), `hf_configured` in `redacted()`.
-- [ ] 9.2 Store: `hf_repos` (TEXT id `owner/name`, kind, likes, downloads,
+- [x] 9.2 Store: `hf_repos` (TEXT id `owner/name`, kind, likes, downloads,
       trending_score, pipeline_tag, library_name, tags, created_at,
       last_modified, gated), `hf_repo_keywords` (mirroring `repo_keywords`),
       `hf_daily` (one row per repo per day per counter — the HF `star_daily`),
       `hf_fts` (mirroring `repos_fts` + triggers). Schema version 3, additive
       migrations only, every method opening exactly one `connect()` block.
-- [ ] 9.3 `github_tool/hf_stats.py` — the snapshot owner: write today's counters for
+- [x] 9.3 `github_tool/hf_stats.py` — the snapshot owner: write today's counters for
       the indexed set (`hf snapshot`) and derive gain windows from `hf_daily` with
       the same completeness rule as `star_gain`.
-- [ ] 9.4 `github_tool/hf_rankings.py` — windows over `hf_daily` per counter,
+- [x] 9.4 `github_tool/hf_rankings.py` — windows over `hf_daily` per counter,
       incomplete-data-last, `velocity_for`-style rates, and boards by
       `pipeline_tag` / `library` / kind reusing the `leaderboards()` cost rule.
-- [ ] 9.5 CLI `hf-models|hf-datasets|hf-spaces` (search/filter/sort/`--json`),
+- [x] 9.5 CLI `hf-models|hf-datasets|hf-spaces` (search/filter/sort/`--json`),
       `hf snapshot`, `hf trends`, `hf boards` — every flag has help text.
-- [ ] 9.6 Web `/hf`, `/hf/trends`, `/hf/boards`, `/hf/repo/{owner}/{name}` plus
+- [x] 9.6 Web `/hf`, `/hf/trends`, `/hf/boards`, `/hf/repo/{owner}/{name}` plus
       CSV/MD/JSON exports carrying exactly the page's filters, a nav entry, and the
       no-silent-coercion rule on enum params.
-- [ ] 9.7 Cross-source link: match HF repos to GitHub repos by the URL on the model
+- [x] 9.7 Cross-source link: match HF repos to GitHub repos by the URL on the model
       card / `repo:` tag only — no fuzzy name matching, or nothing. A model row can
       then show GitHub stars next to HF likes.
-- [ ] 9.8 Regression tests per item (client with `MockTransport`, store idempotence,
+- [x] 9.8 Regression tests per item (client with `MockTransport`, store idempotence,
       window math, export parity, CLI/web 400 behaviour), and a Phase 16 section in
       `docs/live-validation.md` with real measured timings.
 

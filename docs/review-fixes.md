@@ -165,6 +165,21 @@ Pre-merge review of `feat/rankings-round-1`, including mutation testing (edit �
 
 Not changed, deliberately: `compare` has no language filter while `new` does (self-consistent, pinned by a test, and out of this round's scope), and `export --trends` threads `max_stars` but none of the other trend filters (a pre-existing gap from earlier rounds).
 
+## Phase 16 review round (Hugging Face, found by live validation)
+
+Phase 16's implementation was verified against the live Hub before being proposed, and three defects were found that only live traffic could expose — all three were invisible to the recorded-fixture tests:
+
+| Finding | Fix |
+|---|---|
+| `repo_detail` sent `expand[]=downloads` for every kind, so **every Space snapshot failed** with HTTP 400 naming the options the Hub accepts. The per-kind counter set was known; the expand list was not built from it. | The `expand[]` list is now built from `valid_counters(kind)`, and the Hub's camelCase spelling goes through one `HF_EXPAND_BY_COUNTER` map. A regression test asserts a Space detail URL contains neither `downloads` nor `trending_score`... — correction: it contains `likes` and `trendingScore` and **no** `downloads`, and a second test asserts a model still expands all three. |
+| The per-kind counter set excluded `trending_score` for Spaces, on the assumption that Spaces have no trending score. Verified live that they do: `GET /api/spaces/{repo}?expand[]=likes&expand[]=trendingScore` returns 200 with both. | `COUNTERS_BY_KIND["space"]` is now `("likes", "trending_score")`, with the live probe recorded in the comment. |
+| A Space's absent download count was written as a `downloads` series of `0` — a counter that never moves, which a window gain would happily report as a real (unchanged) series. | `HFCounters.downloads` is now `int \\| None`, kept `None` when the Hub answers without the key, and the daily series omits it. `hf_repos.downloads` stays NOT NULL and writes 0 there, because the per-kind column sets already omit that column from exports rather than printing a fabricated figure. |
+
+The round also shipped three behaviours that were designed for and pinned deliberately:
+- **No fuzzy matching.** `hf_links` reads the card's YAML front matter (`repo:`/`github:`) and its body's `github.com/owner/repo` links after stripping images; a card naming no GitHub repo is counted `unlinked` and never guessed, and a `huggingface.co` link is not mistaken for a GitHub one.
+- **`trending_score` is a REAL counter**, reported by the Hub as a float and rounded to an int for storage, so a Space can be ranked by it and a rate computed from it.
+- **The request-free claim is scoped honestly.** There is no HF dry run, because `hf-snapshot` *is* the request; instead offline refuses it with a surfaced error, and a test asserts every HF network path exits 1 under `--offline` while every HF *view* still renders 200 reading only SQLite.
+
 ## Remaining operator actions (not code defects)
 
 1. Create a fine-grained, public read-only token instead of the broad `gh` scopes used for validation.
