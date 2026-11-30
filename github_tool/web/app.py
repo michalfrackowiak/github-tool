@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import html
 from pathlib import Path
 import threading
@@ -38,7 +38,20 @@ from ..github import GitHubClient, GitHubError, OfflineError
 from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
 from ..trends import LEADERBOARD_CATEGORY_KEYS, window_is_complete
 from ..links import generate_links
-from ..models import Repo, TrendRow, format_signed
+from ..hf_rankings import (
+    BOARD_CATEGORY_KEYS,
+    HF_BOARD_TOP_OPTIONS,
+    HF_COUNTERS,
+    HF_COUNTER_LABELS,
+    HF_WINDOWS,
+    SORTS,
+    hf_boards,
+    hf_index_summary,
+    hf_trends,
+    valid_counters,
+)
+from ..hf_stats import hf_counter_series
+from ..models import Repo, TrendRow, format_signed, utc_today
 from ..search_history import normalize_search_params, record_best_effort
 from .crawl import (
     LICENSE_KEYS,
@@ -785,6 +798,229 @@ def _crawl_outcome(job: dict[str, Any] | None, database: Database) -> dict[str, 
 # Phase 14 view exports. One owner per view, matching the page's own parse so
 # the CSV/Markdown/JSON buttons cannot return a different ranking.
 # ---------------------------------------------------------------------------
+
+
+# One owner of the board dimension spellings and their labels, so the page,
+# the export, and the 400 message cannot disagree about them.
+HF_BOARD_CATEGORY_OPTIONS: dict[str, str] = {
+    "pipeline_tags": "Pipeline tag",
+    "libraries": "Library",
+    "sdks": "SDK",
+    "kinds": "Kind",
+}
+
+
+def _hf_view_error(request: Request, *, param: str, unknown: Sequence[str]) -> HTMLResponse:
+    """400 for a board dimension the form cannot produce.
+
+    Uses ``_invalid_choice_message`` so a page and its own export raise the same
+    sentence, exactly like the three Phase 14 views do.
+    """
+    return templates.TemplateResponse(
+        request,
+        "error.html",
+        _context(
+            request,
+            message=_invalid_choice_message(
+                kind="HF", param=param, unknown=unknown,
+                valid=HF_BOARD_CATEGORY_OPTIONS if param == "category" else WINDOW_DAYS,
+            ),
+        ),
+        status_code=400,
+    )
+
+
+def _parse_hf_date(value: str | None) -> date | None:
+    """Parse a stored HF ISO stamp to a date, or ``None`` when unusable."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def _hf_counter_param(request: Request, *, kind: str | None = None, default: str | None = None) -> str | None:
+    """One valid counter for this kind, or ``None`` when it is unknown.
+
+    ``downloads`` and ``trendingScore`` do not exist for spaces, so the accepted
+    set depends on the kind the reader picked: passing the wrong one must be
+    refused rather than coerced to a counter that can never move.
+    """
+    raw = request.query_params.get("counter") or default
+    if raw is None:
+        # No preference and no default: the first counter this kind actually has.
+        return valid_counters(kind or "model")[0]
+    if raw not in valid_counters(kind or "model"):
+        return None
+    return raw
+
+
+def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
+    """The three HF exports, parsed strictly like their pages."""
+    from ..hf_rankings import window_label
+
+    view = request.query_params.get("view") or "index"
+    if view == "index":
+        summary = hf_index_summary(database)
+        rows = [
+            {"kind": kind, "repos": count}
+            for kind, count in sorted(summary["counts"].items())
+        ]
+        return rows, "Hugging Face index", ("kind", "repos")
+
+    if view == "repo":
+        repo_id = request.query_params.get("repo_id") or ""
+        repo = database.get_hf_repo(repo_id) if repo_id else None
+        if repo is None:
+            raise InvalidExportParam(f"No Hugging Face repo indexed as {repo_id!r}.")
+        today = utc_today()
+        rows = []
+        for counter, windows in database.hf_windows(
+            repo.repo_id, repo.kind, HF_WINDOWS, today
+        ).items():
+            for days, (gain, complete) in windows.items():
+                rows.append(
+                    {
+                        "repo_id": repo.repo_id,
+                        "url": repo.url,
+                        "kind": repo.kind,
+                        "counter": counter,
+                        "window": days,
+                        "window_label": window_label(days),
+                        "gain": gain,
+                        "complete": complete,
+                    }
+                )
+        return rows, f"Hugging Face {repo.repo_id}", (
+            "repo_id", "url", "kind", "counter", "window",
+            "window_label", "gain", "complete",
+        )
+
+    if view == "boards":
+        keys = _split_csv_param(request, "periods") or ["7d"]
+        valid = []
+        for key in keys:
+            if key not in LEADERBOARD_PERIOD_KEYS:
+                raise InvalidExportParam(
+                    _invalid_choice_message(
+                        kind="view", param="period", unknown=[key], valid=WINDOW_DAYS
+                    )
+                )
+            if key not in valid:
+                valid.append(key)
+        category = request.query_params.get("categories") or "pipeline_tags"
+        if category not in HF_BOARD_CATEGORY_OPTIONS:
+            raise InvalidExportParam(
+                _invalid_choice_message(
+                    kind="HF", param="category", unknown=[category],
+                    valid=HF_BOARD_CATEGORY_OPTIONS,
+                )
+            )
+        kind = request.query_params.get("kind") or None
+        counter = _hf_counter_param(request, kind=kind, default="likes")
+        if counter is None:
+            raise InvalidExportParam(
+                f"counter {request.query_params.get('counter')!r} is not a counter this kind has."
+            )
+        boards = hf_boards(
+            database,
+            counter=counter,
+            periods=[LEADERBOARD_PERIOD_KEYS[key] for key in valid],
+            category=BOARD_CATEGORY_KEYS[category],
+            top=_int_param(request, "top", 10, 1, 50),
+            kind=kind,
+            pipeline_tag=request.query_params.get("pipeline_tag") or None,
+            library_name=request.query_params.get("library") or None,
+            sdk=request.query_params.get("sdk") or None,
+            min_likes=_int_param(request, "min_likes", 0, 0),
+            keyword=request.query_params.get("keyword") or None,
+            min_gain=_optional_int_param(request, "min_gain") or 0,
+        )
+        rows = []
+        for board in boards:
+            for rank, row in board["entries"]:
+                rows.append(
+                    {
+                        "category": board["category"],
+                        "period": board["period"],
+                        "period_label": window_label(board["period"]),
+                        "rank": rank,
+                        "repo_id": row.repo.repo_id,
+                        "url": row.repo.url,
+                        "kind": row.repo.kind,
+                        "counter": counter,
+                        "value": row.value(counter),
+                        "gain": row.gain(counter, board["period"]),
+                        "complete": row.is_complete(counter, board["period"]),
+                    }
+                )
+        return rows, "Hugging Face boards", (
+            "category", "period", "period_label", "rank", "repo_id", "url",
+            "kind", "counter", "value", "gain", "complete",
+        )
+
+    # view == "trends"
+    window_key = _view_window_key(request, "window", "7d")
+    if window_key is None:
+        raise InvalidExportParam(
+            _invalid_choice_message(
+                kind="view", param="window",
+                unknown=[request.query_params.get("window", "")], valid=WINDOW_DAYS,
+            )
+        )
+    window = WINDOW_DAYS[window_key]
+    kind = request.query_params.get("kind") or None
+    counter = _hf_counter_param(request, kind=kind, default="likes")
+    if counter is None:
+        raise InvalidExportParam(
+            f"counter {request.query_params.get('counter')!r} is not a counter this kind has."
+        )
+    sort = request.query_params.get("sort") or "most_gained"
+    if sort not in SORTS:
+        raise InvalidExportParam(f"sort must be one of {SORTS}, got {sort!r}")
+    rows_out = hf_trends(
+        database,
+        counter=counter,
+        kind=kind,
+        window=window,
+        sort=sort,
+        pipeline_tag=request.query_params.get("pipeline_tag") or None,
+        library_name=request.query_params.get("library") or None,
+        sdk=request.query_params.get("sdk") or None,
+        min_likes=_int_param(request, "min_likes", 0, 0),
+        keyword=request.query_params.get("keyword") or None,
+        min_gain=_optional_int_param(request, "min_gain") or 0,
+        complete_only=request.query_params.get("complete") == "1",
+        max_value=_optional_int_param(request, "max_value"),
+        limit=_int_param(request, "limit", 1000, 1, 5000),
+    )
+    rows = []
+    for rank, row in enumerate(rows_out, start=1):
+        entry: dict[str, Any] = {
+            "rank": rank,
+            "repo_id": row.repo.repo_id,
+            "url": row.repo.url,
+            "kind": row.repo.kind,
+            "author": row.repo.author or "",
+            "pipeline_tag": row.repo.pipeline_tag or "",
+            "library_name": row.repo.library_name or "",
+            "sdk": row.repo.sdk or "",
+            "counter": counter,
+            "window": window,
+            "value": row.value(counter),
+            "gain": row.gain(counter, window),
+            "complete": row.is_complete(counter, window),
+            "velocity": row.velocity_for(counter, window),
+            "relative": row.relative_for(counter, window),
+            "is_new": row.is_new,
+        }
+        rows.append(entry)
+    return rows, f"Hugging Face trending {window_key}", (
+        "rank", "repo_id", "url", "kind", "author", "pipeline_tag",
+        "library_name", "sdk", "counter", "window", "value", "gain",
+        "complete", "velocity", "relative", "is_new",
+    )
 
 
 def _export_languages_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
@@ -2054,6 +2290,8 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 },
             )
             return _leaderboard_export_rows(sections), "Leaderboards", LEADERBOARD_COLUMNS
+        if request.query_params.get("hf") == "1":
+            return _export_hf_view(request, database)
         view = request.query_params.get("view") or ""
         # Each view export re-parses the same params the page parsed and calls
         # the same engine function, so the file cannot hold a different ranking
@@ -2094,6 +2332,237 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             keyword=keyword,
         )
         return database.export_rows_by_ids([repo.id for repo in repos]), "Repository index", REPO_COLUMNS
+
+    # ------------------------------------------------------------------
+    # Hugging Face: the same questions, asked of a different host. Likes,
+    # downloads, and trendingScore replace stars, and growth comes from our
+    # own daily snapshots rather than any HF endpoint.
+    # ------------------------------------------------------------------
+    HF_PAGE_KIND_TABS: tuple[tuple[str, str], ...] = (
+        ("model", "Models"),
+        ("dataset", "Datasets"),
+        ("space", "Spaces"),
+    )
+    @app.get("/hf", response_class=HTMLResponse)
+    def hf_index(request: Request) -> HTMLResponse:
+        summary = hf_index_summary(database)
+        return templates.TemplateResponse(
+            request,
+            "hf.html",
+            _context(
+                request,
+                nav="hf",
+                summary=summary,
+                kind_tabs=HF_PAGE_KIND_TABS,
+                export_csv="/export.csv?hf=1&view=index",
+                export_md="/export.md?hf=1&view=index",
+                export_json="/export.json?hf=1&view=index",
+            ),
+        )
+
+    @app.get("/hf/trends", response_class=HTMLResponse)
+    def hf_trends_page(request: Request) -> HTMLResponse:
+        window_key = _view_window_key(request, "window", "7d")
+        if window_key is None:
+            return _invalid_choice(
+                request, kind="view", param="window",
+                unknown=[request.query_params.get("window", "")], valid=WINDOW_DAYS,
+            )
+        window = WINDOW_DAYS[window_key]
+        kind = request.query_params.get("kind") or None
+        counter = _hf_counter_param(request, kind=kind)
+        if counter is None:
+            return _invalid_choice(
+                request, kind="HF", param="counter",
+                unknown=[request.query_params.get("counter", "")],
+                valid=valid_counters(kind or "model"),
+            )
+        sort = request.query_params.get("sort") or "most_gained"
+        if sort not in SORTS:
+            return _invalid_choice(
+                request, kind="view", param="sort",
+                unknown=[sort], valid=SORTS,
+            )
+        rates = request.query_params.get("rates") == "1"
+        complete_only = request.query_params.get("complete") == "1"
+        rows = hf_trends(
+            database,
+            counter=counter,
+            kind=kind,
+            window=window,
+            sort=sort,
+            pipeline_tag=request.query_params.get("pipeline_tag") or None,
+            library_name=request.query_params.get("library") or None,
+            sdk=request.query_params.get("sdk") or None,
+            min_likes=_int_param(request, "min_likes", 0, 0),
+            keyword=request.query_params.get("keyword") or None,
+            min_gain=_optional_int_param(request, "min_gain") or 0,
+            complete_only=complete_only,
+            max_value=_optional_int_param(request, "max_value"),
+            limit=_int_param(request, "limit", 50, 1, 200),
+        )
+        params: dict[str, Any] = {
+            "window": window_key,
+            "counter": counter,
+            "sort": sort,
+        }
+        if kind:
+            params["kind"] = kind
+        for name in ("pipeline_tag", "library", "sdk", "keyword"):
+            if request.query_params.get(name):
+                params[name] = request.query_params[name]
+        for name in ("min_likes", "min_gain", "max_value", "limit"):
+            if request.query_params.get(name):
+                params[name] = request.query_params[name]
+        for flag in ("rates", "complete"):
+            if request.query_params.get(flag) == "1":
+                params[flag] = "1"
+        qs = _qs(params)
+        return templates.TemplateResponse(
+            request,
+            "hf_trends.html",
+            _context(
+                request,
+                nav="hf",
+                rows=rows,
+                window=window,
+                window_key=window_key,
+                counter=counter,
+                counter_labels=HF_COUNTER_LABELS,
+                valid_counters_for_kind=valid_counters(kind or "model"),
+                kind=kind or "",
+                sort=sort,
+                sorts=SORTS,
+                rates=rates,
+                complete_only=complete_only,
+                period_options=WINDOWS,
+                kind_options=HF_PAGE_KIND_TABS,
+                export_csv=f"/export.csv?hf=1&view=trends&{qs}",
+                export_md=f"/export.md?hf=1&view=trends&{qs}",
+                export_json=f"/export.json?hf=1&view=trends&{qs}",
+            ),
+        )
+
+    @app.get("/hf/boards", response_class=HTMLResponse)
+    def hf_boards_page(request: Request) -> HTMLResponse:
+        keys = _split_csv_param(request, "periods")
+        if not keys:
+            keys = ["7d"]
+        valid = []
+        for key in keys:
+            if key not in LEADERBOARD_PERIOD_KEYS:
+                return _hf_view_error(request, param="period", unknown=[key])
+            if key not in valid:
+                valid.append(key)
+        periods = [LEADERBOARD_PERIOD_KEYS[key] for key in valid]
+        category = request.query_params.get("categories") or "pipeline_tags"
+        if category not in HF_BOARD_CATEGORY_OPTIONS:
+            return _hf_view_error(request, param="category", unknown=[category])
+        kind = request.query_params.get("kind") or None
+        counter = _hf_counter_param(request, kind=kind)
+        if counter is None:
+            return _invalid_choice(
+                request, kind="HF", param="counter",
+                unknown=[request.query_params.get("counter", "")], valid=HF_COUNTERS,
+            )
+        top = _int_param(request, "top", 10, 1, 50)
+        boards = hf_boards(
+            database,
+            counter=counter,
+            periods=periods,
+            category=BOARD_CATEGORY_KEYS[category],
+            top=top,
+            kind=kind,
+            pipeline_tag=request.query_params.get("pipeline_tag") or None,
+            library_name=request.query_params.get("library") or None,
+            sdk=request.query_params.get("sdk") or None,
+            min_likes=_int_param(request, "min_likes", 0, 0),
+            keyword=request.query_params.get("keyword") or None,
+            min_gain=_optional_int_param(request, "min_gain") or 0,
+        )
+        params: dict[str, Any] = {
+            "periods": valid,
+            "categories": category,
+            "counter": counter,
+            "top": top,
+            "min_likes": _int_param(request, "min_likes", 0, 0),
+        }
+        for name in ("kind", "pipeline_tag", "library", "sdk", "keyword", "min_gain"):
+            if request.query_params.get(name):
+                params[name] = request.query_params[name]
+        qs = _qs(params)
+        return templates.TemplateResponse(
+            request,
+            "hf_boards.html",
+            _context(
+                request,
+                nav="hf",
+                boards=boards,
+                counter=counter,
+                counter_labels=HF_COUNTER_LABELS,
+                period_keys=valid,
+                period_options=WINDOWS,
+                category_keys=[category],
+                category_options=HF_BOARD_CATEGORY_OPTIONS,
+                top=top,
+                top_options=HF_BOARD_TOP_OPTIONS,
+                show_language=category == "kinds",
+                export_csv=f"/export.csv?hf=1&view=boards&{qs}",
+                export_md=f"/export.md?hf=1&view=boards&{qs}",
+                export_json=f"/export.json?hf=1&view=boards&{qs}",
+            ),
+        )
+
+    @app.get("/hf/repo/{owner}/{name}", response_class=HTMLResponse)
+    def hf_repo_page(request: Request, owner: str, name: str) -> HTMLResponse:
+        repo_id = f"{owner}/{name}"
+        repo = database.get_hf_repo(repo_id)
+        if repo is None:
+            return templates.TemplateResponse(
+                request, "error.html",
+                _context(request, message=f"No Hugging Face repo indexed as {repo_id!r}."),
+                status_code=404,
+            )
+        today = utc_today()
+        counters = valid_counters(repo.kind)
+        windows = database.hf_windows(
+            repo.repo_id,
+            counters,
+            HF_WINDOWS,
+            today=today,
+            created=_parse_hf_date(repo.created_at),
+        )
+        # One read per counter, oldest first: the Hub reports cumulative values,
+        # so the series is the raw evidence behind every window gain above. It is
+        # merged into (day, {counter: value}) rows so the template stays a plain
+        # loop instead of doing a join.
+        raw = {
+            counter: hf_counter_series(database, repo.repo_id, counter, today=today)
+            for counter in counters
+        }
+        merged: dict[date, dict[str, int]] = {}
+        for counter, days in raw.items():
+            for point in days:
+                merged.setdefault(point.day, {})[counter] = point.value
+        series = sorted(merged.items())[-30:]
+        return templates.TemplateResponse(
+            request,
+            "hf_repo.html",
+            _context(
+                request,
+                nav="",
+                repo=repo,
+                windows=windows,
+                series=series,
+                counters=valid_counters(repo.kind),
+                counter_labels=HF_COUNTER_LABELS,
+                github_repos=[repo.github_full_name] if repo.github_full_name else [],
+                window_labels=WINDOW_LABELS,
+                export_csv=f"/export.csv?hf=1&view=repo&repo_id={quote(repo.repo_id, safe='')}",
+                export_md=f"/export.md?hf=1&view=repo&repo_id={quote(repo.repo_id, safe='')}",
+                export_json=f"/export.json?hf=1&view=repo&repo_id={quote(repo.repo_id, safe='')}",
+            ),
+        )
 
     @app.get("/export.csv")
     def export_csv(request: Request) -> PlainTextResponse:
