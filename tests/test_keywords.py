@@ -5,6 +5,12 @@ from __future__ import annotations
 import json
 
 from github_tool import keywords
+from github_tool.crawler import (
+    DEFAULT_COUNT_CALLS_PER_CELL,
+    count_call_caps,
+    keyword_variants,
+    projected_count_calls,
+)
 
 
 def test_exactly_twelve_keywords():
@@ -62,6 +68,60 @@ def test_keyword_map_document_shape():
     assert set(doc["profiles"]) == set(keywords.PROFILES)
     first = doc["keywords"][0]
     assert {"name", "slug", "topic", "phrases", "description", "variants"} <= set(first)
+
+
+def test_profile_steering_defaults_are_json_serializable():
+    doc = keywords.keyword_map_document()
+    # The keyword map is written to docs/keyword-map.json, so every steering
+    # field has to survive a JSON round trip unchanged.
+    assert json.loads(json.dumps(doc)) == doc
+
+    ai = doc["profiles"]["ai"]
+    assert ai["keyword_weights"]["rag"] == 3
+    assert ai["keyword_weights"]["finetuning"] == 1
+    assert ai["count_call_budget"] == 768
+    assert ai["max_languages"] is None
+    # The widest profile carries a run-level budget too, so a wide run cannot
+    # turn into thousands of count calls.
+    assert doc["profiles"]["default"]["count_call_budget"] >= 2000
+
+
+def test_keyword_weights_order_and_budget_the_keywords():
+    ai = keywords.PROFILES["ai"]
+    ordered = ai.ordered_keywords()
+    # Heaviest keywords are planned first, which is what a run cut short sees.
+    assert ordered[:2] == ("rag", "llm")
+    assert set(ordered) == set(ai.keywords)
+    assert len(ordered) == len(ai.keywords)
+
+    caps = count_call_caps(ai)
+    assert caps["rag"] > caps["finetuning"]
+    for cap in caps.values():
+        assert 1 <= cap <= DEFAULT_COUNT_CALLS_PER_CELL
+
+    def share(slug: str) -> int:
+        """The slice of the budget this keyword ends up with."""
+        return (
+            caps[slug]
+            * len(ai.language_budget())
+            * len(keyword_variants(slug))
+        )
+
+    # Equal weights get an equal budget (llm has one more variant, so its
+    # per-cell cap is smaller for the same share); a heavier keyword gets more.
+    assert share("rag") >= share("llm") > share("finetuning")
+    assert projected_count_calls(ai) <= ai.count_call_budget
+
+
+def test_language_budget_caps_in_declaration_order():
+    profile = keywords.CrawlProfile(
+        "tiny", ("rag",), ("Python", "Rust", "Go"), max_languages=2,
+    )
+    assert profile.language_budget() == ("Python", "Rust")
+    assert keywords.CrawlProfile("all", ("rag",), ("Python", "Rust")).language_budget() == (
+        "Python", "Rust"
+    )
+    assert keywords.CrawlProfile("zero", ("rag",), ("Python",), max_languages=0).language_budget() == ()
 
 
 def test_write_keyword_map_round_trip(tmp_path):

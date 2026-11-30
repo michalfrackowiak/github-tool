@@ -10,7 +10,14 @@ import pytest
 
 from github_tool import keywords
 from github_tool.config import Settings
-from github_tool.crawler import Crawler, CrawlOptions, parse_iso_date
+from github_tool.crawler import (
+    DEFAULT_COUNT_CALLS_PER_CELL,
+    Crawler,
+    CrawlOptions,
+    keyword_variants,
+    parse_iso_date,
+    projected_count_calls,
+)
 from github_tool.db import Database
 from github_tool.github import OfflineError
 from github_tool.keywords import CrawlProfile
@@ -295,7 +302,49 @@ def test_parse_iso_date_rejects_a_malformed_date():
             parse_iso_date(bad)
 
 
-def test_unknown_profile_raises(db, settings):
+def test_a_run_level_count_budget_bounds_the_planning_calls(monkeypatch, db, settings):
+    monkeypatch.setitem(
+        keywords.PROFILES,
+        "tiny",
+        CrawlProfile(
+            "tiny",
+            ("rag", "llm"),
+            ("Python", "TypeScript"),
+            min_stars=20,
+            fetch_readmes=False,
+            keyword_weights={"rag": 3, "llm": 1},
+            count_call_budget=8,
+        ),
+    )
+
+    class OverCapClient(FakeClient):
+        """Every count is over the 1,000 cap, so the planner wants to split."""
+
+        def count_search(self, query: str) -> int:
+            self.count_calls.append(query)
+            return 50_000
+
+    crawler = Crawler(settings, db, OverCapClient())
+    slices = crawler.plan_profile("tiny")
+
+    profile = keywords.PROFILES["tiny"]
+    projection = projected_count_calls(profile)
+    queries = sum(
+        len(profile.languages) * len(keyword_variants(slug)) for slug in profile.keywords
+    )
+    # The budget is respected: without it this same profile would spend
+    # DEFAULT_COUNT_CALLS_PER_CELL calls per keyword x language x variant. The
+    # only thing a budget can never remove is the single count each query needs
+    # to be planned at all, hence the max() below.
+    assert len(crawler.client.count_calls) == projection
+    assert projection == max(profile.count_call_budget, queries)
+    assert projection < DEFAULT_COUNT_CALLS_PER_CELL * queries
+    # Every query is still represented, just flagged instead of counted further.
+    assert slices
+    assert all(sl.query for sl in slices)
+
+
+def test_a_resumed_run_keeps_the_steering_it_started_with(db, settings, monkeypatch):
     crawler = Crawler(settings, db, FakeClient())
     with pytest.raises(ValueError):
         crawler.plan_profile("does-not-exist")
