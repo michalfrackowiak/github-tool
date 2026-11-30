@@ -132,3 +132,22 @@ def test_write_keyword_map_round_trip(tmp_path):
     loaded = json.loads(path.read_text(encoding="utf-8"))
     assert len(loaded["keywords"]) == 12
     assert loaded["keywords"][0]["slug"] == keywords.KEYWORDS[0].slug
+
+
+def test_committed_keyword_map_is_not_stale():
+    """docs/keyword-map.json must be the code's own serialization.
+
+    A generated file that drifts from the profiles it documents is the same
+    defect class as any other stale generated artefact: a reader trusts it and
+    it is quietly wrong. Phase 15 added profile steering and did not regenerate
+    it.
+    """
+    import json
+    from pathlib import Path
+
+    from github_tool.keywords import keyword_map_document
+
+    committed = json.loads(
+        (Path(__file__).resolve().parents[1] / "docs" / "keyword-map.json").read_text(encoding="utf-8")
+    )
+    assert committed == keyword_map_document()

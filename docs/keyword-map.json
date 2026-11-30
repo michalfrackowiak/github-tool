@@ -253,7 +253,10 @@
       ],
       "min_stars": 20,
       "fetch_readmes": true,
-      "description": "All keywords across the most common languages"
+      "description": "All keywords across the most common languages",
+      "keyword_weights": {},
+      "max_languages": null,
+      "count_call_budget": 2592
     },
     "ai": {
       "keywords": [
@@ -274,7 +277,19 @@
       ],
       "min_stars": 20,
       "fetch_readmes": true,
-      "description": "AI/LLM keywords"
+      "description": "AI/LLM keywords",
+      "keyword_weights": {
+        "rag": 3,
+        "llm": 3,
+        "agents": 2,
+        "vector-db": 2,
+        "mcp": 2,
+        "inference": 1,
+        "embeddings": 1,
+        "finetuning": 1
+      },
+      "max_languages": null,
+      "count_call_budget": 768
     },
     "systems": {
       "keywords": [
@@ -291,7 +306,10 @@
       ],
       "min_stars": 20,
       "fetch_readmes": true,
-      "description": "Systems and infrastructure keywords"
+      "description": "Systems and infrastructure keywords",
+      "keyword_weights": {},
+      "max_languages": null,
+      "count_call_budget": 420
     },
     "web": {
       "keywords": [
@@ -310,7 +328,10 @@
       ],
       "min_stars": 20,
       "fetch_readmes": true,
-      "description": "Web application and tooling keywords"
+      "description": "Web application and tooling keywords",
+      "keyword_weights": {},
+      "max_languages": null,
+      "count_call_budget": 576
     }
   }
 }

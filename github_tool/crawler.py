@@ -78,11 +78,19 @@ def parse_iso_date(value: str | date | None) -> date | None:
     if isinstance(value, date):
         return value
     try:
-        return date.fromisoformat(str(value).strip())
+        parsed = date.fromisoformat(str(value).strip())
     except ValueError:
         raise ValueError(
             f"Invalid date {value!r}; expected YYYY-MM-DD (for example 2026-09-01)"
         ) from None
+    # The docstring and the error message both promise YYYY-MM-DD, so the
+    # compact ISO spelling (``20260901``) is refused rather than accepted and
+    # silently re-formatted into a qualifier the user did not type.
+    if str(value).strip() != parsed.isoformat():
+        raise ValueError(
+            f"Invalid date {value!r}; expected YYYY-MM-DD (for example 2026-09-01)"
+        )
+    return parsed
 
 
 @dataclass(frozen=True)

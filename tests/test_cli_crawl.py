@@ -6,6 +6,8 @@ client, and the invalid-value refusals never reach a request either.
 
 from __future__ import annotations
 
+import pytest
+
 from github_tool.cli import main
 from github_tool.crawler import keyword_variants
 from github_tool.keywords import PROFILES
@@ -104,3 +106,33 @@ def test_crawl_rejects_a_nonsensical_sample_or_slice_cap(capsys):
     assert "at least 1" in capsys.readouterr().err
     assert main(["crawl", "--profile", "ai", "--slice-cap", "0"]) == 1
     assert "at least 1" in capsys.readouterr().err
+
+
+# --- Phase 15 review findings ------------------------------------------
+
+
+def test_preview_states_the_run_level_cut(tmp_path, capsys):
+    """``--max-slices`` is not part of the plan, so omitting it makes the preview lie.
+
+    The run executes a capped prefix and leaves the rest pending, so the preview
+    must say that instead of describing the full 88-slice plan the run will not
+    perform in one go.
+    """
+    code = main([
+        "crawl", "--db", str(tmp_path / "cut.db"), "--profile", "ai",
+        "--dry-run", "--max-slices", "3", "--min-stars", "100",
+    ])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "--max-slices 3" in out
+    assert "first" in out and "pending" in out
+
+
+def test_a_compact_iso_date_is_refused():
+    """The message promises YYYY-MM-DD, so ``20260901`` must not be accepted."""
+    from github_tool.crawler import parse_iso_date
+
+    assert parse_iso_date("2026-09-01") is not None
+    for value in ("20260901", "2026-9-1", "01/09/2026", "not-a-date"):
+        with pytest.raises(ValueError):
+            parse_iso_date(value)

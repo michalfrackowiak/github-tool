@@ -168,9 +168,9 @@ PROFILES: dict[str, CrawlProfile] = {
         "ai",
         ("rag", "llm", "agents", "vector-db", "mcp", "inference", "embeddings", "finetuning"),
         ("Python", "TypeScript", "Go", "Rust"),
-        # Weights order the plan and split the budget: the two headline keywords
-        # keep a 19-call allowance per cell, the agent/vector/MCP trio 12, and
-        # the narrower three 6 — the same 768-call run total either way.
+        # Weights order the plan and split the budget: `rag` keeps a 19-call
+        # allowance per cell, `llm` 12, the agent/vector/MCP trio 8, and the
+        # remaining three 4 — 728 projected against the 768-call budget below.
         keyword_weights={
             "rag": 3, "llm": 3, "agents": 2, "vector-db": 2, "mcp": 2,
             "inference": 1, "embeddings": 1, "finetuning": 1,

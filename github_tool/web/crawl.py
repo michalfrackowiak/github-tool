@@ -71,13 +71,23 @@ class CrawlRequest:
         return max(1, min(value, cap))
 
     @staticmethod
-    def _bounded_floor(raw: str) -> int:
-        """A star floor: clamped into range, never negative, never refused."""
-        try:
-            value = int(raw or 0)
-        except (TypeError, ValueError):
+    def _bounded_floor(raw: str) -> int | None:
+        """A star floor clamped into range, or ``None`` when unparseable.
+
+        A non-numeric value is refused rather than read as 0: silently
+        substituting the floor's default is the one coercion this class exists
+        to prevent, and it contradicts the "Refused, never coerced" contract
+        above.
+        """
+        if raw is None or not str(raw).strip():
             return 0
-        return max(0, min(value, WEB_CRAWL_MAX_MIN_STARS))
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return None
+        if value < 0 or value > WEB_CRAWL_MAX_MIN_STARS:
+            return None
+        return value
 
     @staticmethod
     def _optional_date(raw: str) -> str | None:
@@ -115,6 +125,8 @@ class CrawlRequest:
         slices = cls._bounded_int(max_slices, WEB_CRAWL_MAX_SLICES)
         pages = cls._bounded_int(max_pages_per_slice, WEB_CRAWL_MAX_PAGES)
         floor = cls._bounded_floor(min_stars)
+        if floor is None:
+            return None
         ceiling: int | None = None
         created: str | None = None
         pushed: str | None = None
@@ -146,6 +158,26 @@ class CrawlRequest:
             or pages is None
         ):
             return None
+        # The form's own checks above are the cheap ones. The final answer is
+        # ``CrawlOptions``': a future recency floor, or a ceiling below the
+        # *profile's* floor rather than the form's, are refused here instead of
+        # surfacing inside the background worker as a failed job.
+        try:
+            CrawlOptions(
+                min_stars=floor,
+                max_stars=ceiling,
+                created_after=parse_iso_date(created) if created else None,
+                pushed_after=parse_iso_date(pushed) if pushed else None,
+                license=license_key,
+                exclude_archived=exclude_archived == "1",
+                max_pages_per_slice=pages,
+                slice_order=slice_order,
+                in_readme=in_readme == "1",
+                include_forks=include_forks == "1",
+            )
+        except ValueError:
+            return None
+
         return cls(
             profile=profile,
             max_slices=slices,

@@ -180,6 +180,23 @@ The round also shipped three behaviours that were designed for and pinned delibe
 - **`trending_score` is a REAL counter**, reported by the Hub as a float and rounded to an int for storage, so a Space can be ranked by it and a rate computed from it.
 - **The request-free claim is scoped honestly.** There is no HF dry run, because `hf-snapshot` *is* the request; instead offline refuses it with a surfaced error, and a test asserts every HF network path exits 1 under `--offline` while every HF *view* still renders 200 reading only SQLite.
 
+## Phase 15 review follow-ups (applied after Phase 16 merged)
+
+The Phase 15 reviewer's delayed report listed findings that were still open when Phase 16 landed. All the actionable ones are now fixed on `main`:
+
+| Finding | Fix |
+|---|---|
+| The `/crawl` form let a **future recency floor** and a **ceiling below the profile's floor** through to a 303, then failed inside the background worker — contradicting the README's claim that these are refused with a 400 | `CrawlRequest.from_form` now takes its final answer from `CrawlOptions` (the same validator the CLI uses), so both conditions are refused at the form with a 400 and no job row is written. Two regression tests. |
+| `_bounded_floor` read a non-numeric star field as **0**, the one silent coercion in the change and a contradiction of the class docstring "Refused, never coerced" | It returns `None` for a non-numeric value, which the form turns into a 400. Regression test covers `min_stars=abc` and `max_stars=lots`. |
+| `docs/keyword-map.json` was **stale** — `keyword_weights`, `max_languages`, and `count_call_budget` were missing from all four profiles after Phase 15 | Regenerated from `keyword_map_document()`, plus `test_committed_keyword_map_is_not_stale` so the file cannot drift again without a failure. |
+| The count-budget numbers in `docs/live-validation.md` and `docs/ui-improvements-plan.md` were wrong in four of four rows (the profiles were swapped, and the per-cell allowances described as "19 (rag/llm), 12 (agents, vector-db, mcp), 4–8") | Recomputed from `count_call_caps`/`projected_count_calls`: `default` 2,592, `ai` 728, `systems` 405, `web` 576; the flat-per-cell alternative was 7,560/2,208/1,080/1,728. The comment in `keywords.py` (which claimed "19, 12, 6") is corrected too. |
+| `--dry-run`/`--plan-only` ignored `--max-slices`, so the preview described a crawl the run would not perform | The preview now prints the run-level cut ("`--max-slices 3`: this run would execute the first 3 slice(s) and leave the rest pending (resumable)"), pinned by a test. |
+| `parse_iso_date` accepted the compact ISO spelling `20260901` while its own message promised `YYYY-MM-DD` | The parsed value must round-trip to the input's own spelling, so `20260901`, `2026-9-1`, and `01/09/2026` are all refused. |
+| `tests/test_cli_crawl.py` had no trailing newline (nit) | Fixed. |
+| `crawl.html` hardcoded `max="1000000"` while `WEB_CRAWL_MAX_STAR_CEILING` owns the bound (nit) | Passed through from the route like the other bounds. |
+
+Deliberately **not** changed, because both were judged out of scope in the original review: `compare` still has no language filter while `new` does, and `export --trends` still threads `max_stars` but none of the other trend filters. The `count_call_caps` `max(1, …)` floor can still overshoot a very small *programmatic* budget (it is unreachable through the CLI or the web form, which both enforce a floor).
+
 ## Remaining operator actions (not code defects)
 
 1. Create a fine-grained, public read-only token instead of the broad `gh` scopes used for validation.
