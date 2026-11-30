@@ -13,7 +13,7 @@ import threading
 from typing import Any
 
 from ..config import Settings
-from ..crawler import Crawler
+from ..crawler import Crawler, CrawlOptions
 from ..db import Database
 from ..github import GitHubClient
 
@@ -131,6 +131,9 @@ def run_crawl_job(
     single-flight slot is never stranded.
     """
     params = request if isinstance(request, CrawlRequest) else CrawlRequest.from_dict(request)
+    # The steering travels with the job's stored params, so a resumed web crawl
+    # keeps the qualifiers it was started with instead of re-planning unsteered.
+    options = CrawlOptions.from_dict(params.as_dict())
     database = database or Database(settings.db_path)
     client: Any = None
     heartbeat_thread: threading.Thread | None = None
@@ -171,12 +174,11 @@ def run_crawl_job(
 
         summary = crawler.run(
             profile=params.profile,
+            options=options,
             fetch_readmes=params.fetch_readmes,
             discovery=params.discovery,
             max_slices=params.max_slices,
             max_pages_per_slice=params.max_pages_per_slice,
-            in_readme=params.in_readme,
-            include_forks=params.include_forks,
             on_run_start=on_run_start,
             on_progress=set_phase,
         )

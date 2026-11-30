@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 import hashlib
+import re
 
 import pytest
 
 from github_tool import keywords
 from github_tool.config import Settings
-from github_tool.crawler import Crawler
+from github_tool.crawler import Crawler, CrawlOptions, parse_iso_date
 from github_tool.db import Database
 from github_tool.github import OfflineError
 from github_tool.keywords import CrawlProfile
@@ -42,6 +44,9 @@ class FakeClient:
         self.total_counts = total_counts or {}
         self.readme_results = readme_results or {}
         self.search_calls: list[tuple[str, int]] = []
+        # (sort, order) as the crawler passed them, so a steering change is
+        # visible instead of assumed.
+        self.sort_calls: list[tuple[str | None, str | None]] = []
         self.readme_calls: list[tuple[str, str | None]] = []
         self.graphql_calls: list[tuple[str, str | None]] = []
         self.count_calls: list[str] = []
@@ -49,15 +54,12 @@ class FakeClient:
         self.search_error: Exception | None = search_error
         self.graphql_pages: list[tuple[list[Repo], int, str | None]] = []
 
-    def count_search(self, query: str) -> int:
-        self.count_calls.append(query)
-        return int(self.total_counts.get(query, 0))
-
     def search_repositories(
-        self, query: str, *, sort: str = "stars", order: str = "desc",
+        self, query: str, *, sort: str | None = "stars", order: str = "desc",
         per_page: int | None = None, page: int = 1,
     ) -> SearchPage:
         self.search_calls.append((query, page))
+        self.sort_calls.append((sort, order))
         if self.search_error is not None:
             raise self.search_error
         if self.fail_page == (query, page):
@@ -67,6 +69,10 @@ class FakeClient:
         if total == 0 and items:
             total = len(items)
         return SearchPage(items=items, total_count=total)
+
+    def count_search(self, query: str) -> int:
+        self.count_calls.append(query)
+        return int(self.total_counts.get(query, 0))
 
     def get_readme(self, full_name: str, etag: str | None = None) -> ReadmeResult:
         self.readme_calls.append((full_name, etag))
@@ -187,6 +193,108 @@ def test_plan_profile_creates_and_persists_slices(monkeypatch, db, settings):
     assert sum(db.slice_counts(summary.run_id).values()) == 2
 
 
+def test_plan_profile_forwards_every_steering_option(monkeypatch, db, settings):
+    monkeypatch.setitem(
+        keywords.PROFILES,
+        "tiny",
+        CrawlProfile("tiny", ("rag",), ("Python",), min_stars=20, fetch_readmes=False),
+    )
+    options = CrawlOptions(
+        min_stars=50,
+        max_stars=5000,
+        created_after=date(2025, 1, 1),
+        pushed_after=date(2026, 1, 1),
+        license="mit",
+        exclude_archived=True,
+        in_readme=True,
+        include_forks=True,
+    )
+    slices = Crawler(settings, db, FakeClient()).plan_profile("tiny", options=options)
+
+    assert slices
+    for sl in slices:
+        assert "in:readme" in sl.query and "fork:true" in sl.query
+        assert "pushed:>=2026-01-01" in sl.query
+        assert "license:mit" in sl.query
+        assert "archived:false" in sl.query
+        assert sl.query.count("stars:") == 1
+        ceiling = re.search(r"stars:(\d+)\.\.(\d+)|stars:<=(\d+)", sl.query)
+        assert ceiling is not None
+        assert int(ceiling.group(2) or ceiling.group(3)) <= 5000
+        made = re.search(r"created:(\d{4}-\d{2}-\d{2})", sl.query)
+        if made:
+            assert date.fromisoformat(made.group(1)) >= date(2025, 1, 1)
+
+
+def test_a_resumed_run_keeps_the_steering_it_started_with(db, settings, monkeypatch):
+    # The composed query is what the slices persist, so the query *is* the
+    # steering: a resume must not re-plan and must not lose a qualifier.
+    monkeypatch.setitem(
+        keywords.PROFILES,
+        "tiny",
+        CrawlProfile("tiny", ("rag",), ("Python",), min_stars=20, fetch_readmes=False),
+    )
+    client = FakeClient()
+    crawler = Crawler(settings, db, client)
+    summary = crawler.run(
+        profile="tiny",
+        fetch_readmes=False,
+        max_slices=1,
+        options=CrawlOptions(min_stars=100, license="mit", exclude_archived=True),
+    )
+    assert summary.status == "paused"
+
+    stored = db.pending_slices(summary.run_id)
+    assert stored
+    for sl in stored:
+        assert "license:mit" in sl["query"]
+        assert "archived:false" in sl["query"]
+        assert "stars:>=100" in sl["query"]
+
+    # Resume with different steering: the stored queries win, and nothing is
+    # re-planned, so no further count call is made either.
+    calls_before_resume = len(client.count_calls)
+    resumed = crawler.run(
+        profile="tiny",
+        resume=summary.run_id,
+        fetch_readmes=False,
+        options=CrawlOptions(min_stars=9999, license="apache-2.0"),
+    )
+    assert resumed.status == "completed"
+    assert len(client.count_calls) == calls_before_resume
+    assert all("license:mit" in query for query, _page in client.search_calls)
+    assert all("archived:false" in query for query, _page in client.search_calls)
+    assert all("license:apache-2.0" not in query for query, _page in client.search_calls)
+
+
+def test_crawl_options_refuse_nonsense_steering():
+    with pytest.raises(ValueError):
+        CrawlOptions(min_stars=-1)
+    with pytest.raises(ValueError):
+        CrawlOptions(max_stars=-1)
+    with pytest.raises(ValueError):
+        CrawlOptions(min_stars=100, max_stars=50)
+    with pytest.raises(ValueError):
+        CrawlOptions(max_pages_per_slice=0)
+    with pytest.raises(ValueError):
+        CrawlOptions(slice_order="sideways")
+    with pytest.raises(ValueError):
+        CrawlOptions(license="mits")  # a typo is a search word, not a filter
+    with pytest.raises(ValueError):
+        CrawlOptions(created_after=date(2099, 1, 1))
+    with pytest.raises(ValueError):
+        CrawlOptions(pushed_after=datetime(2026, 9, 1))  # a timestamp, not a date
+
+
+def test_parse_iso_date_rejects_a_malformed_date():
+    assert parse_iso_date("2026-09-01") == date(2026, 9, 1)
+    assert parse_iso_date("") is None
+    assert parse_iso_date(None) is None
+    for bad in ("09/01/2026", "2026-13-01", "last tuesday", "2026-09-01T00:00:00"):
+        with pytest.raises(ValueError):
+            parse_iso_date(bad)
+
+
 def test_unknown_profile_raises(db, settings):
     crawler = Crawler(settings, db, FakeClient())
     with pytest.raises(ValueError):
@@ -199,6 +307,78 @@ def test_invalid_discovery_raises(db, settings):
     crawler = Crawler(settings, db, FakeClient())
     with pytest.raises(ValueError):
         crawler.run(profile="default", discovery="bogus")
+
+
+# ------------------------------------------------------------ slice ordering
+def test_rest_slice_order_steers_the_sort_parameter(db, settings):
+    q = "topic:rag language:Python stars:>=20"
+    client = FakeClient(
+        search_results={(q, 1): [make_repo(1)]}, total_counts={q: 1}
+    )
+    crawler = Crawler(settings, db, client)
+
+    crawler.run(
+        resume=seed_run(db, [one_slice(q, "rag", total_count=1)]),
+        fetch_readmes=False,
+        options=CrawlOptions(slice_order="stars"),
+    )
+    assert client.sort_calls == [("stars", "desc")]
+
+    client.sort_calls.clear()
+    crawler.run(
+        resume=seed_run(db, [one_slice(q, "rag", total_count=1)]),
+        fetch_readmes=False,
+        options=CrawlOptions(slice_order="updated"),
+    )
+    assert client.sort_calls == [("updated", "desc")]
+
+
+def test_best_match_order_omits_the_sort_parameter(db, settings):
+    q = "topic:rag language:Python stars:>=20"
+    run_id = seed_run(db, [one_slice(q, "rag", total_count=1)])
+    client = FakeClient(
+        search_results={(q, 1): [make_repo(1)]}, total_counts={q: 1}
+    )
+    crawler = Crawler(settings, db, client)
+
+    crawler.run(
+        resume=run_id, fetch_readmes=False,
+        options=CrawlOptions(slice_order="best-match"),
+    )
+    # GitHub's own default: no sort parameter at all, which is a different
+    # request from sorting by stars.
+    assert client.sort_calls == [(None, None)]
+
+
+def test_graphql_discovery_has_no_sort_knob_and_ignores_the_order(db, settings):
+    q = "topic:rag language:Python stars:>=20"
+
+    def graphql_run(order_by: str):
+        database = Database(settings.db_path)
+        database.initialize()
+        run = database.start_run("tiny")
+        database.add_slices(run, [one_slice(q, "rag", total_count=5000)])
+        client = FakeClient()
+        client.graphql_pages = [([make_repo(1)], 5000, None)]
+        summary = Crawler(settings, database, client).run(
+            resume=run,
+            fetch_readmes=False,
+            discovery="graphql",
+            options=CrawlOptions(slice_order=order_by),
+        )
+        assert summary.status == "completed"
+        return client
+
+    stars = graphql_run("stars")
+    updated = graphql_run("updated")
+    best = graphql_run("best-match")
+    # The GraphQL path documents that it cannot sort: the same queries in the
+    # same order, never a silently different ranking.
+    assert [q for q, _cursor in updated.graphql_calls] == [
+        q for q, _cursor in stars.graphql_calls
+    ]
+    assert [q for q, _cursor in best.graphql_calls] == [q for q, _cursor in stars.graphql_calls]
+    assert updated.graphql_calls == stars.graphql_calls
 
 
 # ------------------------------------------------------------------- REST

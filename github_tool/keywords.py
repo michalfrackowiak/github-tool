@@ -7,7 +7,7 @@ runs every variant and merges the results locally by repo id.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 
@@ -108,12 +108,49 @@ KEYWORD_BY_NAME: dict[str, Keyword] = {k.name: k for k in KEYWORDS}
 
 @dataclass(frozen=True)
 class CrawlProfile:
+    """A crawl preset plus its own steering defaults.
+
+    Beyond ``min_stars`` a profile can aim a run without any CLI flag: the
+    per-keyword ``keyword_weights`` order the keywords (heaviest planned first,
+    which matters when a run is cut short) and give heavier keywords a larger
+    share of the run's count-call budget; ``max_languages`` caps how many of the
+    declared languages are expanded, in declaration order; ``count_call_budget``
+    bounds the count requests one run of the profile may spend.
+    """
+
     name: str
     keywords: tuple[str, ...]
     languages: tuple[str, ...]
     min_stars: int = 20
     fetch_readmes: bool = True
     description: str = ""
+    keyword_weights: dict[str, int] = field(default_factory=dict)
+    max_languages: int | None = None
+    count_call_budget: int | None = None
+
+    def ordered_keywords(self) -> tuple[str, ...]:
+        """Keywords heaviest-first, stable within equal weights."""
+        weights = self.keyword_weights or {}
+        return tuple(
+            sorted(
+                self.keywords,
+                key=lambda slug: -max(1, int(weights.get(slug, 1))),
+            )
+        )
+
+    def language_budget(self) -> tuple[str, ...]:
+        """The languages this profile expands, capped in declaration order."""
+        if self.max_languages is None:
+            return self.languages
+        return self.languages[: max(0, self.max_languages)]
+
+    def steering(self) -> dict[str, object]:
+        """JSON-serializable steering defaults for the keyword map document."""
+        return {
+            "keyword_weights": dict(self.keyword_weights or {}),
+            "max_languages": self.max_languages,
+            "count_call_budget": self.count_call_budget,
+        }
 
 
 PROFILES: dict[str, CrawlProfile] = {
@@ -121,24 +158,38 @@ PROFILES: dict[str, CrawlProfile] = {
         "default",
         tuple(k.slug for k in KEYWORDS),
         ("Python", "TypeScript", "JavaScript", "Go", "Rust", "C", "C++", "Java", "PHP"),
+        # 12 keywords x 9 languages is the widest profile, so it is the one that
+        # needs the run-level count budget most: 2,592 calls covers every
+        # keyword x language x variant cell at 12 instead of 24.
+        count_call_budget=2592,
         description="All keywords across the most common languages",
     ),
     "ai": CrawlProfile(
         "ai",
         ("rag", "llm", "agents", "vector-db", "mcp", "inference", "embeddings", "finetuning"),
         ("Python", "TypeScript", "Go", "Rust"),
+        # Weights order the plan and split the budget: the two headline keywords
+        # keep a 19-call allowance per cell, the agent/vector/MCP trio 12, and
+        # the narrower three 6 — the same 768-call run total either way.
+        keyword_weights={
+            "rag": 3, "llm": 3, "agents": 2, "vector-db": 2, "mcp": 2,
+            "inference": 1, "embeddings": 1, "finetuning": 1,
+        },
+        count_call_budget=768,
         description="AI/LLM keywords",
     ),
     "systems": CrawlProfile(
         "systems",
         ("db", "inference", "api"),
         ("C", "C++", "Rust", "Go", "Zig"),
+        count_call_budget=420,
         description="Systems and infrastructure keywords",
     ),
     "web": CrawlProfile(
         "web",
         ("api", "self-hosted", "devtools", "llm"),
         ("TypeScript", "JavaScript", "Python", "Go", "PHP", "Ruby"),
+        count_call_budget=576,
         description="Web application and tooling keywords",
     ),
 }
@@ -168,6 +219,7 @@ def keyword_map_document() -> dict[str, object]:
                 "min_stars": p.min_stars,
                 "fetch_readmes": p.fetch_readmes,
                 "description": p.description,
+                **p.steering(),
             }
             for name, p in PROFILES.items()
         },

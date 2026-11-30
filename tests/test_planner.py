@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 import re
 
+import pytest
 
 from github_tool.keywords import Keyword
 from github_tool.planner import (
@@ -148,6 +149,221 @@ def test_plan_keyword_forwards_in_readme_and_forks():
     for sl in slices:
         assert "in:readme" in sl.query
         assert "fork:true" in sl.query
+
+
+def test_compose_query_emits_every_steering_qualifier_in_one_place():
+    # Fixed qualifier order: base, in:readme, fork:true, language, stars,
+    # created, pushed, license, archived — all emitted here and nowhere else.
+    assert (
+        compose_query(
+            "rag",
+            "Python",
+            (0, None),
+            min_stars=100,
+            max_stars=20000,
+            created_after=date(2026, 9, 1),
+            pushed_after=date(2026, 9, 1),
+            license="mit",
+            exclude_archived=True,
+            in_readme=True,
+            include_forks=True,
+        )
+        == "rag in:readme fork:true language:Python stars:100..20000 "
+        "created:>=2026-09-01 pushed:>=2026-09-01 license:mit archived:false"
+    )
+    # A recency floor with no bookend emits the bare >= qualifier.
+    assert (
+        compose_query("rag", None, (0, None), created_after=date(2026, 9, 1))
+        == "rag created:>=2026-09-01"
+    )
+    assert (
+        compose_query("rag", None, (0, None), pushed_after=date(2026, 9, 1))
+        == "rag pushed:>=2026-09-01"
+    )
+    # A ceiling with no floor is the open-ended <= form.
+    assert (
+        compose_query("rag", None, (0, None), max_stars=20000)
+        == "rag stars:<=20000"
+    )
+    assert compose_query("rag", None, (0, None), license="apache-2.0") == (
+        "rag license:apache-2.0"
+    )
+    assert compose_query("rag", None, (0, None), exclude_archived=True) == (
+        "rag archived:false"
+    )
+    # No steering means no new qualifier: the default query is unchanged.
+    assert compose_query("rag", "Python", (10, 49)) == "rag language:Python stars:10..49"
+
+
+def test_ceiling_and_floor_fold_into_one_qualifier_each():
+    # GitHub unions repeated qualifiers of the same kind instead of intersecting
+    # them, so a ceiling beside a range must replace the clause, not add one.
+    query = compose_query(
+        "rag", None, (5000, 19999), min_stars=20, max_stars=20000
+    )
+    assert query == "rag stars:5000..19999"
+    assert query.count("stars:") == 1
+
+    query = compose_query("rag", None, (0, None), min_stars=20, max_stars=20000)
+    assert query == "rag stars:20..20000"
+    assert query.count("stars:") == 1
+
+    # The same rule for the recency floor: one created: clause per query.
+    query = compose_query(
+        "rag", None, (0, None), (date(2026, 10, 1), date(2026, 11, 1)),
+        created_after=date(2026, 9, 1),
+    )
+    assert query == "rag created:2026-10-01..2026-11-01"
+    assert query.count("created:") == 1
+
+    # A slice range that predates the floor keeps the floor, so the query still
+    # asks a question GitHub can answer instead of an inverted range.
+    query = compose_query(
+        "rag", None, (0, None), (date(2010, 1, 1), date(2010, 6, 1)),
+        created_after=date(2026, 9, 1),
+    )
+    assert query == "rag created:>=2026-09-01"
+    assert query.count("created:") == 1
+
+
+def test_plan_slices_carries_the_steering_into_every_slice():
+    # The base query (floor folded with the ceiling) is over the cap, so the
+    # planner splits it; every emitted slice must carry the whole steering.
+    base = (
+        "rag language:Python stars:50..20000 created:>=2025-01-01 "
+        "pushed:>=2026-01-01 license:mit archived:false"
+    )
+
+    def count_fn(query: str) -> int:
+        return 50_000 if query == base else 100
+
+    slices = plan_slices(
+        "rag",
+        "Python",
+        count_fn,
+        today=date(2026, 11, 24),
+        min_stars=50,
+        max_stars=20000,
+        created_after=date(2025, 1, 1),
+        pushed_after=date(2026, 1, 1),
+        license="mit",
+        exclude_archived=True,
+    )
+    assert len(slices) > 1
+    for sl in slices:
+        assert "pushed:>=2026-01-01" in sl.query
+        assert "license:mit" in sl.query
+        assert "archived:false" in sl.query
+        # One qualifier of each kind: repeated clauses union instead of narrow.
+        assert sl.query.count("stars:") == 1
+        assert sl.query.count("created:") <= 1
+        # Nothing is planned above the ceiling...
+        ceiling = re.search(r"stars:(\d+)\.\.(\d+)|stars:<=(\d+)", sl.query)
+        assert ceiling is not None
+        top = int(ceiling.group(2) or ceiling.group(3))
+        assert top <= 20000
+        # ...and no created range starts before the recency floor.
+        made = re.search(r"created:(\d{4}-\d{2}-\d{2})", sl.query)
+        if made:
+            assert date.fromisoformat(made.group(1)) >= date(2025, 1, 1)
+
+
+def test_plan_slices_emits_the_floor_qualifier_when_nothing_is_split():
+    slices = plan_slices(
+        "rag",
+        "Python",
+        lambda query: 5,
+        today=date(2026, 11, 24),
+        created_after=date(2025, 1, 1),
+        pushed_after=date(2026, 1, 1),
+        license="mit",
+        exclude_archived=True,
+    )
+    assert len(slices) == 1
+    assert slices[0].query == (
+        "rag language:Python created:>=2025-01-01 pushed:>=2026-01-01 "
+        "license:mit archived:false"
+    )
+
+
+def test_plan_keyword_forwards_every_new_steering_option():
+    slices = plan_keyword(
+        "rag",
+        "Python",
+        lambda query: 5,
+        today=date(2026, 11, 24),
+        min_stars=50,
+        max_stars=20000,
+        created_after=date(2025, 1, 1),
+        pushed_after=date(2026, 1, 1),
+        license="mit",
+        exclude_archived=True,
+    )
+    assert slices
+    for sl in slices:
+        # The floor and the ceiling arrive as one clause, never two.
+        assert "stars:50..20000" in sl.query
+        assert sl.query.count("stars:") == 1
+        assert "created:>=2025-01-01" in sl.query
+        assert "pushed:>=2026-01-01" in sl.query
+        assert "license:mit" in sl.query
+        assert "archived:false" in sl.query
+        assert sl.keyword == "rag"
+
+
+def test_ceiling_above_the_lowest_segment_clamps_the_plan():
+    def count_fn(query: str) -> int:
+        # Every explicit star range fits; the open forms do not.
+        return 100 if re.search(r"stars:\d+\.\.\d+", query) else 50_000
+
+    slices = plan_slices(
+        "rag", "Python", count_fn, today=date(2026, 11, 24), max_stars=49
+    )
+    assert len(slices) > 1
+    for sl in slices:
+        bounds = re.search(r"stars:(\d+)\.\.(\d+)", sl.query)
+        assert bounds is not None
+        assert int(bounds.group(2)) <= 49
+    # The segments above the ceiling are never planned at all.
+    assert not any("stars:50..199" in sl.query for sl in slices)
+    assert not any("stars:>=100000" in sl.query for sl in slices)
+    # ...and the boundary between two segments still covers the ceiling itself.
+    assert any("stars:10..49" in sl.query for sl in slices)
+
+
+def test_a_ceiling_below_the_floor_is_refused():
+    with pytest.raises(ValueError):
+        plan_slices(
+            "rag", "Python", lambda query: 5,
+            today=date(2026, 11, 24), min_stars=100, max_stars=50,
+        )
+    with pytest.raises(ValueError):
+        plan_keyword(
+            "rag", "Python", lambda query: 5,
+            today=date(2026, 11, 24), min_stars=100, max_stars=50,
+        )
+
+
+def test_dry_planning_needs_no_count_function():
+    # plan_slices() without a count function is the request-free path the CLI's
+    # --dry-run/--plan-only mode uses: the steering is still composed.
+    slices = plan_slices(
+        "rag",
+        "Python",
+        None,
+        today=date(2026, 11, 24),
+        min_stars=100,
+        max_stars=20000,
+        created_after=date(2026, 9, 1),
+        license="mit",
+        exclude_archived=True,
+    )
+    assert slices
+    assert slices[0].query == (
+        "rag language:Python stars:100..20000 created:>=2026-09-01 "
+        "license:mit archived:false"
+    )
+    assert slices[0].estimated_count is None
 
 
 def test_compose_query_formats_stars_and_dates():
