@@ -1,6 +1,6 @@
 # GitHub-Tool — Build Roadmap
 
-**Status:** Phases 0–13 implemented and validated. The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Eight independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 348 tests pass with no skips/xfails. **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
+**Status:** Phases 0–13 implemented and validated; **Phases 14–16 planned** (more rankings and views, crawler steering, and Hugging Face models/datasets/spaces with statistics). The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Eight independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 348 tests pass with no skips/xfails. **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
 
 | Phase | Focus | Estimate |
 |---|---|---|
@@ -18,6 +18,9 @@
 | 11 | Auto-saved searches & web crawl trigger | 2–3 days |
 | 12 | UI and ranking improvements (follow-up) | 2–3 days |
 | 13 | Leaderboards, velocity rates, extended display/filters | 1–2 days |
+| 14 | More rankings and views (Phase 13 follow-up) | 2–3 days |
+| 15 | Crawler configuration and steering | 2–3 days |
+| 16 | Hugging Face models, datasets, spaces, and statistics | 3–5 days |
 
 ## Phase 0 — Validate (½ day)
 
@@ -181,3 +184,51 @@ Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtas
 - [x] 6.5 Docs and counts: README (CLI rows, examples, Architecture UI bullet), `roadmap.md`, `docs/ui-improvements-plan.md`, and a Phase 13 section in `docs/live-validation.md` with measured timings and offline smoke checks; test/coverage counts refreshed everywhere they appear.
 
 **Done when:** every advertised trend filter is implemented by the export that carries it, no enum param is silently coerced, the CLI table/JSON matches the web export for the same request, and the full pytest suite passes with `ruff check .` clean and coverage ≥ 85%. — Verified with 348 passing tests, 0 skipped/xfailed, 89.54% coverage.
+
+## Phase 14 — More rankings and views (2–3 days)
+
+Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtask 7. Fifth independent reviewer pass; the ranking vocabulary stopped at "most gained", which says nothing about repos that are *losing* stars, about small repos growing fast in relative terms, or about a repo's position inside its own language.
+
+- [ ] 14.1 `decaying` sort: rank by the *largest net star loss* over the selected window, incomplete-data rows last. Removals and migrations are real signal (a repo being unstarred en masse is not the same as a repo that merely stopped growing), and it is the exact mirror of `most_gained` so it costs one comparator, not a new subsystem.
+- [ ] 14.2 `breakout` sort: rank by relative growth among repos **below** a star ceiling, so a 400-star repo growing 30% outranks a 60,000-star repo growing 1%. Distinct from `new_rising` (absolute gain) and `hot_new` (creation age only) — the differentiator is the *relative* measure plus a ceiling, and it needs its own regression test pinning that a tiny repo beats a large one.
+- [ ] 14.3 `cooling` sort: repos whose daily gain peaked earlier in the window and has since turned negative (momentum reversed inside the window, not just "low overall gain"). Derived from the same stored daily rows; `None` for incomplete windows.
+- [ ] 14.4 Percentile column: each row's rank inside its own language for the selected sort, on `/trends` and in both export builders, so "3rd fastest-growing Rust repo this week" is readable without opening the Boards page.
+- [ ] 14.5 `/views/languages`: a language × window matrix of the top mover per language (one row per language, one column per window) built from **one** candidate pool and one `bulk_trend_windows` call, then in-memory slicing — the leaderboards cost rule, reused rather than re-derived.
+- [ ] 14.6 `/views/compare`: gainers and decliners for the same window side by side (top N of `most_gained` next to top N of `decaying`), plus `/views/new`: repos created inside the window ranked by stars, so "what appeared this month" is answerable.
+- [ ] 14.7 CLI parity: every new sort is a `trends --sort` value, every new view a reachable command or flag, and every new column lands in both the web and CLI export builders with a test that the page and its export agree.
+
+## Phase 15 — Crawler configuration and steering (2–3 days)
+
+Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtask 8. The crawler currently exposes exactly one steering knob (`CrawlProfile.min_stars`) and no user-facing way to aim a run. Everything below threads through the single choke point `planner.compose_query` (planner.py:96‑108), so there is one place that can emit a qualifier and one place that can forget to — the existing `in_readme`/`include_forks` forwarding rule (`docs/review-fixes.md:118`) applies to every new option.
+
+- [ ] 15.1 A frozen `CrawlOptions` dataclass (crawler.py) carrying the steering: `min_stars`, `max_stars`, `created_after`, `pushed_after`, `license`, `exclude_archived`, `max_pages_per_slice`, `slice_order`, plus the `in_readme`/`include_forks` flags already threaded. `Crawler.plan_profile` and `Crawler.run` read it instead of ad-hoc booleans, so a new option is one field plus one `compose_query` clause.
+- [ ] 15.2 New query qualifiers: `pushed:>=DATE` (recency, reusing the `_window_qualifier` precedent at cli.py:36‑46), `created:>=DATE`, `stars:<=N` (ceiling), `license:X`, `archived:false`, and `NOT ...` exclusions — all emitted only by `compose_query`, so the REST and GraphQL paths and every test that asserts exact query strings stay in one place.
+- [ ] 15.3 Slice ordering strategy: `--order-by stars|updated|best-match` steering the REST `search_repositories(sort=..., order=...)` call at crawler.py:313 (today hardcoded `stars`/`desc`); the GraphQL path documents that it has no sort knob and therefore ignores it rather than silently differing.
+- [ ] 15.4 CLI: `github-tool crawl` gains `--min-stars`, `--max-stars`, `--created-after`, `--pushed-after`, `--license`, `--exclude-archived`, `--order-by`, `--slice-cap`, `--sample N`, and a `--dry-run` that prints the composed queries without fetching; `--plan-only` keeps its current meaning and shows the steering applied.
+- [ ] 15.5 Web `/crawl` form: the same steering controls, each bounded (floors clamped, dates validated, unknown enum values rejected with the valid list) and round-tripped through `CrawlRequest`/`crawl_jobs.params` so a resumed job keeps the steering it was started with.
+- [ ] 15.6 Steering defaults per profile: `CrawlProfile` gains optional steering fields (a per-keyword weight used to order and budget slices, a per-profile language budget) so `ai` and `systems` can be aimed differently without CLI flags; `PROFILES` stays JSON-serializable for `docs/keyword-map.json`.
+- [ ] 15.7 A count budget guard: `plan_profile` currently spends `max_count_calls=24` per keyword×language×variant (crawler.py:115); steering must expose a run-level budget so a wide run cannot turn into thousands of count calls, and `--dry-run` reports the projected call total before any request is made.
+
+## Phase 16 — Hugging Face models, datasets, spaces, and statistics (3–5 days)
+
+Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtask 9. The tool answers "what is GitHub trending"; this phase answers "what is the model/dataset ecosystem trending", which is the same question over a different host with a different popularity metric (`likes`, `downloads`, `trendingScore` instead of stars). Design rules copied deliberately: store the counter, snapshot it daily ourselves, and derive growth windows the same way star history is derived — never launder a partial window into a plausible number.
+
+- [ ] 16.1 Client `github_tool/hf.py`: `HuggingFaceClient` mirroring `GitHubClient` (constructor with injectable `transport`/`sleep`/`clock`/`cache`, offline gate before any transport call, `RateLimit`-header handling, the same retry/backoff) for `GET /api/models`, `/api/datasets`, `/api/spaces` (list, `sort=downloads|likes|trendingScore|createdAt|lastModified`, `direction`, `limit`) and `GET /api/{kind}/{repo_id}` for exact counters. Optional `HF_TOKEN` — every read endpoint used here is public, so the token only raises the anonymous rate limit.
+- [ ] 16.2 Store: new `hf_repos` (kind `model|dataset|space`, TEXT id `owner/name`, `likes`, `downloads`, `trending_score`, `pipeline_tag`, `library_name`, `tags`, `created_at`, `last_modified`, `gated`), `hf_repo_keywords` (crawled-keyword membership, mirroring `repo_keywords`), `hf_daily` (one row per repo per day per counter — the HF equivalent of `star_daily`), and an FTS5 table mirroring `repos_fts`. Schema version 3 with additive migrations only.
+- [ ] 16.3 CLI: `github-tool hf-models|hf-datasets|hf-spaces` (search, filter, sort, `--json`) to browse live or indexed results, and `github-tool hf snapshot` to write today's counters for the indexed set (the HF equivalent of `snapshot`), with `--kind`, `--limit`, and the offline gate.
+- [ ] 16.4 Rankings engine `github_tool/hf_rankings.py`: gain windows over `hf_daily` for each counter (`likes`, `downloads`, `trending_score`), the incomplete-data-last invariant, `velocity_for`-style rates, and `hf boards`/CLI `leaderboards` parity for categories `pipeline_tag`, `library`, and kind.
+- [ ] 16.5 Web views: `/hf` (index overview + kind tabs), `/hf/trends` (window + sort + filters + rate columns), `/hf/boards` (top-N per pipeline_tag/library/kind per period), `/hf/repo/{owner}/{name}` detail with counter history, plus CSV/MD/JSON exports carrying exactly the page's filters and a nav entry — following the `/trends` → `/leaderboards` → export parity contract.
+- [ ] 16.6 Cross-source link: match HF models/datasets to GitHub repos by the URL on the model card (and by `repo:` tag convention), so a model row shows its GitHub stars alongside its HF likes, and a GitHub repo page shows its HF mirror when one exists. No fuzzy name matching — an explicit URL/tag match only, or nothing.
+- [ ] 16.7 Docs and validation: README CLI/views/architecture rows, roadmap, a Phase 16 section in `docs/live-validation.md` with real measured timings, and the **required external integrations** table below.
+
+### Required external integrations (Phase 15–16)
+
+| Integration | Endpoint(s) | Auth | Limits (verified live) | Used for |
+|---|---|---|---|---|
+| GitHub REST + GraphQL | `api.github.com/search/repositories`, `/graphql` | PAT (optional for public data) | 5,000/hr core; 30/min search | existing index, crawl, snapshots |
+| Hugging Face Hub API | `huggingface.co/api/models`, `/api/datasets`, `/api/spaces`, `/api/{kind}/{repo_id}` | none required for public reads; optional `HF_TOKEN` for higher limits and gated repos | 500 requests / 5 min anonymous per IP; 1,000 / 5 min authenticated free tier | model/dataset/space metadata and counters |
+| Hugging Face resolver (raw card) | `huggingface.co/{repo}/raw/main/README.md` | none for public repos | same resolver bucket (3,000 / 5 min anonymous) | extracting the linked GitHub repo URL for 16.6 |
+| GitHub Trending HTML | `github.com/trending` | none | page bucket, few requests/day | existing hint source (unchanged) |
+| OSS Insight | `api.ossinsight.io/v1/trends/repos` | none | unavailable since 2026-03-01 | kept, marked unavailable |
+
+All HF reads are public and cheap enough to run unauthenticated; no account, credential, or paid tier is required for Phases 15–16, and `GITHUB_TOOL_OFFLINE=1` must gate every HF path exactly as it gates GitHub.

@@ -207,3 +207,115 @@ still propagate.
 
 Repeat: run crawl in background → review → plan → implement (subagents) → verify →
 commit/push → PR → review → merge. Keep the local `main` synced after each merge.
+
+---
+
+## Subtask 7 — More rankings and views (Phase 14)
+
+Fifth reviewer pass; the ranking vocabulary stops at "most gained", which says
+nothing about repos losing stars, about small repos growing fast in relative
+terms, or about a repo's position inside its own language.
+
+- [ ] 7.1 `decaying` sort — rank by the largest *net star loss* over the selected
+      window, incomplete-data rows last. `star_daily.stars_gained` can be
+      negative, so `gain(window)` is already signed; the work is the comparator
+      in `_sorted_rows` plus a display convention that does not hardcode `+`
+      (`trends.html`, `cli.py` gain cells, `export._clean`).
+- [ ] 7.2 `breakout` sort — relative growth among repos **below** a star ceiling,
+      so a 400-star repo growing 30% outranks a 60,000-star repo growing 1%.
+      Distinct from `new_rising` (absolute gain), `fastest_growth` (all sizes),
+      and `hot_new` (creation age only): the differentiator is relative measure
+      + a new `max_stars` param threaded into `get_trending`.
+- [ ] 7.3 `cooling` sort — repos whose daily gain peaked earlier in the window and
+      has since turned negative (momentum reversed *inside* the window). Derived
+      from `star_daily` rows already loaded; `None` for incomplete windows, so
+      partial windows never launder into a plausible number.
+- [ ] 7.4 Percentile column — each row's rank inside its own language for the
+      selected sort, on `/trends` and in both export builders.
+- [ ] 7.5 `/views/languages` — language × window matrix of the top mover per
+      language, from one candidate pool and one `bulk_trend_windows` call, then
+      in-memory slicing (the `leaderboards()` cost rule reused, not re-derived).
+- [ ] 7.6 `/views/compare` (top gainers beside top decliners for one window) and
+      `/views/new` (repos created inside the window ranked by stars).
+- [ ] 7.7 CLI parity: every new sort is a `trends --sort` value, every new view a
+      reachable command/flag, and every new column lands in **both**
+      `_trend_export_rows` copies (`web/app.py` and `cli.py`) with a test that the
+      page and its export agree.
+
+## Subtask 8 — Crawler configuration and steering (Phase 15)
+
+The crawler exposes exactly one steering knob (`CrawlProfile.min_stars`) and no
+user-facing way to aim a run. Every option threads through the single choke
+point `planner.compose_query` (planner.py:96‑108) and `Crawler.run`, so the
+`in_readme`/`include_forks` forwarding rule (`docs/review-fixes.md:118`) applies
+to each new option: accepted by `plan_slices`, `plan_keyword`, `Crawler.run`,
+`cli.cmd_crawl`, `CrawlRequest`/`from_dict`, and the `/crawl` form.
+
+- [ ] 8.1 Frozen `CrawlOptions` in `crawler.py`: `min_stars`, `max_stars`,
+      `created_after`, `pushed_after`, `license`, `exclude_archived`,
+      `max_pages_per_slice`, `slice_order`, `in_readme`, `include_forks`.
+      `Crawler.plan_profile` and `Crawler.run` read it instead of ad-hoc booleans.
+- [ ] 8.2 New qualifiers emitted **only** by `compose_query`: `pushed:>=DATE`
+      (the `_window_qualifier` precedent at cli.py:36‑46), `created:>=DATE`,
+      `stars:<=N`, `license:X`, `archived:false`.
+- [ ] 8.3 `--order-by stars|updated|best-match` steering the REST call at
+      crawler.py:313 (today hardcoded `stars`/`desc`); the GraphQL path documents
+      that it has no sort knob and ignores it rather than silently differing.
+- [ ] 8.4 CLI `crawl` gains `--min-stars`, `--max-stars`, `--created-after`,
+      `--pushed-after`, `--license`, `--exclude-archived`, `--order-by`,
+      `--slice-cap`, `--sample N`, `--dry-run`; every flag has help text
+      (`test_regressions.py:323 test_every_cli_option_has_help_text`).
+- [ ] 8.5 Web `/crawl` form gains the same controls, each bounded (floors clamped,
+      dates validated, unknown enum values rejected with the valid list) and
+      round-tripped through `CrawlRequest`/`crawl_jobs.params` so a resumed job
+      keeps the steering it started with.
+- [ ] 8.6 Per-profile steering defaults on `CrawlProfile` (per-keyword weight used
+      to order/budget slices, a per-profile language budget) with
+      `keyword_map_document()` still JSON-serializable.
+- [ ] 8.7 A run-level count budget (today `plan_profile` spends `max_count_calls=24`
+      per keyword×language×variant), with `--dry-run` reporting the projected call
+      total before any request is made.
+
+## Subtask 9 — Hugging Face models, datasets, spaces, and statistics (Phase 16)
+
+Same question as GitHub trends, different host, different popularity metric
+(`likes`, `downloads`, `trendingScore` instead of stars). Design rules copied
+deliberately: store the counter, snapshot it daily ourselves, derive growth
+windows the same way star history is derived, and never launder a partial window
+into a plausible number. All reads are public; `HF_TOKEN` only raises the
+anonymous limit (500 req / 5 min per IP).
+
+- [ ] 9.1 `github_tool/hf.py` `HuggingFaceClient` mirroring `GitHubClient`
+      (injectable `transport`/`sleep`/`clock`/`cache`, offline gate before any
+      transport call, `RateLimit`-header handling, the same retry/backoff):
+      `list(kind=model|dataset|space, ...)` over `/api/{kind}` and
+      `repo_detail(kind, repo_id)` over `/api/{kind}/{repo_id}`. `Settings` gains
+      `hf_url`/`hf_token` (`repr=False`), `hf_configured` in `redacted()`.
+- [ ] 9.2 Store: `hf_repos` (TEXT id `owner/name`, kind, likes, downloads,
+      trending_score, pipeline_tag, library_name, tags, created_at,
+      last_modified, gated), `hf_repo_keywords` (mirroring `repo_keywords`),
+      `hf_daily` (one row per repo per day per counter — the HF `star_daily`),
+      `hf_fts` (mirroring `repos_fts` + triggers). Schema version 3, additive
+      migrations only, every method opening exactly one `connect()` block.
+- [ ] 9.3 `github_tool/hf_stats.py` — the snapshot owner: write today's counters for
+      the indexed set (`hf snapshot`) and derive gain windows from `hf_daily` with
+      the same completeness rule as `star_gain`.
+- [ ] 9.4 `github_tool/hf_rankings.py` — windows over `hf_daily` per counter,
+      incomplete-data-last, `velocity_for`-style rates, and boards by
+      `pipeline_tag` / `library` / kind reusing the `leaderboards()` cost rule.
+- [ ] 9.5 CLI `hf-models|hf-datasets|hf-spaces` (search/filter/sort/`--json`),
+      `hf snapshot`, `hf trends`, `hf boards` — every flag has help text.
+- [ ] 9.6 Web `/hf`, `/hf/trends`, `/hf/boards`, `/hf/repo/{owner}/{name}` plus
+      CSV/MD/JSON exports carrying exactly the page's filters, a nav entry, and the
+      no-silent-coercion rule on enum params.
+- [ ] 9.7 Cross-source link: match HF repos to GitHub repos by the URL on the model
+      card / `repo:` tag only — no fuzzy name matching, or nothing. A model row can
+      then show GitHub stars next to HF likes.
+- [ ] 9.8 Regression tests per item (client with `MockTransport`, store idempotence,
+      window math, export parity, CLI/web 400 behaviour), and a Phase 16 section in
+      `docs/live-validation.md` with real measured timings.
+
+## Loop
+
+Repeat: run crawl in background → review → plan → implement (subagents) → verify →
+commit/push → PR → review → merge. Keep the local main synced after each merge.
