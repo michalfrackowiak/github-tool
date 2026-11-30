@@ -326,3 +326,31 @@ def test_offline_settings_raise_offline_error_before_transport(db):
             client.search_repositories("rag")
     finally:
         client.close()
+
+
+def test_search_omits_sort_when_the_caller_has_no_preference(settings):
+    """`sort=None` must not be sent as an empty `sort=` parameter.
+
+    GitHub's default ordering (best match) is the *absence* of the parameter, so
+    `crawl --order-by best-match` maps to no sort at all. Sending `sort=` is a
+    value the API happens to tolerate and stricter builds reject, and it also
+    desynchronises the ETag cache key from the request URL.
+    """
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            200, json={"total_count": 1, "items": []}, headers=RATE_HEADERS
+        )
+
+    client, _ = build_client(settings, handler)
+    client.search_repositories("topic:rag", sort=None, order=None)
+    client.search_repositories("topic:rag", sort="stars", order="desc")
+    client.search_repositories("topic:rag", sort="updated", order="desc")
+
+    assert "sort=" not in seen[0]
+    assert "order=" not in seen[0]
+    assert "per_page=100" in seen[0]
+    assert "sort=stars&order=desc" in seen[1]
+    assert "sort=updated&order=desc" in seen[2]

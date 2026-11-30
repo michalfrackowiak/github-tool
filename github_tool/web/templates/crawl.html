@@ -72,6 +72,8 @@
   <p class="banner">One crawl is already queued or running. A new request will be rejected until it finishes.</p>
   {% endif %}
   <form method="post" action="/crawl">
+  <fieldset>
+    <legend>Bounds <span class="muted small">— a web crawl stays small</span></legend>
     <label>
       Profile
       <select name="profile">
@@ -96,6 +98,40 @@
     <label class="checkbox"><input type="checkbox" name="fetch_readmes" value="1"> Fetch READMEs</label>
     <label class="checkbox"><input type="checkbox" name="in_readme" value="1"> Match README text</label>
     <label class="checkbox"><input type="checkbox" name="include_forks" value="1"> Include forks</label>
+  </fieldset>
+  <fieldset class="steering">
+    <legend>Steering <span class="muted small">— aim the crawl (same options as the CLI)</span></legend>
+    <label>
+      Min stars
+      <input type="number" name="min_stars" min="0" max="{{ max_min_stars }}" value="0">
+    </label>
+    <label>
+      Max stars
+      <input type="number" name="max_stars" min="0" max="1000000" value="" placeholder="no ceiling">
+    </label>
+    <label>
+      Created on or after
+      <input type="date" name="created_after" value="">
+    </label>
+    <label>
+      Pushed on or after
+      <input type="date" name="pushed_after" value="">
+    </label>
+    <label>
+      License
+      <select name="license">
+        <option value="">any license</option>
+        {% for key in license_keys %}<option value="{{ key }}">{{ key }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>
+      Slice order
+      <select name="slice_order">
+        {% for order in slice_orders %}<option value="{{ order }}" {% if order == 'stars' %}selected{% endif %}>{{ order }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="checkbox"><input type="checkbox" name="exclude_archived" value="1"> Exclude archived repos</label>
+  </fieldset>
     <button type="submit" {% if offline or active_job %}disabled{% endif %}>Start crawl</button>
   </form>
   <p class="muted small">Each discovered repo is written to the local database immediately by the same crawler used by the CLI. Keep this UI bound to loopback unless you add authentication.</p>

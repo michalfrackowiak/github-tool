@@ -1,6 +1,6 @@
 # Live end-to-end validation
 
-*Run 2026-11-24 on Windows, Python 3.14.8, authenticated with the existing `gh` token. Temporary databases under `%TEMP%`; no token values were printed.*
+*Run 2026-11-24 on Windows, Python 3.14.8, authenticated with the existing `gh` token. Temporary databases under `%TEMP%`; no token values were printed. Phase 15 checks added 2026-11-30 against the live index at `C:\Users\asusj\.github-tool\github-tool.db` (29,667 repos).*
 
 ## Summary
 
@@ -18,6 +18,7 @@
 | 12 | UI + ranking improvements | `hot_new`/keyword/min-gain/limit on `/trends`, per-language counts, search sort/limit controls, and trend-column exports verified offline against the 29,524-repo index (348 tests, 89.54% coverage) |
 | 13 | Leaderboards, rates, complete toggle, quick picks, CLI parity | `/leaderboards` default/keywords and invalid-period 400, `/trends` rate columns, the `complete=1` toggle and its export parity, the quick-pick chips, and `github-tool leaderboards` table + `--json` all verified offline against the live index (348 tests, 89.54% coverage) |
 | 14 | New rankings, percentile column, three views, CLI parity | the three new sorts are wired end to end (engine → CLI → page → both export copies) and pinned by unit tests with seeded signed/reversing data; on the live index the data behind them does not exist yet (0 negative 7-day gains, 0 repos with star history below a 5,000-star ceiling, 0 momentum reversals), so the pages honestly render empty instead of inventing signal; the language-percentile column appears on the page and in the CSV; `/views/languages`, `/views/compare`, `/views/new` all render 200 offline against the live index with 400s on unknown windows (391 tests, 90.15% coverage) |
+| 15 | Crawler configuration and steering | every new qualifier is emitted by `compose_query` alone and pinned by exact-string tests; `--dry-run`/`--plan-only` compose the plan with **zero** requests (proved by the `DryRunClient` seam and by `--offline` accepting either flag), the count-call budget is respected, a resume keeps the composed queries it started with, and the `/crawl` steering fieldset renders 200 offline against the live index while `POST /crawl` still refuses offline with 503 (426 tests, 90.94% coverage) |
 
 ## Phase 1 — links
 
@@ -205,6 +206,112 @@ and no cache was added for the same reason recorded in Phase 13.
 - Suite as shipped: **391 tests pass, 0 skipped/xfailed; 90.15% coverage**, `ruff check .` clean.
 - Every new test was written before the change it covers and observed failing: the engine sorts and percentiles, the `min_gain` exemption for the momentum rankings, the `max_stars` ceiling, the percentile column, all three views (page shape, 400 behaviour, export parity, empty states), and the CLI table/JSON for all three new commands.
 - The percentile column is deliberately not offered on `/views/*`: those views already rank within one language or one direction, so a second rank-in-group column would repeat the row's own position.
+
+## Phase 15 — crawler configuration and steering
+
+All checks below ran against the live index at `C:\Users\asusj\.github-tool\github-tool.db`
+(**29,667 repos**) with `GITHUB_TOOL_OFFLINE` unset for the previews and set for the
+offline route checks. No crawl, count, or README request was made: the previews
+compose the plan from the profile's keyword × language × variant matrix.
+
+### The preview makes no request
+
+```text
+$ python -m github_tool crawl --profile ai --dry-run --order-by updated --pushed-after 2026-09-01 --min-stars 100 --license mit
+Crawl plan for profile ai — no count, search or README request was made
+Steering: min_stars=100 max_stars=None created_after=- pushed_after=2026-09-01 license=mit exclude_archived=false in_readme=false include_forks=false order_by=updated sample_pages=-
+Slice cap: 60 per query
+Queries: 88 composed (one per keyword x language x variant); at most 5520 if every one of them has to be split
+Projected count calls: at most 728 (88 at best)
+   1  topic:rag language:Python stars:>=100 pushed:>=2026-09-01 license:mit
+   2  "retrieval augmented generation" language:Python stars:>=100 pushed:>=2026-09-01 license:mit
+   3  topic:rag language:TypeScript stars:>=100 pushed:>=2026-09-01 license:mit
+   4  "retrieval augmented generation" language:TypeScript stars:>=100 pushed:>=2026-09-01 license:mit
+   … 88 rows in total, one per keyword × language × variant
+```
+
+`--offline --plan-only` prints the same header (exit 0) — previously `--plan-only`
+spent live count calls and failed outright in offline mode. `--offline` *without* a
+preview flag is still refused: `error: Offline mode is enabled; network access is
+disabled.` (exit 1).
+
+### Steering and the slice cap
+
+```text
+$ python -m github_tool crawl --profile ai --plan-only --max-stars 20000 --exclude-archived --slice-cap 3
+Crawl plan for profile ai — no count, search or README request was made
+Steering: min_stars=20 max_stars=20000 created_after=- pushed_after=- license=- exclude_archived=true in_readme=false include_forks=false order_by=stars sample_pages=-
+Slice cap: 3 per query
+Queries: 88 composed (one per keyword x language x variant); at most 276 if every one of them has to be split
+Projected count calls: at most 728 (88 at best)
+   1  topic:rag language:Python stars:20..20000 archived:false
+   2  "retrieval augmented generation" language:Python stars:20..20000 archived:false
+   … 88 rows in total
+```
+
+The ceiling folds into the single `stars:` clause (`stars:20..20000`), never a second
+one — GitHub unions repeated qualifiers of the same kind instead of intersecting
+them, so `stars:>=20 stars:<=20000` would *widen* the query.
+
+### Refusals
+
+```text
+$ python -m github_tool crawl --profile ai --dry-run --order-by sideways
+error: Unknown slice order 'sideways'; valid values: stars, updated, best-match
+$ echo $?
+1
+```
+
+Also refused, each with exit 1: `--min-stars 500 --max-stars 100` (a ceiling below the
+floor), `--pushed-after last tuesday` (a malformed date), `--license mits` (a typo
+GitHub would read as a search word), `--sample 0`, `--slice-cap 0`.
+
+### The count-call budget
+
+| Profile | Keywords × languages | Composed queries | Projected count calls | Budget | Per-cell allowances |
+|---|---|---|---|---|---|
+| `default` | 12 × 9 | 315 | 2,592 | 2,592 | 8–12 |
+| `ai` | 8 × 4 | 92 (88 unique) | 728 | 768 | 19 (rag/llm), 12 (agents, vector-db, mcp), 4–8 (the rest) |
+| `systems` | 3 × 5 | 45 | 405 | 420 | 9 |
+| `web` | 4 × 6 | 72 | 576 | 576 | 8 |
+
+Before this phase every keyword × language × variant cell had its own 24-call
+allowance, so the same profiles could spend 7,560 (`ai`), 5,184 (`default`), 2,520
+(`systems`) and 3,456 (`web`) count requests on one run. The projection is what
+`--dry-run` prints, and `test_a_run_level_count_budget_bounds_the_planning_calls`
+asserts a real over-cap run spends exactly the projection.
+
+### The web form
+
+| Check | Status | Time |
+|---|---|---|
+| `GET /crawl` (offline, live index) | 200, all seven steering controls present, offline banner shown | 0.18s |
+| `POST /crawl` (offline) | 503, "Crawls are disabled in offline mode" | — |
+| `POST /crawl` with `min_stars=500&max_stars=100` | 400 | — |
+| `POST /crawl` with `pushed_after=last tuesday` | 400 | — |
+| `POST /crawl` with `license=mits` / `slice_order=sideways` | 400 | — |
+| `POST /crawl` with the full steering | 303, every field present in `crawl_jobs.params`, rebuilt by `from_dict`, forwarded as the same `CrawlOptions` | — |
+| `GET /crawl/status/does-not-exist` | 404 | 0.01s |
+
+- Measured timings on the live index (SQLite read cache warm, no crawl running):
+  `crawl --profile ai --dry-run …` 0.57s, `crawl --profile ai --plan-only --slice-cap 3`
+  0.77s, `crawl --profile systems --plan-only` 0.59s. The previews are pure planning,
+  so their cost is the DB open plus the keyword map, not the network.
+- Suite as shipped: **426 tests pass, 0 skipped/xfailed; 90.94% coverage**, `ruff check .` clean.
+- Every new test was written before the change it covers and observed failing: the exact
+  composed strings for all five new qualifiers, the fold-the-ceiling/fold-the-floor
+  rule, the planner's own bounds, the forwarding through `plan_slices`/`plan_keyword`,
+  the `CrawlOptions` refusals, the REST sort steering, the GraphQL path ignoring the
+  order, the resume keeping its steering, the budget, the profile defaults, and the CLI
+  and web surfaces.
+- Two deliberate gaps: the GraphQL path has no `sort` field, so a slice order is a
+  REST-only knob (documented and pinned by identical-call assertions), and `NOT …`
+  exclusions were not built, because GitHub's `NOT` covers free-text terms only and a
+  repeated clause unions rather than excludes.
+- No live crawl was run for this phase. The bound that matters is the count budget,
+  and it is verified offline against an over-cap fake client; a steering-shaped live
+  run would cost ~728 count requests against the 30/min search limit and add nothing
+  the offline checks do not already prove.
 
 ## Phase 9 — search parity and activity signal
 

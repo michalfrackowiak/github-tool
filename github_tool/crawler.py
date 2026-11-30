@@ -9,8 +9,9 @@ in many slices and still be stored once.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import logging
@@ -20,11 +21,270 @@ from typing import Any, Callable
 from . import keywords
 from .config import Settings
 from .db import Database
-from .planner import QuerySlice, plan_slices
+from .models import utc_today
+from .planner import DEFAULT_MAX_SLICES, QuerySlice, plan_slices
 
 MAX_SEARCH_RESULTS = 1000
 MAX_PAGES = 10
 GRAPHQL_PER_PAGE = 100
+
+# --------------------------------------------------------------------- steering
+# Valid --order-by values. ``best-match`` is GitHub's own default: omitting the
+# ``sort`` parameter entirely, which is a different request from sorting by
+# stars and must stay selectable rather than approximated.
+SLICE_ORDERS: tuple[str, ...] = ("stars", "updated", "best-match")
+
+# What each order means on the REST call. The GraphQL search mutation has no
+# sort field, so ``None`` means "omit sort/order" and nothing else can.
+REST_SORT_BY_ORDER_BY: dict[str, tuple[str | None, str | None]] = {
+    "stars": ("stars", "desc"),
+    "updated": ("updated", "desc"),
+    "best-match": (None, None),
+}
+
+# The license keys GitHub's ``license:`` search qualifier actually accepts.
+# Verified live against ``GET /search/repositories?q=license:<key>``: a key the
+# search index does not know returns HTTP 422 "An invalid license was specified"
+# rather than degrading to a text search, so an over-permissive allowlist would
+# only push the failure to the first planning request instead of the local flag
+# check. Keys GitHub's *license picker* publishes but its *search* rejects are
+# deliberately absent (apache-1.1, cdla-permissive-2.0, cdla-sharing-1.0,
+# mpl-1.1, noassertion, python-2.0, zpl-2.1 — all confirmed 422 on 2026-11-30).
+LICENSE_KEYS: tuple[str, ...] = (
+    "afl-3.0", "agpl-3.0", "apache-2.0", "artistic-2.0",
+    "bsd-2-clause", "bsd-3-clause", "bsd-3-clause-clear", "bsl-1.0", "cc0-1.0",
+    "cc-by-4.0", "cc-by-sa-4.0", "cecill-2.1", "ecl-2.0", "epl-1.0", "epl-2.0",
+    "eupl-1.1", "eupl-1.2", "gpl-2.0", "gpl-3.0", "isc", "lgpl-2.1", "lgpl-3.0",
+    "lppl-1.3c", "mit", "mit-0", "mpl-2.0", "ms-pl", "ms-rl", "osl-3.0",
+    "postgresql", "unlicense", "upl-1.0", "wtfpl", "zlib",
+)
+
+DEFAULT_COUNT_CALLS_PER_CELL = 24
+DEFAULT_KEYWORD_WEIGHT = 1
+
+
+def parse_iso_date(value: str | date | None) -> date | None:
+    """Parse a ``YYYY-MM-DD`` recency floor, refusing anything else.
+
+    A bad date is an error, never a silently ignored qualifier: an ignored
+    ``--pushed-after`` would widen the crawl the user asked to narrow.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        raise ValueError(
+            f"Expected a YYYY-MM-DD date, got the timestamp {value.isoformat()}"
+        )
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        raise ValueError(
+            f"Invalid date {value!r}; expected YYYY-MM-DD (for example 2026-09-01)"
+        ) from None
+
+
+@dataclass(frozen=True)
+class CrawlOptions:
+    """The steering for one crawl run, validated in one place.
+
+    Every option here is forwarded to :func:`github_tool.planner.compose_query`
+    (query steering), to the REST/GraphQL slice runner (``slice_order``,
+    ``max_pages_per_slice``) or to both. A new option is one field plus one
+    clause in ``compose_query`` — there is no second place a qualifier can be
+    emitted or forgotten.
+    """
+
+    min_stars: int = 0
+    max_stars: int | None = None
+    created_after: date | None = None
+    pushed_after: date | None = None
+    license: str | None = None
+    exclude_archived: bool = False
+    max_pages_per_slice: int | None = None
+    slice_order: str = SLICE_ORDERS[0]
+    in_readme: bool = False
+    include_forks: bool = False
+
+    def __post_init__(self) -> None:
+        if self.min_stars < 0:
+            raise ValueError(f"min_stars must not be negative, got {self.min_stars}")
+        if self.max_stars is not None:
+            if self.max_stars < 0:
+                raise ValueError(f"max_stars must not be negative, got {self.max_stars}")
+            if self.max_stars < self.min_stars:
+                raise ValueError(
+                    f"max_stars ({self.max_stars}) is below min_stars "
+                    f"({self.min_stars}); a ceiling below the floor matches nothing"
+                )
+        for name in ("created_after", "pushed_after"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, datetime) or not isinstance(value, date):
+                raise ValueError(
+                    f"{name} must be a YYYY-MM-DD date, got {value!r}"
+                )
+            if value > utc_today():
+                raise ValueError(
+                    f"{name} {value.isoformat()} is in the future; "
+                    "no repo can match a floor that has not arrived yet"
+                )
+        if self.license is not None:
+            key = str(self.license).strip().lower()
+            if key not in LICENSE_KEYS:
+                raise ValueError(
+                    f"Unknown license {self.license!r}; valid license keys: "
+                    + ", ".join(LICENSE_KEYS)
+                )
+            object.__setattr__(self, "license", key)
+        if self.slice_order not in SLICE_ORDERS:
+            raise ValueError(
+                f"Unknown slice order {self.slice_order!r}; valid values: "
+                + ", ".join(SLICE_ORDERS)
+            )
+        if self.max_pages_per_slice is not None and self.max_pages_per_slice < 1:
+            raise ValueError(
+                f"max_pages_per_slice must be at least 1, got {self.max_pages_per_slice}"
+            )
+
+    @property
+    def rest_sort(self) -> tuple[str | None, str | None]:
+        """The ``(sort, order)`` pair this order means on the REST call."""
+        return REST_SORT_BY_ORDER_BY[self.slice_order]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "min_stars": self.min_stars,
+            "max_stars": self.max_stars,
+            "created_after": (
+                None if self.created_after is None else self.created_after.isoformat()
+            ),
+            "pushed_after": (
+                None if self.pushed_after is None else self.pushed_after.isoformat()
+            ),
+            "license": self.license,
+            "exclude_archived": self.exclude_archived,
+            "max_pages_per_slice": self.max_pages_per_slice,
+            "slice_order": self.slice_order,
+            "in_readme": self.in_readme,
+            "include_forks": self.include_forks,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CrawlOptions:
+        """Rebuild options from stored form values, parsing the date strings."""
+        known = {f.name for f in fields(cls)}
+        raw = {key: value for key, value in dict(data).items() if key in known}
+        return cls(
+            min_stars=int(raw.get("min_stars") or 0),
+            max_stars=(
+                None if raw.get("max_stars") in (None, "") else int(raw["max_stars"])
+            ),
+            created_after=parse_iso_date(raw.get("created_after")),
+            pushed_after=parse_iso_date(raw.get("pushed_after")),
+            license=raw.get("license") or None,
+            exclude_archived=bool(raw.get("exclude_archived")),
+            max_pages_per_slice=(
+                None if raw.get("max_pages_per_slice") in (None, "")
+                else int(raw["max_pages_per_slice"])
+            ),
+            slice_order=raw.get("slice_order") or SLICE_ORDERS[0],
+            in_readme=bool(raw.get("in_readme")),
+            include_forks=bool(raw.get("include_forks")),
+        )
+
+    def summary(self) -> str:
+        """One line naming every applied option, for --dry-run/--plan-only."""
+        return (
+            f"min_stars={self.min_stars} max_stars={self.max_stars} "
+            f"created_after={_iso(self.created_after)} pushed_after={_iso(self.pushed_after)} "
+            f"license={self.license or '-'} exclude_archived={str(self.exclude_archived).lower()} "
+            f"in_readme={str(self.in_readme).lower()} "
+            f"include_forks={str(self.include_forks).lower()} "
+            f"order_by={self.slice_order} sample_pages={self.max_pages_per_slice or '-'}"
+        )
+
+
+def _iso(value: date | None) -> str:
+    return value.isoformat() if value is not None else "-"
+
+
+class DryRunClient:
+    """Stands in for the API client during a request-free plan.
+
+    Any attribute access is a defect: a dry run that reaches the network would
+    burn the 30/min search budget on what the user asked to only preview.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"a dry plan must not call client.{name}()")
+
+
+def count_call_caps(
+    crawl_profile: keywords.CrawlProfile,
+    *,
+    count_budget: int | None = None,
+) -> dict[str, int]:
+    """Per-keyword count-call caps that together respect a run-level budget.
+
+    ``Crawler.plan_profile`` used to give every keyword x language x variant
+    cell its own 24-call budget, so a wide profile could spend thousands of
+    count requests on one run. A run-level budget is split across the profile's
+    keywords **by weight** (heavier keywords keep a larger cap), then across
+    that keyword's cells, floored at one call so no keyword is starved into
+    emitting nothing but overflow slices.
+    """
+    budget = count_budget if count_budget is not None else crawl_profile.count_call_budget
+    languages = max(1, len(crawl_profile.language_budget()))
+    weights = crawl_profile.keyword_weights or {}
+    total_weight = sum(
+        max(1, int(weights.get(slug, DEFAULT_KEYWORD_WEIGHT)))
+        for slug in crawl_profile.keywords
+    ) or 1
+    caps: dict[str, int] = {}
+    for slug in crawl_profile.keywords:
+        weight = max(1, int(weights.get(slug, DEFAULT_KEYWORD_WEIGHT)))
+        cells = max(1, languages * len(keyword_variants(slug)))
+        if budget is None:
+            cap = DEFAULT_COUNT_CALLS_PER_CELL
+        else:
+            share = max(1, budget * weight // total_weight)
+            cap = max(1, min(DEFAULT_COUNT_CALLS_PER_CELL, share // cells))
+        caps[slug] = cap
+    return caps
+
+
+def keyword_variants(slug: str) -> tuple[str, ...]:
+    """The query variants one keyword expands to (topic plus phrases)."""
+    keyword = keywords.KEYWORD_BY_SLUG.get(slug) or keywords.get_keyword(slug)
+    return tuple(keyword.variants())
+
+
+def projected_count_calls(
+    crawl_profile: keywords.CrawlProfile, *, count_budget: int | None = None
+) -> int:
+    """Worst-case count calls one run of this profile can spend.
+
+    This is the number ``--dry-run`` reports before any request is made. It is
+    an upper bound: shared memoization across variants can only lower it.
+    """
+    caps = count_call_caps(crawl_profile, count_budget=count_budget)
+    languages = max(1, len(crawl_profile.language_budget()))
+    return sum(caps[slug] * languages * len(keyword_variants(slug)) for slug in caps)
+
+
+def projected_slices(
+    crawl_profile: keywords.CrawlProfile, *, slice_cap: int | None = None
+) -> int:
+    """Worst-case slice count for one run: one per query, split up to the cap."""
+    languages = max(1, len(crawl_profile.language_budget()))
+    cap = slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES
+    queries = sum(
+        languages * len(keyword_variants(slug)) for slug in crawl_profile.keywords
+    )
+    return queries * max(1, cap)
 
 
 def _utc_now() -> str:
@@ -91,31 +351,66 @@ class Crawler:
 
     # ------------------------------------------------------------- planning
     def plan_profile(
-        self, profile: str, *, in_readme: bool = False, include_forks: bool = False
+        self,
+        profile: str,
+        *,
+        options: CrawlOptions | None = None,
+        dry: bool = False,
+        count_budget: int | None = None,
+        slice_cap: int | None = None,
     ) -> list[QuerySlice]:
-        """Plan every keyword variant x language slice for a crawl profile."""
+        """Plan every keyword variant x language slice for a crawl profile.
+
+        ``options`` carries the steering and is forwarded whole to
+        :func:`planner.plan_slices`, which forwards it to ``compose_query`` —
+        the only place a qualifier is emitted. ``min_stars`` falls back to the
+        profile's own floor when the caller left it at 0, which is how a profile
+        keeps its default while ``--min-stars`` still overrides it.
+
+        ``dry=True`` plans without a count function, so no request is made: the
+        result is the composed base query per keyword x language x variant.
+        ``count_budget``/``slice_cap`` override the profile's run-level count
+        budget and per-query slice cap.
+        """
         crawl_profile = keywords.PROFILES.get(profile)
         if crawl_profile is None:
             raise ValueError(f"Unknown crawl profile: {profile!r}")
+        options = options if options is not None else CrawlOptions()
+        floor = options.min_stars if options.min_stars > 0 else crawl_profile.min_stars
+        if options.max_stars is not None and options.max_stars < floor:
+            raise ValueError(
+                f"max_stars ({options.max_stars}) is below the {profile} profile "
+                f"floor of {floor} stars; a ceiling below the floor matches nothing"
+            )
+        if slice_cap is not None and slice_cap < 1:
+            raise ValueError(f"slice_cap must be at least 1, got {slice_cap}")
 
-        count_fn = self.client.count_search
+        caps = count_call_caps(crawl_profile, count_budget=count_budget)
+        languages = crawl_profile.language_budget()
+        count_fn = None if dry else self.client.count_search
         seen: set[str] = set()
         memo: dict[str, int] = {}
         slices: list[QuerySlice] = []
-        for slug in crawl_profile.keywords:
+        for slug in crawl_profile.ordered_keywords():
             keyword = keywords.KEYWORD_BY_SLUG.get(slug) or keywords.get_keyword(slug)
-            for language in crawl_profile.languages:
+            for language in languages:
                 for variant in keyword.variants():
                     for sl in plan_slices(
                         slug,
                         language,
                         count_fn,
                         base_query=variant,
-                        min_stars=crawl_profile.min_stars,
-                        max_count_calls=24,
+                        min_stars=floor,
+                        max_stars=options.max_stars,
+                        created_after=options.created_after,
+                        pushed_after=options.pushed_after,
+                        license=options.license,
+                        exclude_archived=options.exclude_archived,
+                        max_count_calls=caps[slug],
+                        max_slices=slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES,
                         memo=memo,
-                        in_readme=in_readme,
-                        include_forks=include_forks,
+                        in_readme=options.in_readme,
+                        include_forks=options.include_forks,
                     ):
                         if sl.query in seen:
                             continue
@@ -125,8 +420,8 @@ class Crawler:
             "planned %d slices for profile %s (%d keywords x %d languages)",
             len(slices),
             profile,
-            len(crawl_profile.keywords),
-            len(crawl_profile.languages),
+            len(crawl_profile.ordered_keywords()),
+            len(languages),
         )
         return slices
 
@@ -135,18 +430,34 @@ class Crawler:
         self,
         profile: str = "default",
         *,
+        options: CrawlOptions | None = None,
         resume: str | None = None,
         fetch_readmes: bool | None = None,
         discovery: str = "rest",
         max_slices: int | None = None,
         max_pages_per_slice: int | None = None,
-        in_readme: bool = False,
-        include_forks: bool = False,
+        count_budget: int | None = None,
+        slice_cap: int | None = None,
         on_run_start: Callable[[str], None] | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> CrawlSummary:
+        """Run (or resume) a crawl profile.
+
+        ``options`` is the steering; on a resume the persisted slice queries
+        already carry it, so only ``slice_order``/``max_pages_per_slice`` still
+        apply to fetching. An explicit ``max_pages_per_slice`` overrides the
+        value inside ``options`` (the web worker passes it separately).
+        """
         if discovery not in {"rest", "graphql"}:
             raise ValueError(f"Unknown discovery mode: {discovery!r}")
+        options = options if options is not None else CrawlOptions()
+        page_cap = (
+            options.max_pages_per_slice
+            if max_pages_per_slice is None
+            else max_pages_per_slice
+        )
+        if page_cap is not None and page_cap < 1:
+            raise ValueError(f"max_pages_per_slice must be at least 1, got {page_cap}")
 
         stats = _Stats()
         current_slice_id: int | None = None
@@ -208,7 +519,10 @@ class Crawler:
                 fetch_readmes = crawl_profile.fetch_readmes
 
             planned = self.plan_profile(
-                profile, in_readme=in_readme, include_forks=include_forks
+                profile,
+                options=options,
+                count_budget=count_budget,
+                slice_cap=slice_cap,
             )
             run_id = self.db.start_run(profile)
             if on_run_start is not None:
@@ -239,7 +553,7 @@ class Crawler:
                         sl,
                         fetch_readmes=bool(fetch_readmes),
                         stats=stats,
-                        max_pages=max_pages_per_slice,
+                        max_pages=page_cap,
                     )
                 else:
                     self._run_rest_slice(
@@ -247,7 +561,8 @@ class Crawler:
                         sl,
                         fetch_readmes=bool(fetch_readmes),
                         stats=stats,
-                        max_pages=max_pages_per_slice,
+                        max_pages=page_cap,
+                        slice_order=options.slice_order,
                     )
                 self.logger.info(
                     "slice %s done: pages=%d repos_seen=%d inserted=%d",
@@ -286,7 +601,14 @@ class Crawler:
         fetch_readmes: bool,
         stats: _Stats,
         max_pages: int | None,
+        slice_order: str = SLICE_ORDERS[0],
     ) -> None:
+        """Fetch one slice over REST, in the order the run asked for.
+
+        ``slice_order`` steering lives here and nowhere else: it picks the
+        request's ``sort``/``order`` pair and never the query, so a resume of a
+        run planned under one order still fetches its own slices.
+        """
         slice_id = int(sl["id"])
         query = str(sl["query"])
         keyword = sl.get("keyword")
@@ -309,8 +631,9 @@ class Crawler:
             return
 
         while page <= page_limit:
+            sort, order = REST_SORT_BY_ORDER_BY[slice_order]
             result = self.client.search_repositories(
-                query, sort="stars", order="desc", page=page
+                query, sort=sort, order=order, page=page
             )
             stats.pages_fetched += 1
 
@@ -368,6 +691,16 @@ class Crawler:
         stats: _Stats,
         max_pages: int | None,
     ) -> None:
+        """Fetch one slice over GraphQL.
+
+        The GraphQL repository-search mutation has **no sort field** — GitHub
+        returns results in its own relevance order and offers no knob — so
+        ``--order-by`` is deliberately ignored here rather than approximated.
+        Ignoring it keeps the two discovery modes honest: the same query is
+        asked, and the ranked order is whatever the API chose, instead of REST
+        silently reordering what GraphQL cannot. ``slice_order`` is therefore
+        not a parameter of this method.
+        """
         slice_id = int(sl["id"])
         query = str(sl["query"])
         keyword = sl.get("keyword")

@@ -41,7 +41,10 @@ from ..links import generate_links
 from ..models import Repo, TrendRow, format_signed
 from ..search_history import normalize_search_params, record_best_effort
 from .crawl import (
+    LICENSE_KEYS,
+    SLICE_ORDERS,
     WEB_CRAWL_ALLOWED_PROFILES,
+    WEB_CRAWL_MAX_MIN_STARS,
     WEB_CRAWL_MAX_PAGES,
     WEB_CRAWL_MAX_SLICES,
     CrawlRequest,
@@ -1888,6 +1891,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 profiles=sorted(WEB_CRAWL_ALLOWED_PROFILES),
                 max_slices=WEB_CRAWL_MAX_SLICES,
                 max_pages=WEB_CRAWL_MAX_PAGES,
+                slice_orders=SLICE_ORDERS,
+                license_keys=LICENSE_KEYS,
+                max_min_stars=WEB_CRAWL_MAX_MIN_STARS,
             ),
         )
 
@@ -1901,6 +1907,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         fetch_readmes: str = Form(""),
         in_readme: str = Form(""),
         include_forks: str = Form(""),
+        min_stars: str = Form("0"),
+        max_stars: str = Form(""),
+        created_after: str = Form(""),
+        pushed_after: str = Form(""),
+        license: str = Form(""),
+        exclude_archived: str = Form(""),
+        slice_order: str = Form("stars"),
     ):
         if settings.offline:
             return templates.TemplateResponse(
@@ -1917,6 +1930,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             fetch_readmes,
             in_readme,
             include_forks,
+            min_stars=min_stars,
+            max_stars=max_stars,
+            created_after=created_after,
+            pushed_after=pushed_after,
+            license=license,
+            exclude_archived=exclude_archived,
+            slice_order=slice_order,
         )
         if crawl_request is None:
             return templates.TemplateResponse(

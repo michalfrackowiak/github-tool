@@ -243,13 +243,19 @@ class GitHubClient:
         page: int = 1,
     ) -> SearchPage:
         self._throttle_search()
-        params = {
+        params: dict[str, Any] = {
             "q": query,
-            "sort": sort,
-            "order": order,
             "per_page": per_page or self.settings.search_per_page,
             "page": page,
         }
+        # ``sort``/``order`` are *omitted* when the caller has no preference,
+        # never sent as empty values: GitHub's default (best match) is the
+        # absence of the parameters, and ``sort=`` is a value the API only
+        # happens to tolerate. `--order-by best-match` maps to that absence.
+        if sort is not None:
+            params["sort"] = sort
+        if order is not None:
+            params["order"] = order
         data, etag, cached, rl = self._get_json_cached(
             f"{self.settings.api_url}/search/repositories", params
         )
