@@ -21,6 +21,9 @@
     <select name="sort">
       {% for value, label, tip in [
         ('most_gained','Most gained','Ranks by absolute star gain in the selected window'),
+        ('decaying','Most lost','Ranks by the largest net star loss in the selected window, incomplete data last'),
+        ('breakout','Breakout','Ranks by relative growth among repos below the max-stars ceiling, so a 400-star repo growing 30% outranks a 60,000-star repo growing 1%'),
+        ('cooling','Cooling','Ranks by repos whose daily gain peaked earlier in the window and has since turned negative, incomplete data last'),
         ('fastest_growth','Fastest relative growth','Ranks by growth as a percentage of the stars at the start of the window'),
         ('accelerating','Accelerating','Compares daily gain in this window against the next longer window'),
         ('new_rising','New & rising','Repos created in the last 90 days, ranked by absolute star gain'),
@@ -44,6 +47,7 @@
     </select>
   </label>
   <label>Min stars <input type="number" name="min_stars" value="{{ min_stars }}" min="0" step="10"></label>
+  <label>Max stars <input type="number" name="max_stars" value="{{ max_stars if max_stars is not none else '' }}" min="0" step="100" placeholder="any" title="Star ceiling for the breakout ranking: repos above it are dropped from the candidate pool"></label>
   <label>Min gain <input type="number" name="min_gain" value="{{ min_gain if min_gain is not none else '' }}" min="0" step="1" placeholder="0"></label>
   <label>Limit
     <select name="limit">
@@ -75,7 +79,7 @@
 <div class="table-scroll">
 <table>
   <thead>
-    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th><th scope="col">Accel.</th>{% if rates %}<th scope="col" title="Stars per day over the last day">+/day (1d)</th><th scope="col" title="Stars per day over the last 7 days">+/week (7d)</th><th scope="col" title="Stars per day over the last 30 days">+/month (30d)</th>{% endif %}<th scope="col"></th></tr>
+    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th><th scope="col">Accel.</th><th scope="col" title="Percentile of this repo inside its own language for the applied sort, 100 = top">Lang. %</th>{% if rates %}<th scope="col" title="Stars per day over the last day">+/day (1d)</th><th scope="col" title="Stars per day over the last 7 days">+/week (7d)</th><th scope="col" title="Stars per day over the last 30 days">+/month (30d)</th>{% endif %}<th scope="col"></th></tr>
   </thead>
   <tbody>
     {% for r in rows %}
@@ -85,9 +89,10 @@
         <div class="muted small">{{ r.repo.description or "" }}</div></td>
       <td>{{ r.repo.language or "—" }}</td>
       <td class="num">{{ "{:,}".format(r.repo.stars) }}</td>
-      <td class="num gain">+{{ "{:,}".format(r.gain(window)) }}</td>
+      <td class="num gain">{{ r.gain(window)|signed }}</td>
       <td class="num">{% if r.relative_growth_for(window) is not none %}{{ "%.1f"|format(r.relative_growth_for(window)) }}%{% else %}—{% endif %}</td>
       <td class="num">{% if r.acceleration_for(window) is not none %}{{ "%.2f"|format(r.acceleration_for(window)) }}{% else %}—{% endif %}</td>
+      <td class="num">{% if r.language_percentile is not none %}{{ "%.0f"|format(r.language_percentile) }}{% else %}—{% endif %}</td>
       {% if rates %}<td class="num">{% if r.velocity_for(1) is not none %}{{ "%+.2f"|format(r.velocity_for(1)) }}{% else %}—{% endif %}</td><td class="num">{% if r.velocity_for(7) is not none %}{{ "%+.2f"|format(r.velocity_for(7)) }}{% else %}—{% endif %}</td><td class="num">{% if r.velocity_for(30) is not none %}{{ "%+.2f"|format(r.velocity_for(30)) }}{% else %}—{% endif %}</td>{% endif %}
       <td>{% if r.is_new %}<span class="badge">new</span>{% endif %}</td>
     </tr>

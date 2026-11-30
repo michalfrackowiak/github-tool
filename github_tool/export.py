@@ -44,8 +44,47 @@ TREND_COLUMNS = (
     "fork_ratio",
     "relative_growth",
     "acceleration",
+    # This row's percentile inside its own language for the applied sort, so a
+    # rank means something relative to the language rather than to the page.
+    "language_percentile",
     *(name for name, _days in TREND_RATE_FIELDS),
     "is_new",
+    "license",
+)
+
+# Phase 14 views. They live here, next to TREND_COLUMNS, because the web export
+# and the CLI --json output both emit them and a test pins the two together.
+VIEW_LANGUAGE_COLUMNS = (
+    "language",
+    "window",
+    "rank",
+    "full_name",
+    "url",
+    "stars",
+    "gain",
+    "complete",
+)
+
+VIEW_COMPARE_COLUMNS = (
+    "side",
+    "window",
+    "rank",
+    "full_name",
+    "url",
+    "language",
+    "stars",
+    "gain",
+    "complete",
+)
+
+VIEW_NEW_REPOS_COLUMNS = (
+    "rank",
+    "full_name",
+    "url",
+    "language",
+    "stars",
+    "forks",
+    "created_at",
     "license",
 )
 

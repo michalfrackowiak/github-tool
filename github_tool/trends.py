@@ -749,6 +749,7 @@ def language_matrix(
     license: str | None = None,
     max_fork_ratio: float | None = None,
     active_within_days: int | None = None,
+    min_gain: int = 0,
     today: date | None = None,
 ) -> list[dict]:
     """Language × window matrix of the top movers, one row per language.
@@ -759,6 +760,9 @@ def language_matrix(
     feed every cell; the only added work is the pivot. Each row carries
     ``language``, ``pool`` (how many repos that language contributed), and
     ``cells`` as one ``{"days", "entries"}`` per period in the order asked for.
+
+    ``top`` is applied after ranking, for the same reason ``get_trending``'s
+    ``limit`` is: capping the candidate pool first would rank by star count.
     """
     boards = leaderboards(
         db,
@@ -771,6 +775,7 @@ def language_matrix(
         license=license,
         max_fork_ratio=max_fork_ratio,
         active_within_days=active_within_days,
+        min_gain=min_gain,
         today=today,
     )
     by_language: dict[str, dict[int, dict]] = {}

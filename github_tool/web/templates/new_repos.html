@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}New repositories · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>New repositories</h1>
+<p class="muted">Repos created inside the selected window, ranked by their own star count. This is the one view that needs no star history: "what appeared this month" is a candidate question, not a trend one.</p>
+
+<div class="quickpicks" role="group" aria-label="Other views">
+  {% for key, label, url in view_links %}<a class="pick" href="{{ url }}"{% if key == view %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+</div>
+
+<form class="toolbar" method="get" action="/views/new">
+  <label>Created within
+    <select name="window">
+      {% for key, label, days in windows %}<option value="{{ key }}" {% if key == window_key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Language
+    <select name="language">
+      <option value="">All</option>
+      {% for lang in languages %}<option value="{{ lang }}" {% if lang == language %}selected{% endif %}>{{ lang }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Min stars <input type="number" name="min_stars" value="{{ min_stars }}" min="0" step="10"></label>
+  <label>Limit
+    <select name="limit">
+      {% for value in limit_options %}<option value="{{ value }}" {% if limit == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>License <input type="text" name="license" value="{{ license_name or '' }}" placeholder="MIT"></label>
+  <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
+  <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+<div class="toolbar spread">
+  <div><strong>{{ repos|length }}</strong> repo{{ '' if repos|length == 1 else 's' }} created in the last {{ window }} day{% if window != 1 %}s{% endif %}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+{% if repos %}
+<div class="table-scroll">
+<table>
+  <thead>
+    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Created</th><th scope="col">Stars</th><th scope="col">Forks</th></tr>
+  </thead>
+  <tbody>
+    {% for repo in repos %}
+    <tr>
+      <td class="num">{{ loop.index }}</td>
+      <td><a href="/repo/{{ repo.full_name }}"><strong>{{ repo.full_name }}</strong></a>
+        <div class="muted small">{{ repo.description or "" }}</div></td>
+      <td>{{ repo.language or "—" }}</td>
+      <td class="mono">{{ repo.created_at|shortdate }}</td>
+      <td class="num">{{ "{:,}".format(repo.stars) }}</td>
+      <td class="num">{{ "{:,}".format(repo.forks) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">
+  <p>No repos were created in the last {{ window }} day{% if window != 1 %}s{% endif %}.</p>
+  <p class="muted">Nothing matches the current filters. Widen the window, lower Min stars, or crawl more:</p>
+  <pre><code>python -m github_tool crawl --profile ai</code></pre>
+</div>
+{% endif %}
+{% endblock %}

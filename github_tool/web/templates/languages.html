@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Languages · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Language matrix</h1>
+<p class="muted">The top mover per language for each window, from one ranking pass. Same engine and same ranking as <a href="/leaderboards">Boards</a> — the matrix is a pivot of it, not a second opinion.</p>
+
+<div class="quickpicks" role="group" aria-label="Other views">
+  {% for key, label, url in view_links %}<a class="pick" href="{{ url }}"{% if key == view %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+</div>
+
+<form class="toolbar" method="get" action="/views/languages">
+  <div class="checks">
+    <span class="muted small">Windows</span>
+    {% for key, label, days in windows %}<label class="check"><input type="checkbox" name="periods" value="{{ key }}" {% if key in period_keys %}checked{% endif %}> {{ label }}</label>{% endfor %}
+  </div>
+  <label>Top
+    <select name="top">
+      {% for value in top_options %}<option value="{{ value }}" {% if top == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Min stars <input type="number" name="min_stars" value="{{ min_stars }}" min="0" step="10"></label>
+  <label>Min gain <input type="number" name="min_gain" value="{{ min_gain if min_gain is not none else '' }}" min="0" step="1" placeholder="0"></label>
+  <label>License <input type="text" name="license" value="{{ license_name or '' }}" placeholder="MIT"></label>
+  <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
+  <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>
+  <label>Max fork/star <input type="number" name="max_fork_ratio" value="{{ max_fork_ratio if max_fork_ratio is not none else '' }}" min="0" step="0.1" placeholder="any"></label>
+  <label>Active within (days) <input type="number" name="active_within" value="{{ active_within if active_within is not none else '' }}" min="0" step="1" placeholder="any"></label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+<div class="toolbar spread">
+  <div><strong>{{ matrix|length }}</strong> language{{ '' if matrix|length == 1 else 's' }} · top {{ top }} · {{ period_keys|join(", ") }}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+{% if matrix %}
+<div class="table-scroll">
+<table>
+  <thead>
+    <tr><th scope="col">Language</th><th scope="col">Indexed</th>{% for period in periods %}<th scope="col" colspan="{{ top }}">{{ period.label }}</th>{% endfor %}</tr>
+    <tr><th scope="col"></th><th scope="col"></th>{% for period in periods %}{% for rank in range(1, top + 1) %}<th scope="col" class="small">#{{ rank }}</th>{% endfor %}{% endfor %}</tr>
+  </thead>
+  <tbody>
+    {% for language in matrix %}
+    <tr>
+      <td><strong>{{ language.language }}</strong></td>
+      <td class="num">{{ "{:,}".format(language.pool) }}</td>
+      {% for period_cells in language.cells %}
+        {% for cell in period_cells %}
+        <td>{% if cell.repo %}<a href="/repo/{{ cell.repo.full_name }}">{{ cell.repo.full_name }}</a>
+          <span class="gain">{{ cell.gain|signed }}{% if not cell.complete %} <span class="badge" title="Star history does not cover the whole window">partial</span>{% endif %}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        {% endfor %}
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">
+  <p>No languages match the current filters.</p>
+  <p class="muted">Populate the index, then backfill star history:</p>
+  <pre><code>python -m github_tool crawl --profile ai
+python -m github_tool backfill --min-stars {{ min_stars }}
+python -m github_tool snapshot</code></pre>
+</div>
+{% endif %}
+{% endblock %}

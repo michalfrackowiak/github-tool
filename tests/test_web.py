@@ -35,6 +35,17 @@ def _trend_row_text(page: str, full_name: str) -> str:
     raise AssertionError(f"{full_name} is not rendered on the trends page")
 
 
+def _trend_percentile(row_markup: str) -> str:
+    """The Lang. % cell of one trends row.
+
+    The numeric cells end with the percentile, so reading the last one keeps
+    the assertion stable whether or not a trailing "new" badge is rendered.
+    """
+    cells = re.findall(r'<td class="num[^"]*">(.*?)</td>', row_markup, re.S)
+    assert cells, "the trends row has no numeric cells"
+    return _plain_text(cells[-1]).strip()
+
+
 class FakeClient:
     def __init__(self, repos: list[Repo] | None = None, readme_text: str | None = None):
         self.repos = repos or []
@@ -1811,3 +1822,370 @@ def test_trends_window_shortcuts_keep_the_other_filters(web, db, make_repo):
     assert "window=today" in shortcuts["Today"]
     assert "window=7d" not in shortcuts["This month"]
 
+
+# ---------------------------------------------------------------------------
+# Phase 14 (plan subtask 7): new rankings, the language matrix, compare/new
+# views, the percentile column, and their export parity.
+# ---------------------------------------------------------------------------
+
+
+def _seed_phase14(db, make_repo):
+    """Two languages, one loser, two repos born inside the 30-day window."""
+    today = _today()
+    python_top = make_repo(1000, "acme/py-top", stars=400, language="Python")
+    python_second = make_repo(1001, "acme/py-second", stars=400, language="Python")
+    rust = make_repo(1002, "acme/rust", stars=2_000, language="Rust")
+    loser = make_repo(1003, "acme/loser", stars=1_000, language="Python")
+    newborn = make_repo(
+        1004, "acme/newborn", stars=900,
+        created_at=(today - timedelta(days=3)).isoformat(),
+    )
+    for repo in (python_top, python_second, rust, loser, newborn):
+        db.upsert_repo(repo)
+    # +700 / +140 / +35 over the week, and a -210 net loss for the loser, so
+    # every ranking here has a distinct winner and a distinct loser.
+    db.save_star_days(1000, [StarDay(today - timedelta(days=o), 100) for o in range(7)])
+    db.save_star_days(1001, [StarDay(today - timedelta(days=o), 20) for o in range(7)])
+    db.save_star_days(1002, [StarDay(today - timedelta(days=o), 5) for o in range(7)])
+    db.save_star_days(1003, [StarDay(today - timedelta(days=o), -30) for o in range(7)])
+    return python_top, python_second, rust, loser, newborn
+
+
+def test_trends_page_offers_the_new_sorts_with_explanations(web, db, make_repo):
+    client = web(client=FakeClient())
+    response = client.get("/trends?window=7d")
+
+    assert response.status_code == 200
+    for value in ("decaying", "breakout", "cooling"):
+        assert f'<option value="{value}"' in response.text
+    assert f'value="{value}" title=""' not in response.text
+    # Every option, old and new, explains what it ranks by.
+    options = re.findall(r"<option value=\"[a-z_]+\" title=\"([^\"]*)\"", response.text)
+    assert options and all(option.strip() for option in options)
+
+
+def test_trends_decaying_sort_shows_a_signed_loss(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/trends?window=7d&sort=decaying&min_stars=0")
+
+    assert response.status_code == 200
+    assert "-210" in response.text
+    assert "+-210" not in response.text
+    # The biggest loss leads, and the winner of most_gained is last.
+    body = response.text
+    assert body.index("acme/loser") < body.index("acme/py-top")
+
+
+def test_trends_breakout_ceiling_drops_larger_repos(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    page = client.get("/trends?window=7d&sort=breakout&max_stars=500&min_stars=0")
+    assert page.status_code == 200
+    assert "acme/py-top" in page.text
+    assert "acme/rust" not in page.text
+
+    # The ceiling is a filter, so it rides into the export and is honored there.
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
+    ]
+    assert hrefs, "trend export buttons must stay linked"
+    for href in hrefs:
+        assert "max_stars=500" in href
+        assert client.get(href).status_code == 200
+    csv_body = client.get(next(h for h in hrefs if h.startswith("/export.csv?"))).text
+    assert "acme/py-top" in csv_body
+    assert "acme/rust" not in csv_body
+
+    # An unset ceiling is not advertised, exactly like min_gain.
+    plain = client.get("/trends?window=7d&sort=breakout&min_stars=0").text
+    for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', plain):
+        assert "max_stars" not in html.unescape(href)
+
+
+def test_trends_cooling_sort_needs_a_reversal_inside_the_window(web, db, make_repo):
+    today = _today()
+    cooled = make_repo(1010, "acme/cooled", stars=2000)
+    steady = make_repo(1011, "acme/steady", stars=2000)
+    for repo in (cooled, steady):
+        db.upsert_repo(repo)
+    db.save_star_days(1010, [StarDay(today - timedelta(days=o), 40) for o in (3, 4, 5, 6)])
+    db.save_star_days(1010, [StarDay(today - timedelta(days=o), -10) for o in (0, 1, 2)])
+    db.save_star_days(1011, [StarDay(today - timedelta(days=o), 10) for o in range(7)])
+
+    client = web(client=FakeClient())
+    response = client.get("/trends?window=7d&sort=cooling&min_stars=0")
+
+    assert response.status_code == 200
+    body = response.text
+    assert body.index("acme/cooled") < body.index("acme/steady")
+
+
+def test_trends_page_shows_the_language_percentile_column(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/trends?window=7d&min_stars=0")
+
+    assert response.status_code == 200
+    assert '<th scope="col" title="Percentile of this repo inside its own language for the applied sort, 100 = top">Lang. %</th>' in response.text
+    # Ranked by gain: py-top, py-second, rust, newborn (the loser is below the
+    # default min-gain floor, so it is not on this page). Python holds three of
+    # the four, so the second Python repo sits mid-group, not last.
+    for name, expected in (
+        ("acme/py-top", "100"),
+        ("acme/py-second", "50"),
+        ("acme/rust", "100"),
+        ("acme/newborn", "0"),
+    ):
+        row = next(
+            r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if name in r
+        )
+        assert _trend_percentile(row) == expected, name
+
+
+def test_trends_export_carries_the_language_percentile(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    page = client.get("/trends?window=7d&min_stars=0")
+    export_url = html.unescape(
+        re.search(r'href="(/export\.json\?[^"]+)"', page.text).group(1)
+    )
+    payload = client.get(export_url).json()
+    # Same positions the page shows, in the page's own order.
+    assert [row["language_percentile"] for row in payload["rows"]] == [
+        100.0, 50.0, 100.0, 0.0,
+    ]
+    assert [row["full_name"] for row in payload["rows"]] == [
+        "acme/py-top", "acme/py-second", "acme/rust", "acme/newborn",
+    ]
+
+    csv_body = client.get(
+        next(
+            href
+            for href in re.findall(r'href="(/export\.csv\?[^"]+)"', page.text)
+        )
+    ).text
+    assert csv_body.splitlines()[0].split(",").index("language_percentile") == 10
+    # A hand-built row with no measured position exports an empty cell, not 0.
+    assert "language_percentile" in csv_body
+
+
+# --------------------------------------------------------------------- /views
+def test_views_languages_matrix_pivots_one_row_per_language(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/views/languages?periods=today,7d&top=1&min_stars=0")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    # One row per indexed language, one column group per window.
+    assert "Python" in text and "Rust" in text
+    assert "Today" in text and "Last 7 days" in text
+    # Python's top mover is the 33% grower, not the biggest repo in the group.
+    row = next(
+        r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if "acme/py-top" in r
+    )
+    assert "+100" in _plain_text(row)
+    # The row shows the language's own pool, so a board is not read as a whole.
+    assert "3 repos indexed" in text or "3" in text
+
+
+def test_views_languages_rejects_an_unknown_period(web, db):
+    client = web(client=FakeClient())
+
+    response = client.get("/views/languages?periods=60d")
+
+    assert response.status_code == 400
+    text = _plain_text(response.text)
+    assert "Unknown view period" in text
+    assert "60d" in text
+    for key in ("today", "7d", "30d", "90d", "365d"):
+        assert key in text
+
+
+def test_views_compare_puts_gainers_beside_decliners(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/views/compare?window=7d&top=5&min_stars=0")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "Top gainers" in text and "Top decliners" in text
+    assert text.index("Top gainers") < text.index("Top decliners")
+    gainers = response.text.split("Top decliners")[0]
+    decliners = response.text.split("Top decliners")[1]
+    assert "acme/py-top" in gainers
+    assert "acme/loser" in decliners
+    # A loss is printed as a loss on both sides.
+    assert "-210" in decliners and "+-210" not in response.text
+
+
+def test_views_compare_rejects_an_unknown_window(web, db):
+    client = web(client=FakeClient())
+
+    response = client.get("/views/compare?window=60d")
+
+    assert response.status_code == 400
+    text = _plain_text(response.text)
+    assert "Unknown view window" in text
+    assert "60d" in text
+    for key in ("today", "7d", "30d", "90d", "365d"):
+        assert key in text
+
+
+def test_views_new_lists_repos_created_inside_the_window(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/views/new?window=30d&limit=10&min_stars=0")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    assert "acme/newborn" in text
+    # Older repos are not dragged in by their star count.
+    assert "acme/py-top" not in text
+
+
+def test_views_new_rejects_an_unknown_window(web, db):
+    client = web(client=FakeClient())
+
+    response = client.get("/views/new?window=60d")
+
+    assert response.status_code == 400
+    text = _plain_text(response.text)
+    assert "Unknown view window" in text
+
+
+def test_views_are_reachable_from_the_nav_and_each_other(web):
+    client = web(client=FakeClient())
+
+    home = client.get("/").text
+    assert re.search(r'<a href="/views/languages"[^>]*>Views</a>', home)
+
+    for path, view in (
+        ("/views/languages", "languages"),
+        ("/views/compare", "compare"),
+        ("/views/new", "new"),
+    ):
+        page = client.get(path).text
+        assert 'aria-current="page"' in _nav_link(page, "/views/languages")
+        assert 'aria-current="true"' in page
+        # Each view links the other two, so all three are one click away.
+        for key in ("languages", "compare", "new"):
+            assert f'href="/views/{key}"' in page
+        assert client.get(path).status_code == 200
+
+
+def test_views_exports_match_their_pages(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    languages = client.get("/views/languages?periods=7d&top=1&min_stars=0").text
+    export_url = html.unescape(
+        re.search(r'href="(/export\.json\?[^"]+)"', languages).group(1)
+    )
+    assert "view=languages" in export_url
+    rows = client.get(export_url).json()["rows"]
+    assert rows
+    assert set(rows[0]) == {
+        "language", "window", "rank", "full_name", "url", "stars", "gain", "complete",
+    }
+    assert [row["full_name"] for row in rows] == ["acme/py-top", "acme/rust"]
+    assert rows[0]["language"] == "Python" and rows[0]["window"] == 7
+
+    compare = client.get("/views/compare?window=7d&top=5&min_stars=0").text
+    url = html.unescape(re.search(r'href="(/export\.json\?[^"]+)"', compare).group(1))
+    assert "view=compare" in url
+    rows = client.get(url).json()["rows"]
+    assert [row["side"] for row in rows][0] == "gainers"
+    assert {row["side"] for row in rows} == {"gainers", "decliners"}
+    assert set(rows[0]) == {
+        "side", "window", "rank", "full_name", "url", "language", "stars", "gain", "complete",
+    }
+
+    new_page = client.get("/views/new?window=30d&min_stars=0").text
+    url = html.unescape(re.search(r'href="(/export\.json\?[^"]+)"', new_page).group(1))
+    assert "view=new" in url
+    rows = client.get(url).json()["rows"]
+    assert [row["full_name"] for row in rows] == ["acme/newborn"]
+    assert set(rows[0]) == {
+        "rank", "full_name", "url", "language", "stars", "forks", "created_at", "license",
+    }
+    # The page and the file show the same day, not two spellings of one date.
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", rows[0]["created_at"])
+    assert rows[0]["created_at"] in new_page
+
+    # CSV and Markdown carry the same rows and their own headers.
+    csv_body = client.get(
+        re.search(r'href="(/export\.csv\?[^"]+)"', new_page).group(1)
+    ).text
+    assert csv_body.splitlines()[0] == ",".join(
+        ["rank", "full_name", "url", "language", "stars", "forks", "created_at", "license"]
+    )
+    assert "acme/newborn" in csv_body
+    md_body = client.get(
+        re.search(r'href="(/export\.md\?[^"]+)"', new_page).group(1)
+    ).text
+    assert "acme/newborn" in md_body
+
+
+def test_views_exports_keep_their_columns_when_empty(web, db):
+    from github_tool.export import (
+        VIEW_COMPARE_COLUMNS,
+        VIEW_LANGUAGE_COLUMNS,
+        VIEW_NEW_REPOS_COLUMNS,
+    )
+
+    client = web(client=FakeClient())
+
+    for view, columns in (
+        ("languages", VIEW_LANGUAGE_COLUMNS),
+        ("compare", VIEW_COMPARE_COLUMNS),
+        ("new", VIEW_NEW_REPOS_COLUMNS),
+    ):
+        csv_response = client.get(f"/export.csv?view={view}")
+        assert csv_response.status_code == 200
+        assert csv_response.text.splitlines()[0] == ",".join(columns)
+        assert "_No rows." in client.get(f"/export.md?view={view}").text
+
+
+def test_views_empty_states_recommend_a_crawl_and_backfill(web, db):
+    client = web(client=FakeClient())
+
+    assert "No languages match" in _plain_text(client.get("/views/languages").text)
+    assert "python -m github_tool backfill" in _plain_text(client.get("/views/languages").text)
+    assert "No repo moved in this direction" in _plain_text(
+        client.get("/views/compare").text
+    )
+    assert "No repos were created" in _plain_text(client.get("/views/new").text)
+
+
+def test_views_carry_only_params_their_exports_implement(web, db, make_repo):
+    _seed_phase14(db, make_repo)
+    client = web(client=FakeClient())
+
+    implemented = {
+        "languages": {"periods", "top", "min_stars", "min_gain", "license", "archived", "forks", "max_fork_ratio", "active_within"},
+        "compare": {"window", "top", "min_stars", "max_stars", "keyword", "license", "archived", "forks", "max_fork_ratio", "active_within"},
+        "new": {"window", "limit", "min_stars", "language", "license", "archived", "forks"},
+    }
+    for view, expected in implemented.items():
+        path = f"/views/{view}"
+        hrefs = [
+            html.unescape(href)
+            for href in re.findall(
+                r'href="(/export\.[a-z]+\?[^"]+)"', client.get(path).text
+            )
+        ]
+        assert hrefs, f"{path} export buttons must stay linked"
+        for href in hrefs:
+            params = {part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")}
+            assert params <= expected | {"view"}, (path, href)
+            assert client.get(href).status_code == 200

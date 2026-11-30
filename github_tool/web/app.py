@@ -24,12 +24,21 @@ from markupsafe import Markup
 
 from ..config import Settings
 from ..db import Database
-from ..export import REPO_COLUMNS, TREND_COLUMNS, TREND_RATE_FIELDS, to_csv, to_markdown
+from ..export import (
+    REPO_COLUMNS,
+    TREND_COLUMNS,
+    TREND_RATE_FIELDS,
+    VIEW_COMPARE_COLUMNS,
+    VIEW_LANGUAGE_COLUMNS,
+    VIEW_NEW_REPOS_COLUMNS,
+    to_csv,
+    to_markdown,
+)
 from ..github import GitHubClient, GitHubError, OfflineError
 from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
-from ..trends import LEADERBOARD_CATEGORY_KEYS
+from ..trends import LEADERBOARD_CATEGORY_KEYS, window_is_complete
 from ..links import generate_links
-from ..models import Repo, TrendRow
+from ..models import Repo, TrendRow, format_signed
 from ..search_history import normalize_search_params, record_best_effort
 from .crawl import (
     WEB_CRAWL_ALLOWED_PROFILES,
@@ -72,6 +81,9 @@ def _sparkline_svg(series: list[tuple[str, int]], width: int = 280, height: int 
 templates.env.filters["sparkline"] = _sparkline_svg
 templates.env.filters["shortdate"] = lambda value: (value or "")[:10]
 templates.env.filters["urlencode"] = lambda value: quote(str(value), safe="")
+# One signed-gain convention for the templates, the CLI, and the exports, so a
+# loss is never printed as "+-70".
+templates.env.filters["signed"] = lambda value: format_signed(value)
 
 
 def _parse_iso_timestamp(text: str) -> datetime | None:
@@ -231,6 +243,7 @@ def _context(request: Request, **extra: Any) -> dict[str, Any]:
         "offline": app.state.settings.offline,
         "db_path": str(app.state.settings.db_path),
         "saved": app.state.db.list_saved_searches(),
+        "view_links": VIEW_LINKS,
         "nav": extra.pop("nav", ""),
         **extra,
     }
@@ -401,6 +414,12 @@ def _trend_export_rows(rows: list[TrendRow], window: int, rates: bool = False) -
             "acceleration": (
                 "" if r.acceleration_for(window) is None else r.acceleration_for(window)
             ),
+            # The engine ranks the whole pool before ``limit``, so the export
+            # reports the same percentile the page shows; an empty string keeps
+            # the meaning of "no measured position" rather than a 0.
+            "language_percentile": (
+                "" if r.language_percentile is None else r.language_percentile
+            ),
             "is_new": r.is_new,
             "license": r.repo.license or "",
         }
@@ -467,11 +486,20 @@ def _split_csv_param(request: Request, key: str) -> list[str]:
     return values
 
 
-def _leaderboard_period_keys(request: Request, *, strict: bool) -> list[str] | None:
-    """Valid ``periods`` keys, or ``None`` when one is unknown and strict."""
+def _window_keys(
+    request: Request,
+    *,
+    strict: bool,
+    default: Sequence[str] = ("today", "7d", "30d"),
+) -> list[str] | None:
+    """Valid ``periods`` keys, or ``None`` when one is unknown and strict.
+
+    Shared by the boards and the language matrix so one spelling of "which
+    windows" is parsed one way everywhere.
+    """
     keys = _split_csv_param(request, "periods")
     if not keys:
-        return ["today", "7d", "30d"]
+        return list(default)
     valid: list[str] = []
     for key in keys:
         if key in LEADERBOARD_PERIOD_KEYS:
@@ -479,7 +507,11 @@ def _leaderboard_period_keys(request: Request, *, strict: bool) -> list[str] | N
                 valid.append(key)
         elif strict:
             return None
-    return valid or ["today", "7d", "30d"]
+    return valid or list(default)
+
+
+def _leaderboard_period_keys(request: Request, *, strict: bool) -> list[str] | None:
+    return _window_keys(request, strict=strict)
 
 
 def _leaderboard_category_keys(request: Request, *, strict: bool) -> list[str] | None:
@@ -497,18 +529,20 @@ def _leaderboard_category_keys(request: Request, *, strict: bool) -> list[str] |
     return valid or ["languages"]
 
 
-def _invalid_leaderboard_param(
+def _invalid_choice(
     request: Request,
     *,
+    kind: str,
     param: str,
     unknown: Sequence[str],
     valid: Sequence[str],
 ) -> HTMLResponse:
-    """400 for a leaderboard value the form cannot produce.
+    """400 for a value the form cannot produce.
 
-    The no-silent-coercion rule from ``/trends?window=60d``: a board ranked by
-    a window or dimension the form does not show would be a lie, so the valid
-    values are listed instead.
+    The no-silent-coercion rule from ``/trends?window=60d``: a ranking built
+    from a window or dimension the form does not show would be a lie, so the
+    valid values are listed instead. ``kind`` names the page, so the message
+    says "leaderboard period" or "view window" rather than a generic error.
     """
     return templates.TemplateResponse(
         request,
@@ -516,12 +550,24 @@ def _invalid_leaderboard_param(
         _context(
             request,
             message=(
-                f"Unknown leaderboard {param}: "
+                f"Unknown {kind} {param}: "
                 f"{', '.join(repr(value) for value in unknown)}. "
                 f"Valid values: {', '.join(valid)}."
             ),
         ),
         status_code=400,
+    )
+
+
+def _invalid_leaderboard_param(
+    request: Request,
+    *,
+    param: str,
+    unknown: Sequence[str],
+    valid: Sequence[str],
+) -> HTMLResponse:
+    return _invalid_choice(
+        request, kind="leaderboard", param=param, unknown=unknown, valid=valid
     )
 
 
@@ -646,6 +692,42 @@ def _leaderboard_export_rows(sections: Sequence[dict[str, Any]]) -> list[dict[st
 CRAWL_FINISHED_STATUSES = frozenset({"completed", "failed", "paused"})
 
 
+# The Phase 14 views live under /views/ so the URL says "this is a cut of the
+# index", not "this is a filter of /trends". Each one is its own page, nav entry
+# target, and export mode.
+VIEW_PATHS: dict[str, str] = {
+    "languages": "/views/languages",
+    "compare": "/views/compare",
+    "new": "/views/new",
+}
+
+# The three Phase 14 views, linked from each other so a reader can move between
+# the cuts of the index without going back to the top nav. The matrix is the
+# entry point, so "Views" in the nav points at it.
+VIEW_LINKS: tuple[tuple[str, str, str], ...] = (
+    ("languages", "Languages", "/views/languages"),
+    ("compare", "Gainers & decliners", "/views/compare"),
+    ("new", "New repos", "/views/new"),
+)
+
+# Column per period is capped so a wide screen never turns into a horizontal
+# scroll of empty cells; the period picker decides which ones.
+VIEW_LANGUAGE_MAX_PERIODS = 5
+VIEW_TOP_OPTIONS: tuple[int, ...] = (1, 3, 5, 10)
+VIEW_COMPARE_TOP_OPTIONS: tuple[int, ...] = (5, 10, 25, 50)
+VIEW_NEW_LIMIT_OPTIONS: tuple[int, ...] = (10, 25, 50, 100)
+
+
+def _view_window_key(request: Request, name: str, default: str) -> str | None:
+    """A single valid window key, or ``None`` when it is unknown.
+
+    Shared by the single-window views so "unknown window" is refused the same
+    way everywhere instead of being coerced to a window nobody selected.
+    """
+    key = request.query_params.get(name, default)
+    return key if key in WINDOW_DAYS else None
+
+
 def _crawl_outcome(job: dict[str, Any] | None, database: Database) -> dict[str, Any] | None:
     """What a finished crawl produced, or ``None`` while it is still running.
 
@@ -662,6 +744,158 @@ def _crawl_outcome(job: dict[str, Any] | None, database: Database) -> dict[str, 
         "readmes": int(summary.get("readmes_fetched") or 0),
         "index_size": database.count_repos(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 14 view exports. One owner per view, matching the page's own parse so
+# the CSV/Markdown/JSON buttons cannot return a different ranking.
+# ---------------------------------------------------------------------------
+
+
+def _export_languages_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
+    from ..trends import language_matrix
+
+    period_keys = _window_keys(request, strict=False) or []
+    matrix = language_matrix(
+        database,
+        periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
+        top=_int_param(request, "top", 1, 1, 50),
+        min_stars=_int_param(request, "min_stars", 50, 0),
+        license=request.query_params.get("license") or None,
+        include_archived=request.query_params.get("archived") == "1",
+        include_forks=request.query_params.get("forks") == "1",
+        max_fork_ratio=_ratio_param(request),
+        active_within_days=_optional_int_param(request, "active_within"),
+        min_gain=_optional_int_param(request, "min_gain") or 0,
+    )
+    rows: list[dict[str, Any]] = []
+    for language in matrix:
+        for cell in language["cells"]:
+            for rank, row in cell["entries"]:
+                rows.append(
+                    {
+                        "language": language["language"],
+                        "window": cell["days"],
+                        "rank": rank,
+                        "full_name": row.repo.full_name,
+                        "url": row.repo.url,
+                        "stars": row.repo.stars,
+                        "gain": row.gain(cell["days"]),
+                        "complete": window_is_complete(row, cell["days"]),
+                    }
+                )
+    return rows, "Language matrix"
+
+
+def _export_compare_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
+    from ..trends import compare_window
+
+    window_key = request.query_params.get("window", "7d")
+    window = WINDOW_DAYS.get(window_key, 7)
+    sides = compare_window(
+        database,
+        window=window,
+        top=_int_param(request, "top", 10, 1, 50),
+        min_stars=_int_param(request, "min_stars", 50, 0),
+        license=request.query_params.get("license") or None,
+        keyword=request.query_params.get("keyword") or None,
+        include_archived=request.query_params.get("archived") == "1",
+        include_forks=request.query_params.get("forks") == "1",
+        max_stars=_optional_int_param(request, "max_stars"),
+        max_fork_ratio=_ratio_param(request),
+        active_within_days=_optional_int_param(request, "active_within"),
+    )
+    rows: list[dict[str, Any]] = []
+    for side, entries in sides.items():
+        for rank, row in enumerate(entries, start=1):
+            rows.append(
+                {
+                    "side": side,
+                    "window": window,
+                    "rank": rank,
+                    "full_name": row.repo.full_name,
+                    "url": row.repo.url,
+                    "language": row.repo.language or "",
+                    "stars": row.repo.stars,
+                    "gain": row.gain(window),
+                    "complete": window_is_complete(row, window),
+                }
+            )
+    return rows, "Gainers and decliners"
+
+
+def _export_new_repos_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
+    from ..trends import new_repos
+
+    window_key = request.query_params.get("window", "30d")
+    window = WINDOW_DAYS.get(window_key, 30)
+    repos = new_repos(
+        database,
+        window=window,
+        limit=_int_param(request, "limit", 25, 1, 100),
+        min_stars=_int_param(request, "min_stars", 0, 0),
+        language=request.query_params.get("language") or None,
+        license=request.query_params.get("license") or None,
+        include_archived=request.query_params.get("archived") == "1",
+        include_forks=request.query_params.get("forks") == "1",
+    )
+    rows = [
+        {
+            "rank": rank,
+            "full_name": repo.full_name,
+            "url": repo.url,
+            "language": repo.language or "",
+            "stars": repo.stars,
+            "forks": repo.forks,
+            # The stored stamp is ISO; the page and the file both show the day.
+            "created_at": (repo.created_at or "")[:10],
+            "license": repo.license or "",
+        }
+        for rank, repo in enumerate(repos, start=1)
+    ]
+    return rows, "New repos"
+
+
+def _language_matrix_display(
+    matrix: Sequence[dict[str, Any]],
+    periods: Sequence[dict[str, Any]],
+    top: int,
+) -> list[dict[str, Any]]:
+    """Page shape for the language matrix: exactly ``top`` cells per period.
+
+    Padding a language that has fewer repos than ``top`` keeps the columns
+    aligned, so a short cell reads as "nobody ranked here" instead of shifting
+    the rest of the row to the left.
+    """
+    rows: list[dict[str, Any]] = []
+    for language in matrix:
+        cells: list[list[dict[str, Any]]] = []
+        for cell, period in zip(language["cells"], periods):
+            by_rank = {rank: row for rank, row in cell["entries"]}
+            cells.append(
+                [
+                    {
+                        "repo": by_rank[rank].repo if rank in by_rank else None,
+                        "gain": (
+                            by_rank[rank].gain(period["days"]) if rank in by_rank else None
+                        ),
+                        "complete": (
+                            window_is_complete(by_rank[rank], period["days"])
+                            if rank in by_rank
+                            else True
+                        ),
+                    }
+                    for rank in range(1, top + 1)
+                ]
+            )
+        rows.append(
+            {
+                "language": language["language"],
+                "pool": language["pool"],
+                "cells": cells,
+            }
+        )
+    return rows
 
 
 def create_app(settings: Settings | None = None, db: Database | None = None, client: Any | None = None) -> FastAPI:
@@ -919,8 +1153,12 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             )
         window = WINDOW_DAYS[window_key]
         sort = request.query_params.get("sort", "most_gained")
+        # An unknown sort is refused by the engine's ValueError below rather
+        # than coerced, so a ranking the select does not offer cannot be
+        # silently produced as "most gained".
         language = request.query_params.get("language") or None
         min_stars = _int_param(request, "min_stars", 50, 0)
+        max_stars = _optional_int_param(request, "max_stars")
         license_name = request.query_params.get("license") or None
         keyword = request.query_params.get("keyword") or None
         include_archived = request.query_params.get("archived") == "1"
@@ -953,6 +1191,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 min_gain=min_gain if min_gain is not None else 0,
                 limit=limit,
                 complete_only=complete_only,
+                max_stars=max_stars,
             )
         except ValueError as exc:
             error = str(exc)
@@ -965,6 +1204,11 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "keyword": keyword or "",
             "limit": limit,
         }
+        # ``max_stars`` only rides along when the user set it: the breakout
+        # ceiling is a real filter, so carrying an unset one would advertise a
+        # ceiling nobody applied.
+        if max_stars is not None:
+            params["max_stars"] = max_stars
         # ``min_gain`` only rides along when the user set it: 0 is the export's
         # own default, so carrying an unset one advertised a filter nobody
         # applied. ``min_stars`` is different: dropping 0 there would silently
@@ -1037,6 +1281,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 window_links=window_links,
                 language=language,
                 min_stars=min_stars,
+                max_stars=max_stars,
                 license_name=license_name,
                 include_archived=include_archived,
                 include_forks=include_forks,
@@ -1147,6 +1392,268 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 max_fork_ratio=max_fork_ratio,
                 active_within=active_within,
                 min_gain=min_gain,
+                export_csv=export_csv,
+                export_md=export_md,
+                export_json=export_json,
+            ),
+        )
+
+    # ------------------------------------------------------------------ views
+    # Phase 14. Every /views/* page is one ranking shape over the same engine
+    # functions the CLI calls, so the terminal and the UI cannot disagree, and
+    # every filter it advertises is one its export implements.
+
+    @app.get("/views/languages", response_class=HTMLResponse)
+    def languages_view(request: Request) -> HTMLResponse:
+        from ..trends import language_matrix
+
+        period_keys = _window_keys(request, strict=True)
+        if period_keys is None:
+            return _invalid_choice(
+                request,
+                kind="view",
+                param="period",
+                unknown=[
+                    key
+                    for key in _split_csv_param(request, "periods")
+                    if key not in LEADERBOARD_PERIOD_KEYS
+                ],
+                valid=WINDOW_DAYS,
+            )
+        if len(period_keys) > VIEW_LANGUAGE_MAX_PERIODS:
+            period_keys = period_keys[:VIEW_LANGUAGE_MAX_PERIODS]
+        top = _int_param(request, "top", 1, 1, 50)
+        min_stars = _int_param(request, "min_stars", 50, 0)
+        license_name = request.query_params.get("license") or None
+        include_archived = request.query_params.get("archived") == "1"
+        include_forks = request.query_params.get("forks") == "1"
+        max_fork_ratio = _ratio_param(request)
+        active_within = _optional_int_param(request, "active_within")
+        min_gain = _optional_int_param(request, "min_gain")
+        matrix = language_matrix(
+            database,
+            periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
+            top=top,
+            min_stars=min_stars,
+            license=license_name,
+            include_archived=include_archived,
+            include_forks=include_forks,
+            max_fork_ratio=max_fork_ratio,
+            active_within_days=active_within,
+            # Forwarded, not re-filtered: the engine owns the floor so the page,
+            # the export, and the CLI drop the same rows in the same place.
+            min_gain=min_gain if min_gain is not None else 0,
+        )
+        params: dict[str, Any] = {
+            "periods": period_keys,
+            "top": top,
+            # min_stars always travels: dropping 0 would reinstate the engine
+            # default of 50 and silently drop small repos.
+            "min_stars": min_stars,
+            "license": license_name or "",
+            "archived": "1" if include_archived else "",
+            "forks": "1" if include_forks else "",
+            "max_fork_ratio": max_fork_ratio if max_fork_ratio is not None else "",
+            "active_within": active_within if active_within is not None else "",
+            "min_gain": min_gain if min_gain is not None else "",
+        }
+        params: dict[str, Any] = {
+            "periods": period_keys,
+            "top": top,
+            # min_stars always travels: dropping 0 would reinstate the engine
+            # default of 50 and silently drop small repos.
+            "min_stars": min_stars,
+            "license": license_name or "",
+            "archived": "1" if include_archived else "",
+            "forks": "1" if include_forks else "",
+            "max_fork_ratio": max_fork_ratio if max_fork_ratio is not None else "",
+            "active_within": active_within if active_within is not None else "",
+            "min_gain": min_gain if min_gain is not None else "",
+        }
+        qs = _qs(params)
+        export_csv = f"/export.csv?view=languages&{qs}"
+        export_md = f"/export.md?view=languages&{qs}"
+        export_json = f"/export.json?view=languages&{qs}"
+        periods = [
+            {"key": key, "label": WINDOW_LABELS[key], "days": LEADERBOARD_PERIOD_KEYS[key]}
+            for key in period_keys
+        ]
+        return templates.TemplateResponse(
+            request,
+            "languages.html",
+            _context(
+                request,
+                nav="views",
+                view="languages",
+                matrix=_language_matrix_display(matrix, periods, top),
+                periods=periods,
+                period_keys=period_keys,
+                top=top,
+                top_options=VIEW_TOP_OPTIONS,
+                min_stars=min_stars,
+                license_name=license_name,
+                include_archived=include_archived,
+                include_forks=include_forks,
+                max_fork_ratio=max_fork_ratio,
+                active_within=active_within,
+                min_gain=min_gain,
+                export_csv=export_csv,
+                export_md=export_md,
+                export_json=export_json,
+            ),
+        )
+
+    @app.get("/views/compare", response_class=HTMLResponse)
+    def compare_view(request: Request) -> HTMLResponse:
+        from ..trends import compare_window, window_is_complete
+
+        window_key = _view_window_key(request, "window", "7d")
+        if window_key is None:
+            return _invalid_choice(
+                request,
+                kind="view",
+                param="window",
+                unknown=[request.query_params.get("window", "")],
+                valid=WINDOW_DAYS,
+            )
+        window = WINDOW_DAYS[window_key]
+        top = _int_param(request, "top", 10, 1, 50)
+        min_stars = _int_param(request, "min_stars", 50, 0)
+        license_name = request.query_params.get("license") or None
+        keyword = request.query_params.get("keyword") or None
+        include_archived = request.query_params.get("archived") == "1"
+        include_forks = request.query_params.get("forks") == "1"
+        max_stars = _optional_int_param(request, "max_stars")
+        max_fork_ratio = _ratio_param(request)
+        active_within = _optional_int_param(request, "active_within")
+        raw = compare_window(
+            database,
+            window=window,
+            top=top,
+            min_stars=min_stars,
+            license=license_name,
+            keyword=keyword,
+            include_archived=include_archived,
+            include_forks=include_forks,
+            max_stars=max_stars,
+            max_fork_ratio=max_fork_ratio,
+            active_within_days=active_within,
+        )
+        sides: dict[str, Any] = {
+            side: [
+                {
+                    "rank": rank,
+                    "repo": row.repo,
+                    "gain": row.gain(window),
+                    "complete": window_is_complete(row, window),
+                    "relative": row.relative_growth_for(window),
+                }
+                for rank, row in enumerate(rows, start=1)
+            ]
+            for side, rows in raw.items()
+        }
+        params: dict[str, Any] = {
+            "window": window_key,
+            "top": top,
+            "min_stars": min_stars,
+            "license": license_name or "",
+            "keyword": keyword or "",
+            "archived": "1" if include_archived else "",
+            "forks": "1" if include_forks else "",
+            "max_stars": max_stars if max_stars is not None else "",
+            "max_fork_ratio": max_fork_ratio if max_fork_ratio is not None else "",
+            "active_within": active_within if active_within is not None else "",
+        }
+        qs = _qs(params)
+        export_csv = f"/export.csv?view=compare&{qs}"
+        export_md = f"/export.md?view=compare&{qs}"
+        export_json = f"/export.json?view=compare&{qs}"
+        return templates.TemplateResponse(
+            request,
+            "compare.html",
+            _context(
+                request,
+                nav="views",
+                view="compare",
+                sides=sides,
+                window=window,
+                window_key=window_key,
+                top=top,
+                top_options=VIEW_COMPARE_TOP_OPTIONS,
+                min_stars=min_stars,
+                license_name=license_name,
+                keyword=keyword,
+                include_archived=include_archived,
+                include_forks=include_forks,
+                max_stars=max_stars,
+                max_fork_ratio=max_fork_ratio,
+                active_within=active_within,
+                export_csv=export_csv,
+                export_md=export_md,
+                export_json=export_json,
+            ),
+        )
+
+    @app.get("/views/new", response_class=HTMLResponse)
+    def new_repos_view(request: Request) -> HTMLResponse:
+        from ..trends import new_repos
+
+        window_key = _view_window_key(request, "window", "30d")
+        if window_key is None:
+            return _invalid_choice(
+                request,
+                kind="view",
+                param="window",
+                unknown=[request.query_params.get("window", "")],
+                valid=WINDOW_DAYS,
+            )
+        window = WINDOW_DAYS[window_key]
+        limit = _int_param(request, "limit", 25, 1, 100)
+        min_stars = _int_param(request, "min_stars", 0, 0)
+        language = request.query_params.get("language") or None
+        license_name = request.query_params.get("license") or None
+        include_archived = request.query_params.get("archived") == "1"
+        include_forks = request.query_params.get("forks") == "1"
+        repos = new_repos(
+            database,
+            window=window,
+            limit=limit,
+            min_stars=min_stars,
+            language=language,
+            license=license_name,
+            include_archived=include_archived,
+            include_forks=include_forks,
+        )
+        params: dict[str, Any] = {
+            "window": window_key,
+            "limit": limit,
+            "min_stars": min_stars,
+            "language": language or "",
+            "license": license_name or "",
+            "archived": "1" if include_archived else "",
+            "forks": "1" if include_forks else "",
+        }
+        qs = _qs(params)
+        export_csv = f"/export.csv?view=new&{qs}"
+        export_md = f"/export.md?view=new&{qs}"
+        export_json = f"/export.json?view=new&{qs}"
+        return templates.TemplateResponse(
+            request,
+            "new_repos.html",
+            _context(
+                request,
+                nav="views",
+                view="new",
+                repos=repos,
+                window=window,
+                window_key=window_key,
+                limit=limit,
+                limit_options=VIEW_NEW_LIMIT_OPTIONS,
+                min_stars=min_stars,
+                language=language,
+                license_name=license_name,
+                include_archived=include_archived,
+                include_forks=include_forks,
                 export_csv=export_csv,
                 export_md=export_md,
                 export_json=export_json,
@@ -1454,6 +1961,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 min_gain=_optional_int_param(request, "min_gain") or 0,
                 limit=_int_param(request, "limit", 1000, 1, 5000),
                 complete_only=request.query_params.get("complete") == "1",
+                # The breakout ceiling the page applied: without it the export
+                # would rank a different pool than the page above it.
+                max_stars=_optional_int_param(request, "max_stars"),
             )
             # Whatever the page's export links carry, this implements: with
             # rates=1 the per-day columns are populated, without it they stay
@@ -1489,6 +1999,19 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 },
             )
             return _leaderboard_export_rows(sections), "Leaderboards", LEADERBOARD_COLUMNS
+        view = request.query_params.get("view") or ""
+        # Each view export re-parses the same params the page parsed and calls
+        # the same engine function, so the file cannot hold a different ranking
+        # than the page above it.
+        if view == "languages":
+            rows, title = _export_languages_view(request, database)
+            return rows, title, VIEW_LANGUAGE_COLUMNS
+        if view == "compare":
+            rows, title = _export_compare_view(request, database)
+            return rows, title, VIEW_COMPARE_COLUMNS
+        if view == "new":
+            rows, title = _export_new_repos_view(request, database)
+            return rows, title, VIEW_NEW_REPOS_COLUMNS
         langs = [lang for lang in request.query_params.getlist("language") if lang]
         row_limit = _int_param(request, "limit", 1000, 1, 5000)
         min_stars = _int_param(request, "min_stars", 0, 0)

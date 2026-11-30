@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Gainers and decliners · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Gainers and decliners</h1>
+<p class="muted">The same window, both directions: repos whose star count grew beside repos whose star count fell. Two rankings over one candidate pool, so the two halves cannot disagree about which repos were eligible.</p>
+
+<div class="quickpicks" role="group" aria-label="Other views">
+  {% for key, label, url in view_links %}<a class="pick" href="{{ url }}"{% if key == view %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+</div>
+
+<form class="toolbar" method="get" action="/views/compare">
+  <label>Window
+    <select name="window">
+      {% for key, label, days in windows %}<option value="{{ key }}" {% if key == window_key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Top
+    <select name="top">
+      {% for value in top_options %}<option value="{{ value }}" {% if top == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Min stars <input type="number" name="min_stars" value="{{ min_stars }}" min="0" step="10"></label>
+  <label>Max stars <input type="number" name="max_stars" value="{{ max_stars if max_stars is not none else '' }}" min="0" step="100" placeholder="any"></label>
+  <label>Keyword
+    <select name="keyword">
+      <option value="">All</option>
+      {% for k in keywords %}<option value="{{ k.slug }}" {% if k.slug == keyword %}selected{% endif %}>{{ k.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>License <input type="text" name="license" value="{{ license_name or '' }}" placeholder="MIT"></label>
+  <label class="check"><input type="checkbox" name="archived" value="1" {% if include_archived %}checked{% endif %}> archived</label>
+  <label class="check"><input type="checkbox" name="forks" value="1" {% if include_forks %}checked{% endif %}> forks</label>
+  <label>Max fork/star <input type="number" name="max_fork_ratio" value="{{ max_fork_ratio if max_fork_ratio is not none else '' }}" min="0" step="0.1" placeholder="any"></label>
+  <label>Active within (days) <input type="number" name="active_within" value="{{ active_within if active_within is not none else '' }}" min="0" step="1" placeholder="any"></label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+<div class="toolbar spread">
+  <div><strong>{{ sides.gainers|length }}</strong> gaining · <strong>{{ sides.decliners|length }}</strong> losing · gain over {{ window }} day{% if window != 1 %}s{% endif %}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+<div class="grid two">
+  {% for side, title in [("gainers", "Top gainers"), ("decliners", "Top decliners")] %}
+  <div class="group">
+    <h2>{{ title }}</h2>
+    {% if sides[side] %}
+    <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th></tr>
+      </thead>
+      <tbody>
+        {% for entry in sides[side] %}
+        <tr>
+          <td class="num">{{ entry.rank }}</td>
+          <td><a href="/repo/{{ entry.repo.full_name }}"><strong>{{ entry.repo.full_name }}</strong></a>
+            <div class="muted small">{{ entry.repo.description or "" }}</div></td>
+          <td>{{ entry.repo.language or "—" }}</td>
+          <td class="num">{{ "{:,}".format(entry.repo.stars) }}</td>
+          <td class="num gain">{{ entry.gain|signed }}
+            {% if not entry.complete %}<span class="badge" title="Star history does not cover the whole window">partial</span>{% endif %}</td>
+          <td class="num">{% if entry.relative is not none %}{{ "%.1f"|format(entry.relative) }}%{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="muted">No repo moved in this direction for the current filters.</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+{% if not sides.gainers and not sides.decliners %}
+<div class="empty">
+  <p>No repos moved in either direction.</p>
+  <p class="muted">Populate the index, then backfill star history:</p>
+  <pre><code>python -m github_tool crawl --profile ai
+python -m github_tool backfill --min-stars {{ min_stars }}
+python -m github_tool snapshot</code></pre>
+</div>
+{% endif %}
+{% endblock %}

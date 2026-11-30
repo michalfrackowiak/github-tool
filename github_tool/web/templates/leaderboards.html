@@ -69,7 +69,7 @@
               <div class="muted small">{{ entry.repo.description or "" }}</div></td>
             {% if section.show_language %}<td>{{ entry.repo.language or "—" }}</td>{% endif %}
             <td class="num">{{ "{:,}".format(entry.repo.stars) }}</td>
-            <td class="num gain">+{{ "{:,}".format(entry.gain) }}
+            <td class="num gain">{{ entry.gain|signed }}
               {% if not entry.complete %}<span class="badge" title="Star history does not cover the whole window, so this gain is not a full {{ period.days }}-day gain">partial</span>{% endif %}</td>
           </tr>
           {% endfor %}
