@@ -791,9 +791,14 @@ def keyword_rankings(
     twelve predefined ones) but that matched no repo is still emitted, with
     zeros, and ranks after every keyword that moved. It is information: nobody
     crawled that keyword this round.
-    ``avg_gain`` divides the total by the whole pool and ``complete`` counts
-    the pool's fully covered windows, so a window that is not complete for the
-    whole pool is counted rather than dropped or averaged away.
+    ``avg_gain`` divides the total by the number of repos that cleared the floor,
+    never by the pool: once ``min_gain > 0`` the floor has already removed rows,
+    and dividing the survivors' total by every repo in the group would average
+    numbers that no longer describe the repos they came from. ``pool`` stays the
+    group's size, so "3 repos, +41 total" still describes the group honestly
+    while the average describes what contributed. ``complete`` counts the pool's
+    fully covered windows, so a window that is not complete for the whole pool is
+    counted rather than dropped or averaged away.
     """
     wanted_periods = list(dict.fromkeys(int(p) for p in periods))
     if not wanted_periods:
@@ -864,7 +869,9 @@ def keyword_rankings(
                     ),
                     "pool": pool,
                     "total_gain": total_gain,
-                    "avg_gain": round(total_gain / pool, 1) if pool else 0.0,
+                    "avg_gain": (
+                        round(total_gain / len(counted), 1) if counted else 0.0
+                    ),
                     "rising": sum(1 for row in counted if row.gain(period) >= 1),
                     # The same rule ``new_repos`` applies: a stored creation
                     # date inside the window, never a guessed one.

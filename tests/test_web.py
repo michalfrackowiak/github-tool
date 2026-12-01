@@ -2565,6 +2565,40 @@ def test_keywords_page_ranks_keywords_by_gain_for_each_period(web, db, make_repo
     assert 'href="/search?keyword=rag&source=local"' in month
 
 
+def test_keywords_page_empty_states_name_the_real_reason(web, db, make_repo):
+    """No repos crawled and no keyword labels are two different truths.
+
+    F2/F4/F5 taught the boards page and both CLI commands to stop recommending
+    a crawl for an index that is already populated; this pins the same lesson on
+    the keyword hub, which is the surface most likely to be hit on a fresh DB.
+    """
+    client = web(client=FakeClient())
+
+    empty = client.get("/keywords")
+    assert empty.status_code == 200
+    text = _plain_text(empty.text)
+    assert "No keywords ranked yet" in text
+    assert "Nothing has been crawled yet" in text
+    assert "python -m github_tool crawl --profile ai" in text
+
+    # Repos indexed, but nothing crawled under a keyword: the crawl advice is
+    # for the labels, not for the index, and saying "raise the star floor"
+    # would name a filter the reader never applied.
+    db.upsert_repo(make_repo(1715, "acme/plain", stars=400))
+    labelled = _plain_text(client.get("/keywords").text)
+    assert "1 repo is indexed, but no repo in the index has been crawled under a keyword" in labelled
+    assert "Nothing has been crawled yet" not in labelled
+
+
+def test_keywords_page_grid_states_an_unfiltered_count(web, db, make_repo):
+    """The grid counts what the index holds, so its copy cannot promise a floor."""
+    client = web(client=FakeClient())
+
+    page = _plain_text(client.get("/keywords").text)
+    assert "before the star floor" not in page
+    assert "Every repo the index holds under each keyword" in page
+
+
 def test_keywords_page_lists_a_keyword_with_no_repos_with_zeros(web, db, make_repo):
     """A keyword the index knows but whose repos were all filtered out stays listed."""
     # mcp is a keyword the index knows, but its only repo is below the star floor.

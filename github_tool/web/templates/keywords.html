@@ -72,16 +72,26 @@
 {% else %}
 <div class="empty">
   <p>No keywords ranked yet.</p>
-  <p class="muted">Nothing to rank: either no repos are indexed yet, or none passed the applied filters. Populate the index, then backfill star history:</p>
+  {% if indexed_repos == 0 %}
+  <p class="muted">Nothing has been crawled yet. Populate the index, then backfill star history:</p>
   <pre><code>python -m github_tool crawl --profile ai
 python -m github_tool backfill --min-stars {{ min_stars }}
 python -m github_tool snapshot</code></pre>
+  {% else %}
+  {# A label always yields a row — with zeros when nothing passed the filters —
+     so the only populated-index case that reaches here is a crawl that stored
+     no keyword labels at all. Saying "raise the star floor" for that would name
+     a filter the reader never applied: F2/F4/F5 fixed exactly this on the
+     boards and both CLI commands, and this page starts with the lesson. #}
+  <p class="muted">{{ "{:,}".format(indexed_repos) }} repo{{ '' if indexed_repos == 1 else 's' }} {{ 'is' if indexed_repos == 1 else 'are' }} indexed, but no repo in the index has been crawled under a keyword, so there is nothing to rank. Crawl with a profile whose keywords cover the repos you care about:</p>
+  <pre><code>python -m github_tool crawl --profile ai</code></pre>
+  {% endif %}
 </div>
 {% endif %}
 
 <section class="group">
   <h2>Predefined keywords</h2>
-  <p class="muted">Every indexed repo under each keyword, before the star floor above. Pick one to browse or to open its link-out views.</p>
+  <p class="muted">Every repo the index holds under each keyword. Pick one to browse or to open its link-out views.</p>
   <div class="grid cards">
     {% for k in keywords %}
     <div class="card">

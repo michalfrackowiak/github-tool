@@ -456,7 +456,12 @@ def _keyword_ranking_periods(value: str) -> list[int]:
     The web page parses the same keys strictly and answers a 400; the CLI
     refuses the same way — with the valid list — instead of silently falling
     back to 7d and 30d. ``_leaderboard_periods`` owns the spellings a CLI
-    window may take, so this adds only the valid list to its refusal.
+    window may take (the five keys, and a bare day count such as ``60``), so a
+    key spelling is refused there and this loop refuses the one spelling
+    ``_window_days`` accepts but no ranking window supports: ``60``. Without it
+    the engine would answer with its own sentence and the valid list would read
+    as the engine's tuple instead of the same list every other CLI refusal
+    gives.
     """
     try:
         periods = _leaderboard_periods(value)

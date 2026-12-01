@@ -1963,6 +1963,12 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 # command; the other filters travel in the export URLs above.
                 min_stars=filters["min_stars"],
                 indexed_counts=database.keyword_counts(),
+                # The unfiltered index size, so the empty state can tell "nothing
+                # crawled" from "nothing crawled under a keyword" from "nothing
+                # passed your filters" — three different truths, and only the
+                # first is a crawl problem. /leaderboards and both CLI commands
+                # learned this in F2/F4/F5; this page starts with it.
+                indexed_repos=database.count_repos(),
                 export_csv=export_csv,
                 export_md=export_md,
                 export_json=export_json,

@@ -975,6 +975,31 @@ def test_keyword_rankings_aggregates_gain_per_keyword_and_period(db):
     assert month_llm["complete"] == 1
 
 
+def test_keyword_rankings_averages_the_repos_the_floor_kept(db):
+    """``avg_gain`` is the average of what contributed, never of the pool.
+
+    Under a floor the survivors' total is no longer spread over every repo in
+    the group: dividing ``rag``'s ``+34`` over a 2-repo pool where only one repo
+    cleared a floor of 20 would print ``17.0`` — the average of nothing that
+    exists, on a page whose whole point is honest numbers.
+    """
+    _seed_keyword_rankings(db)
+
+    rankings = trends.keyword_rankings(db, periods=(7,), today=TODAY, min_gain=20)
+
+    assert [row["keyword"] for row in rankings] == ["rag", "llm"]
+    rag, llm = rankings
+    # fast (+34) cleared the floor and slow (+7) did not, so the gain columns
+    # describe the one repo that contributed...
+    assert (rag["pool"], rag["total_gain"], rag["avg_gain"]) == (2, 34, 34.0)
+    assert rag["rising"] == 1
+    assert (rag["best_repo"], rag["best_gain"]) == ("acme/fast", 34)
+    # ...while ``pool`` and ``complete`` still describe the whole group: the
+    # floor moved the averages, not the honest count of what the keyword holds.
+    assert rag["complete"] == 2
+    assert (llm["pool"], llm["total_gain"], llm["avg_gain"]) == (2, 28, 28.0)
+
+
 def test_keyword_rankings_lists_a_keyword_with_no_repos_with_honest_zeros(db):
     # mcp is a keyword the index knows, but its only repo is below min_stars.
     tiny = make_repo(1610, "acme/tiny", stars=10)
