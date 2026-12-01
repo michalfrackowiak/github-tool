@@ -200,3 +200,15 @@ scripts/                                          # validate_phase0.py, audit_ex
 docs/                                             # validation reports, rate limits, user guide, generated keyword map
 context.md roadmap.md pyproject.toml
 ```
+
+## Screenshot
+
+The app as it opens — keyword, language and window pickers on the Discover page, with the offline banner shown when no token is configured:
+
+![GitHub-Tool — the Discover page](docs/screenshots/01-home.png)
+
+## Documentation
+
+- **[User guide](docs/user-guide.md)** — an illustrated tour of every screen: Keywords, Trends, Boards, Views, Links, Search, Saved, repo detail, Hugging Face, Crawl, and exports.
+- **[Functional walkthrough](docs/functional-walkthrough.md)** — the generated click-by-click report behind the screenshots, asserted on visible text by `scripts/functional_walkthrough.py`.
+- Background reading: [`docs/rate-limits.md`](docs/rate-limits.md), [`docs/review-fixes.md`](docs/review-fixes.md), [`roadmap.md`](roadmap.md).
