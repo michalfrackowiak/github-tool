@@ -632,19 +632,27 @@ class Database:
         min_stars: int = 0,
         include_archived: bool = True,
         include_forks: bool = True,
+        keyword: str | None = None,
     ) -> int:
         """Count indexed repos, optionally narrowed by the /search browse filters.
 
         Called without arguments it counts the whole index, which is what
         ``/health`` and the Discover stats card report. The search page passes
         every filter explicitly, mirroring ``list_repos``' browsing defaults, so
-        it can state how many indexed repos its filters match.
+        it can state how many indexed repos its filters match. ``keyword`` narrows
+        the count to the crawled-keyword membership, exactly as ``list_repos``
+        does, so the count and the rows it describes cannot disagree.
         """
         clauses = ["stars >= ?"]
         params: list[Any] = [min_stars]
         if language:
             clauses.append("language = ?")
             params.append(language)
+        if keyword:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM repo_keywords rk WHERE rk.repo_id = repos.id AND rk.keyword = ?)"
+            )
+            params.append(keyword)
         if not include_archived:
             clauses.append("archived = 0")
         if not include_forks:

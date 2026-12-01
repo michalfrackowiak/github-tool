@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable, Mapping, Sequence
 
 from .github import GitHubError, OssInsightResult
+from .keywords import KEYWORD_BY_SLUG
 from .models import Repo, StarDay, TrendRow, parse_datetime, utc_today
 
 
@@ -739,6 +740,152 @@ def leaderboards(
                 }
             )
     return boards
+
+
+def keyword_rankings(
+    db,
+    *,
+    periods: Sequence[int] = (7, 30),
+    top: int = 12,
+    min_stars: int = 50,
+    include_archived: bool = False,
+    include_forks: bool = False,
+    license: str | None = None,
+    max_fork_ratio: float | None = None,
+    active_within_days: int | None = None,
+    min_gain: int = 0,
+    today: date | None = None,
+    keyword_members: Mapping[int, Sequence[str]] | None = None,
+) -> list[dict]:
+    """Which crawled keyword gained the most, per period, from one pass.
+
+    The question the keyword picker cannot answer is "which of my keywords is
+    hottest this week", and the answer is already in the index: the
+    ``repo_keywords`` membership plus the star-gain windows the trend engine
+    computes. It reuses the ``leaderboards()`` cost rule rather than re-deriving
+    it — one ``_trend_pool`` call (one candidate query plus one
+    ``bulk_trend_windows`` read) and one ``keyword_membership()`` read feed
+    every period and every keyword, so a keyword row and a keyword board can
+    never disagree about which repos were eligible. A caller that already holds
+    the membership map can inject it through ``keyword_members`` and pays
+    nothing twice; per-keyword ``get_trending`` calls are never made.
+
+    A repo crawled under several keywords contributes to each of them, because
+    the keyword is the grouping dimension and not a filter: the same repo's
+    ``rag`` and ``llm`` gains both belong to those two rows.
+
+    Returns one dict per ``(period, keyword)``: periods in the requested order
+    (a repeated period is ranked once, in first-requested order) and, inside a
+    period, ranked by total gain, then pool size, then keyword name. ``top``
+    caps the keywords per period and is applied *after* ranking, for the same
+    reason ``leaderboards`` caps its entries after ranking: capping the pool
+    first would rank by star count.
+
+    The honesty rules, each one deliberate:
+
+    ``min_gain`` is a per-row floor applied exactly as ``leaderboards`` applies
+    it, so a row below it is left out of the gain columns. ``pool`` still counts
+    every repo the pool contributed, so "3 repos, +41 total" stays an honest
+    description of the group's size.
+    A keyword the index knows (any label in ``repo_keywords``, not just the
+    twelve predefined ones) but that matched no repo is still emitted, with
+    zeros, and ranks after every keyword that moved. It is information: nobody
+    crawled that keyword this round.
+    ``avg_gain`` divides the total by the whole pool and ``complete`` counts
+    the pool's fully covered windows, so a window that is not complete for the
+    whole pool is counted rather than dropped or averaged away.
+    """
+    wanted_periods = list(dict.fromkeys(int(p) for p in periods))
+    if not wanted_periods:
+        raise ValueError(f"periods must list at least one of {WINDOWS_DAYS}")
+    for period in wanted_periods:
+        if period not in WINDOWS_DAYS:
+            raise ValueError(f"period must be one of {WINDOWS_DAYS}, got {period!r}")
+    if top < 1:
+        raise ValueError("top must be at least 1")
+    if min_gain < 0:
+        raise ValueError("min_gain must be non-negative")
+    if max_fork_ratio is not None and (
+        not math.isfinite(max_fork_ratio) or max_fork_ratio < 0
+    ):
+        raise ValueError("max_fork_ratio must be a finite non-negative number")
+    if active_within_days is not None and active_within_days < 0:
+        raise ValueError("active_within_days must be non-negative")
+
+    today = _today(today)
+    rows = _trend_pool(
+        db,
+        today=today,
+        min_stars=min_stars,
+        include_archived=include_archived,
+        include_forks=include_forks,
+        license=license,
+        max_fork_ratio=max_fork_ratio,
+        active_within_days=active_within_days,
+    )
+    # One membership read answers both questions this ranking has: which
+    # keyword groups the candidate pool falls into, and which keywords the
+    # index knows at all. The second is what keeps a keyword whose repos are
+    # all filtered out visible instead of silently dropping it.
+    members = keyword_members
+    if members is None:
+        members = db.keyword_membership()
+    groups: dict[str, list[TrendRow]] = {}
+    for row in rows:
+        for slug in members.get(row.repo.id) or ():
+            groups.setdefault(slug, []).append(row)
+    names = set(groups) | {slug for keywords in members.values() for slug in keywords}
+
+    rankings: list[dict] = []
+    for period in wanted_periods:
+        created_after = today - timedelta(days=period)
+        per_keyword: list[dict] = []
+        for name in names:
+            group_rows = groups.get(name, [])
+            # ``most_gained`` is the board's own ordering, so the top mover here
+            # is the one the keyword board would show first.
+            counted = [
+                row for row in _sorted_rows(group_rows, "most_gained", period)
+                if row.gain(period) >= min_gain
+            ]
+            pool = len(group_rows)
+            total_gain = sum(row.gain(period) for row in counted)
+            best = counted[0] if counted else None
+            per_keyword.append(
+                {
+                    "period": period,
+                    "keyword": name,
+                    # A predefined keyword shows its display name; an arbitrary
+                    # label (a discovery ``hint``, say) shows itself.
+                    "name": (
+                        KEYWORD_BY_SLUG[name].name
+                        if name in KEYWORD_BY_SLUG
+                        else name
+                    ),
+                    "pool": pool,
+                    "total_gain": total_gain,
+                    "avg_gain": round(total_gain / pool, 1) if pool else 0.0,
+                    "rising": sum(1 for row in counted if row.gain(period) >= 1),
+                    # The same rule ``new_repos`` applies: a stored creation
+                    # date inside the window, never a guessed one.
+                    "new_repos": sum(
+                        1
+                        for row in group_rows
+                        if (created := _parse_date(row.repo.created_at)) is not None
+                        and created >= created_after
+                    ),
+                    "complete": sum(
+                        1 for row in group_rows if window_is_complete(row, period)
+                    ),
+                    "best_repo": best.repo.full_name if best is not None else None,
+                    "best_gain": best.gain(period) if best is not None else 0,
+                }
+            )
+        per_keyword.sort(
+            key=lambda row: (-row["total_gain"], -row["pool"], row["keyword"])
+        )
+        rankings.extend(per_keyword[:top])
+    return rankings
 
 
 def language_matrix(

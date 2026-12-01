@@ -510,12 +510,24 @@ def _language_matrix_export_rows(matrix: list[dict[str, Any]]) -> list[dict[str,
 
 
 def _print_language_matrix(
-    matrix: list[dict[str, Any]], period_keys: Sequence[str]
+    matrix: list[dict[str, Any]], period_keys: Sequence[str], *, indexed_repos: int = 0
 ) -> None:
-    """One table per language, one column per period: the page's matrix."""
+    """One table per language, one column per period: the page's matrix.
+
+    ``indexed_repos`` is the unfiltered index size, so the empty answer can
+    distinguish "nothing crawled" from "nothing survived the filters" instead
+    of recommending a crawl for an index that is already populated.
+    """
     from .trends import window_is_complete
 
     if not matrix:
+        if indexed_repos > 0:
+            print(
+                f"\nNo languages match these filters. {indexed_repos:,} repos "
+                "are indexed, but none passed --min-stars or the other trend "
+                "filters — relax them and try again."
+            )
+            return
         print(
             "\nNo languages indexed yet. Crawl/backfill first: "
             "python -m github_tool crawl && python -m github_tool backfill"
@@ -641,7 +653,9 @@ def cmd_languages(args: argparse.Namespace) -> int:
     # the engine ranked with. Re-splitting the raw string here would give a
     # repeated window (``--periods 7d,7d``) two header columns and one body
     # column, which `_table` turns into an IndexError instead of an error line.
-    _print_language_matrix(matrix, [_period_key(p) for p in periods])
+    _print_language_matrix(
+        matrix, [_period_key(p) for p in periods], indexed_repos=db.count_repos()
+    )
     return 0
 
 
@@ -708,14 +722,29 @@ def cmd_new(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_leaderboards(boards: list[dict[str, Any]]) -> None:
-    """One block per category, one table per period, like the page renders."""
+def _print_leaderboards(
+    boards: list[dict[str, Any]], *, indexed_repos: int = 0
+) -> None:
+    """One block per category, one table per period, like the page renders.
+
+    ``indexed_repos`` is what the index holds before any filter, so an empty
+    answer can name the right reason: nothing crawled yet, or nothing that
+    survived ``--min-stars`` and the other trend filters. The crawl advice is
+    only true for the first one.
+    """
     from .trends import window_is_complete
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for board in boards:
         groups.setdefault(board["category"], []).append(board)
     if not groups:
+        if indexed_repos > 0:
+            print(
+                f"\nNo boards match these filters. {indexed_repos:,} repos are "
+                "indexed, but none passed --min-stars or the other trend "
+                "filters — relax them and try again."
+            )
+            return
         print(
             "\nNo boards. Crawl/backfill first: "
             "python -m github_tool crawl && python -m github_tool backfill"
@@ -777,7 +806,7 @@ def cmd_leaderboards(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(_leaderboard_export_rows(boards), indent=2))
         return 0
-    _print_leaderboards(boards)
+    _print_leaderboards(boards, indexed_repos=db.count_repos())
     return 0
 
 

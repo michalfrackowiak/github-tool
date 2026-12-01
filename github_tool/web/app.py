@@ -35,7 +35,15 @@ from ..export import (
     to_markdown,
 )
 from ..github import GitHubClient, GitHubError, OfflineError
-from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
+from ..keywords import (
+    KEYWORD_BY_SLUG,
+    KEYWORDS,
+    LANGUAGES,
+    WINDOW_DAYS,
+    WINDOW_LABELS,
+    WINDOWS,
+    get_keyword,
+)
 from ..trends import LEADERBOARD_CATEGORY_KEYS, window_is_complete
 from ..links import generate_links
 from ..hf_rankings import (
@@ -357,6 +365,7 @@ def _local_match_count(
     include_forks: bool,
     in_readme: bool,
     readme_text: str,
+    keyword: str | None = None,
 ) -> int:
     """How many indexed repos match the active local /search filters.
 
@@ -402,6 +411,7 @@ def _local_match_count(
             min_stars=min_stars,
             include_archived=include_archived,
             include_forks=include_forks,
+            keyword=keyword,
         )
         for lang in langs or [None]
     )
@@ -666,10 +676,15 @@ def _leaderboard_sections(
         for board in boards:
             by_category.setdefault(board["category"], {})[board["period"]] = board
         names = set(by_category)
+        # A keyword the index knows about but that matches no repo is still
+        # listed, rather than vanishing. The unfiltered counts stay with the
+        # section so the empty state can tell "nothing crawled under this
+        # keyword" from "your filters excluded every repo that was": the two
+        # need different words, and only one of them is a crawl problem.
+        indexed: dict[str, int] = {}
         if dimension == "keyword":
-            # A keyword the index knows about but that matches no repo is still
-            # listed, with an honest "no repos indexed" instead of vanishing.
-            names |= set(database.keyword_counts())
+            indexed = database.keyword_counts()
+            names |= set(indexed)
 
         def pool_of(name: str) -> int:
             boards_for_name = by_category.get(name)
@@ -693,6 +708,11 @@ def _leaderboard_sections(
             {
                 "category": name,
                 "pool": pool_of(name),
+                # How many repos the index holds under this group before the
+                # applied filters, so an empty board can say which of the two
+                # truths it is. Language boards never merge an unfiltered set,
+                # so they carry 0 and always mean "nothing indexed".
+                "indexed": indexed.get(name, 0),
                 "periods": [
                     {
                         "key": period_key,
@@ -1274,6 +1294,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_archived=include_archived,
                 include_forks=include_forks,
                 sort=sort,
+                # The export forwards the keyword, so the page must too: one
+                # owner of the local pipeline, one answer. Dropping it here
+                # showed every indexed repo under a keyword the URL named.
+                keyword=keyword_slug,
             )
             total = _local_match_count(
                 database,
@@ -1285,6 +1309,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_forks=include_forks,
                 in_readme=in_readme,
                 readme_text=readme_query,
+                # The count describes the filters the page applied, so the
+                # keyword belongs there too: otherwise "1 shown of 2 indexed
+                # matches" overstates what the keyword matched.
+                keyword=keyword_slug,
             )
         else:
             try:
@@ -1358,11 +1386,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "source": source,
             "language": langs,
         }
-        # Local results are listed by language (or free-text FTS), never by
-        # keyword, so carrying a keyword into the export would silently drop
-        # rows that are visible on this page.
-        if source != "local":
-            filter_params["keyword"] = keyword_slug
+        # Local results are filtered by the same keyword the page applied (see the
+        # ``_local_search_repos`` call above), so the keyword has to ride along:
+        # dropping it would let the export return rows the page never showed.
+        filter_params["keyword"] = keyword_slug
         if query_override:
             filter_params["q"] = query_override
         if min_stars:
@@ -1449,6 +1476,22 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         max_stars = _optional_int_param(request, "max_stars")
         license_name = request.query_params.get("license") or None
         keyword = request.query_params.get("keyword") or None
+        if keyword is not None:
+            # The keyword filter narrows ``repo_keywords`` by its stored label
+            # (a crawl slug), so a typo — or a display name the select never
+            # emits — silently ranks an empty board. ``/search`` already refuses
+            # an unknown keyword with the valid list; this filter must answer
+            # the same way instead of rendering nothing.
+            try:
+                keyword = get_keyword(keyword).slug
+            except KeyError:
+                return _invalid_choice(
+                    request,
+                    kind="trend",
+                    param="keyword",
+                    unknown=[request.query_params.get("keyword") or ""],
+                    valid=KEYWORD_BY_SLUG,
+                )
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
         # Growth per day/week/month are fixed reference windows, so they mean

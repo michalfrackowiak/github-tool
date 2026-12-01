@@ -129,3 +129,44 @@ def test_web_search_links_mapping():
     mapping = links.web_search_links("rag", "Python", "7d")
     assert "github-search" in mapping
     assert mapping["github-trending"].startswith("https://github.com/trending")
+
+
+def test_generate_links_for_term_uses_a_predefined_keyword_topic():
+    # A term that names a predefined keyword keeps its tested topic variant,
+    # so "llm" is not downgraded to the bare word.
+    views = links.generate_links_for_term("llm", "Python", "7d", today=TODAY)
+    search = next(v for v in views if v.id == "github-search")
+    assert "topic%3Allm" in search.url
+    assert "github-topic" in {v.id for v in views}
+    assert next(v for v in views if v.id == "github-topic").url.endswith("?l=python")
+
+
+def test_generate_links_for_term_falls_back_to_the_raw_text():
+    # An unknown term is a search, not an error: the phrase reaches the query.
+    views = links.generate_links_for_term("vector database", today=TODAY)
+    search = next(v for v in views if v.id == "github-search")
+    assert "%22vector+database%22" in search.url
+    # No topic is invented for a term the map does not know.
+    assert "github-topic" not in {v.id for v in views}
+    # A single word needs no quoting.
+    single = next(
+        v for v in links.generate_links_for_term("kubernetes", today=TODAY)
+        if v.id == "github-search"
+    )
+    assert "q=kubernetes" in single.url
+    # A display name still resolves to the predefined keyword's query.
+    by_name = next(
+        v for v in links.generate_links_for_term("Vector DB", today=TODAY)
+        if v.id == "github-search"
+    )
+    assert "topic%3Avector-database" in by_name.url
+
+
+def test_generate_links_for_term_keeps_the_window_and_empty_term_refusals():
+    with pytest.raises(ValueError):
+        links.generate_links_for_term("vector database", window="2d")
+    with pytest.raises(ValueError):
+        links.generate_links_for_term("   ")
+    # generate_links() keeps its own unknown-keyword contract.
+    with pytest.raises(KeyError):
+        links.generate_links("not-a-keyword")

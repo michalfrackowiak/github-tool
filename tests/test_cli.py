@@ -521,6 +521,31 @@ def test_leaderboards_empty_index_recommends_a_crawl(tmp_path, capsys):
     assert "python -m github_tool backfill" in out
 
 
+def test_cli_leaderboards_empty_index_says_no_repos_match_filters(tmp_path, capsys, make_repo):
+    """A populated index whose repos are all below --min-stars is not a crawl problem."""
+    from github_tool.db import Database
+
+    db_path = str(tmp_path / "filtered.db")
+    database = Database(db_path)
+    database.initialize()
+    # Indexed, but under the engine's default star floor.
+    database.upsert_repo(make_repo(980, "acme/small", stars=10))
+
+    assert main(["leaderboards", "--db", db_path]) == 0
+    out = capsys.readouterr().out
+    assert "No boards match these filters" in out
+    assert "1 repos are indexed" in out
+    assert "--min-stars" in out
+    # The crawl advice is only true for an empty index.
+    assert "python -m github_tool backfill" not in out
+
+    # An empty index still gets the crawl advice.
+    assert main(["leaderboards", "--db", str(tmp_path / "empty.db")]) == 0
+    empty = capsys.readouterr().out
+    assert "No boards" in empty
+    assert "python -m github_tool backfill" in empty
+
+
 def test_trends_complete_flag_drops_partial_rows(tmp_path, capsys, make_repo):
     from github_tool.db import Database
     from github_tool.models import StarDay, utc_today
@@ -683,6 +708,31 @@ def test_new_command_lists_repos_created_inside_the_window(tmp_path, capsys, mak
     table = capsys.readouterr().out
     assert "acme/fresher" in table and "acme/fresh" in table
     assert "acme/old" not in table
+
+
+def test_cli_languages_empty_matrix_distinguishes_index_from_filters(tmp_path, capsys, make_repo):
+    """The matrix says the filters excluded the repos when the index is populated."""
+    from github_tool.db import Database
+
+    db_path = str(tmp_path / "lang-filtered.db")
+    database = Database(db_path)
+    database.initialize()
+    # Indexed, but under the default star floor.
+    database.upsert_repo(make_repo(990, "acme/small", stars=10))
+
+    assert main(["languages", "--db", db_path]) == 0
+    out = capsys.readouterr().out
+    assert "No languages match these filters" in out
+    assert "1 repos are indexed" in out
+    assert "--min-stars" in out
+    assert "No languages indexed yet" not in out
+    assert "python -m github_tool backfill" not in out
+
+    # An empty index keeps the crawl advice.
+    assert main(["languages", "--db", str(tmp_path / "lang-empty.db")]) == 0
+    empty = capsys.readouterr().out
+    assert "No languages indexed yet" in empty
+    assert "python -m github_tool backfill" in empty
 
 
 def test_languages_command_prints_the_matrix(tmp_path, capsys, make_repo):

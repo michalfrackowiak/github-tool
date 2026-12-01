@@ -889,6 +889,201 @@ def test_leaderboards_accepts_an_injected_keyword_membership_map(db):
     assert [board["category"] for board in boards] == ["hint"]
     assert boards[0]["entries"][0][1].repo.full_name == "acme/injected"
 
+# --------------------------------------------------- Phase 17: keyword rankings
+# 17.1: one pool, one bulk read, one keyword_membership() read for every period
+# and every keyword, so a keyword row and a keyword board cannot disagree about
+# which repos were eligible.
+def _seed_keyword_rankings(db):
+    """Two keywords: rag with two repos, llm with one old and one newborn."""
+    fast = make_repo(1600, "acme/fast", stars=200)
+    slow = make_repo(1601, "acme/slow", stars=300)
+    quiet = make_repo(1602, "acme/quiet", stars=400)
+    newborn = make_repo(
+        1603,
+        "acme/newborn",
+        stars=150,
+        created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z",
+    )
+    for repo in (fast, slow, quiet, newborn):
+        db.upsert_repo(repo)
+    db.set_keywords(fast.id, ["rag"])
+    db.set_keywords(slow.id, ["rag"])
+    db.set_keywords(quiet.id, ["llm"])
+    db.set_keywords(newborn.id, ["llm"])
+    # +34 over the week, +57 over 30 days.
+    seed_daily(db, fast.id, {offset: 10 for offset in range(3)})
+    seed_daily(db, fast.id, {offset: 1 for offset in range(3, 30)})
+    # +7 over the week, +30 over 30 days.
+    seed_daily(db, slow.id, {offset: 1 for offset in range(30)})
+    # +2 over the week, +7 over 30 days.
+    seed_daily(db, quiet.id, {0: 2, 20: 5})
+    # +28 over the week, born inside the window.
+    seed_daily(db, newborn.id, {offset: 4 for offset in range(7)})
+
+
+def test_keyword_rankings_aggregates_gain_per_keyword_and_period(db):
+    _seed_keyword_rankings(db)
+
+    rankings = trends.keyword_rankings(db, periods=(7, 30), today=TODAY)
+
+    # One row per (period, keyword), periods in the requested order and, inside
+    # a period, ranked by total gain.
+    assert [(row["period"], row["keyword"]) for row in rankings] == [
+        (7, "rag"),
+        (7, "llm"),
+        (30, "rag"),
+        (30, "llm"),
+    ]
+    week_rag, week_llm, month_rag, month_llm = rankings
+    assert week_rag == {
+        "period": 7,
+        "keyword": "rag",
+        # The predefined keyword shows its display name.
+        "name": "RAG",
+        "pool": 2,
+        "total_gain": 41,
+        "avg_gain": 20.5,
+        "rising": 2,
+        "new_repos": 0,
+        "complete": 2,
+        "best_repo": "acme/fast",
+        "best_gain": 34,
+    }
+    assert week_llm == {
+        "period": 7,
+        "keyword": "llm",
+        "name": "LLM",
+        "pool": 2,
+        "total_gain": 30,
+        "avg_gain": 15.0,
+        "rising": 2,
+        # Created inside the 7-day window, same rule as new_repos().
+        "new_repos": 1,
+        # quiet has one stored day inside the week, so its window is partial:
+        # counted, never laundered into a plausible number.
+        "complete": 1,
+        "best_repo": "acme/newborn",
+        "best_gain": 28,
+    }
+    assert (month_rag["total_gain"], month_rag["avg_gain"]) == (87, 43.5)
+    assert (month_rag["best_repo"], month_rag["best_gain"]) == ("acme/fast", 57)
+    assert (month_llm["total_gain"], month_llm["avg_gain"]) == (35, 17.5)
+    assert (month_llm["best_repo"], month_llm["best_gain"]) == ("acme/newborn", 28)
+    assert month_llm["new_repos"] == 1
+    # Over 30 days quiet's history starts 20 days back, so it is still partial;
+    # the newborn's fits because it was created inside the window.
+    assert month_llm["complete"] == 1
+
+
+def test_keyword_rankings_lists_a_keyword_with_no_repos_with_honest_zeros(db):
+    # mcp is a keyword the index knows, but its only repo is below min_stars.
+    tiny = make_repo(1610, "acme/tiny", stars=10)
+    rising = make_repo(1611, "acme/rising", stars=100)
+    db.upsert_repo(tiny)
+    db.upsert_repo(rising)
+    db.set_keywords(tiny.id, ["mcp"])
+    db.set_keywords(rising.id, ["rag"])
+    seed_week(db, rising.id, 10)
+
+    rankings = trends.keyword_rankings(db, periods=(7,), today=TODAY)
+
+    # It is listed, with zeros, and ranks after every keyword that moved.
+    assert [row["keyword"] for row in rankings] == ["rag", "mcp"]
+    rag, mcp = rankings
+    assert rag["total_gain"] == 70 and rag["pool"] == 1
+    assert mcp == {
+        "period": 7,
+        "keyword": "mcp",
+        "name": "MCP",
+        "pool": 0,
+        "total_gain": 0,
+        "avg_gain": 0.0,
+        "rising": 0,
+        "new_repos": 0,
+        "complete": 0,
+        "best_repo": None,
+        "best_gain": 0,
+    }
+
+
+def test_keyword_rankings_costs_one_pool_and_one_bulk_read(db):
+    for index in range(4):
+        repo = make_repo(1620 + index, f"acme/pool{index}", stars=100)
+        db.upsert_repo(repo)
+        db.set_keywords(repo.id, ["rag"])
+        seed_week(db, repo.id, 10)
+    original_bulk = db.bulk_trend_windows
+    original_members = db.keyword_membership
+    bulk_calls: list[list[int]] = []
+    member_calls: list[int] = []
+
+    def counted_bulk(repo_ids, *args, **kwargs):
+        bulk_calls.append(list(repo_ids))
+        return original_bulk(repo_ids, *args, **kwargs)
+
+    def counted_members():
+        member_calls.append(1)
+        return original_members()
+
+    db.bulk_trend_windows = counted_bulk
+    db.keyword_membership = counted_members
+    try:
+        rankings = trends.keyword_rankings(db, periods=(1, 7, 30), today=TODAY)
+        # An injected map is the caller's own read, so it costs nothing here.
+        injected = trends.keyword_rankings(
+            db, periods=(7,), today=TODAY, keyword_members={1620: ["rag"]}
+        )
+    finally:
+        db.bulk_trend_windows = original_bulk
+        db.keyword_membership = original_members
+
+    # One bulk window read and one membership read feed every period: the
+    # leaderboards() cost rule, reused rather than re-derived.
+    assert len(bulk_calls) == 2
+    assert len(member_calls) == 1
+    assert len(rankings) == 3
+    assert [row["keyword"] for row in injected] == ["rag"]
+    # The injected map is the whole membership, so only its repo is in the group.
+    assert injected[0]["pool"] == 1
+    assert injected[0]["total_gain"] == 70
+
+
+def test_keyword_rankings_rejects_bad_params(db):
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, periods=(3,), today=TODAY)
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, periods=(), today=TODAY)
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, top=0, today=TODAY)
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, min_gain=-1, today=TODAY)
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, max_fork_ratio=float("inf"), today=TODAY)
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, max_fork_ratio=float("nan"), today=TODAY)
+    with pytest.raises(ValueError):
+        trends.keyword_rankings(db, active_within_days=-1, today=TODAY)
+
+
+def test_keyword_rankings_counts_a_repo_in_every_keyword_it_belonged_to(db):
+    shared = make_repo(1630, "acme/shared", stars=100)
+    db.upsert_repo(shared)
+    db.set_keywords(shared.id, ["rag", "llm"])
+    seed_week(db, shared.id, 10)
+
+    rankings = trends.keyword_rankings(db, periods=(7,), today=TODAY)
+
+    by_keyword = {row["keyword"]: row for row in rankings}
+    assert set(by_keyword) == {"rag", "llm"}
+    # The same row is counted in both groups: the keyword is the grouping
+    # dimension, not a filter, and the docstring is the one that says so.
+    assert "contributes to each of them" in trends.keyword_rankings.__doc__
+    for row in by_keyword.values():
+        assert row["pool"] == 1
+        assert row["total_gain"] == 70
+        assert row["best_repo"] == "acme/shared"
+
+
 # ------------------------------------------------------- Phase 14: new sorts
 # 7.1 decaying: the exact mirror of most_gained, because star_daily can be
 # negative (unstarrers and repo migrations are real signal).

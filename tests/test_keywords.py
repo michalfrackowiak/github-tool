@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from github_tool import keywords
 from github_tool.crawler import (
     DEFAULT_COUNT_CALLS_PER_CELL,
@@ -122,6 +124,30 @@ def test_language_budget_caps_in_declaration_order():
         "Python", "Rust"
     )
     assert keywords.CrawlProfile("zero", ("rag",), ("Python",), max_languages=0).language_budget() == ()
+
+
+def test_resolve_keyword_matches_slug_name_and_case_folded_spelling():
+    assert keywords.resolve_keyword("llm").name == "LLM"
+    assert keywords.resolve_keyword("Vector DB").slug == "vector-db"
+    # Exact slug first, then the display name, then a case-folded match on both.
+    assert keywords.resolve_keyword("LLM").slug == "llm"
+    assert keywords.resolve_keyword("rag").topic == "rag"
+    assert keywords.resolve_keyword("not one of the twelve") is None
+    assert keywords.resolve_keyword("   ") is None
+
+
+def test_ad_hoc_keyword_carries_the_raw_term_and_refuses_an_empty_one():
+    transient = keywords.ad_hoc_keyword("vector database")
+    assert transient.name == "vector database"
+    assert transient.slug == "vector database"
+    assert transient.topic is None
+    assert transient.phrases == ("vector database",)
+    # The phrase is quoted because it is multi-word, exactly like a map phrase.
+    assert transient.variants() == ['"vector database"']
+    # The predefined keyword map is untouched by a typed term.
+    assert "vector database" not in keywords.KEYWORD_BY_SLUG
+    with pytest.raises(ValueError):
+        keywords.ad_hoc_keyword("  ")
 
 
 def test_write_keyword_map_round_trip(tmp_path):

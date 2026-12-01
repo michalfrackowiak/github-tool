@@ -53,7 +53,7 @@
     <h2>Local index</h2>
     <dl class="stats">
       <div><dt>Repos</dt><dd>{{ "{:,}".format(stats.repos) }}</dd></div>
-      <div><dt>Keywords</dt><dd>{{ stats.keywords }}</dd></div>
+      <div><dt>Crawled keyword labels</dt><dd title="Distinct repo_keywords labels, including the discovery &quot;hint&quot; label — not the twelve predefined keywords">{{ stats.keywords }}</dd></div>
       <div><dt>Last crawl</dt><dd>{% if stats.latest_run %}{{ stats.latest_run.status }}{% else %}never{% endif %}</dd></div>
     </dl>
     <p class="hint">Seed it with <code>python -m github_tool crawl --profile ai</code>, then <code>backfill</code> and <code>snapshot</code>.</p>

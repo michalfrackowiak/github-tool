@@ -112,6 +112,25 @@ def test_home_shows_offline_banner(web):
     assert "Offline mode" in response.text
 
 
+def test_home_keyword_stat_is_labelled_honestly(web, db, make_repo):
+    # repo_keywords holds arbitrary labels: discovery writes the literal "hint".
+    db.upsert_repo(make_repo(970, "acme/rag", stars=100), keyword="rag")
+    db.upsert_repo(make_repo(971, "acme/hinted", stars=100), keyword="hint")
+    client = web(client=FakeClient())
+
+    page = client.get("/")
+
+    assert page.status_code == 200
+    text = _plain_text(page.text)
+    # The number counts the labels in the index, not the twelve predefined
+    # keywords, so the label says what it is and the count stays.
+    assert "Crawled keyword labels 2" in text
+    assert "Keywords 2" not in text
+    # The tooltip names the surprise: a discovery hint is one of those labels.
+    assert "the discovery" in page.text
+    assert "not the twelve predefined keywords" in page.text
+
+
 def test_links_page_contains_github_search_url(web):
     client = web(client=FakeClient())
     response = client.get("/links?keyword=rag&language=Python&window=7d")
@@ -128,7 +147,8 @@ def test_local_search_returns_repo_and_escapes_description(web, db, make_repo):
             description="<script>alert(1)</script>",
             language="Python",
             stars=123,
-        )
+        ),
+        keyword="rag",
     )
     client = web(client=FakeClient())
     response = client.get("/search?keyword=rag&source=local&language=Python")
@@ -418,7 +438,7 @@ def test_search_page_has_sort_and_limit_controls(web):
 
 
 def test_search_invalid_sort_falls_back_to_stars(web, db, make_repo):
-    db.upsert_repo(make_repo(209, "acme/invalid-sort", stars=100))
+    db.upsert_repo(make_repo(209, "acme/invalid-sort", stars=100), keyword="rag")
     client = web(client=FakeClient())
 
     response = client.get("/search?keyword=rag&source=local&sort=bogus")
@@ -428,8 +448,8 @@ def test_search_invalid_sort_falls_back_to_stars(web, db, make_repo):
 
 
 def test_search_sort_forks_orders_results_by_forks(web, db, make_repo):
-    db.upsert_repo(make_repo(210, "acme/lo-fork", stars=100, forks=2))
-    db.upsert_repo(make_repo(211, "acme/hi-fork", stars=500, forks=9))
+    db.upsert_repo(make_repo(210, "acme/lo-fork", stars=100, forks=2), keyword="rag")
+    db.upsert_repo(make_repo(211, "acme/hi-fork", stars=500, forks=9), keyword="rag")
     client = web(client=FakeClient())
 
     response = client.get("/search?keyword=rag&source=local&sort=forks")
@@ -450,7 +470,7 @@ def test_api_search_multi_language_shows_per_language_breakdown(web, db, make_re
 
 
 def test_offline_local_search_never_calls_client(web, db, make_repo):
-    db.upsert_repo(make_repo(207, "acme/offline", language="Python"))
+    db.upsert_repo(make_repo(207, "acme/offline", language="Python"), keyword="rag")
     client = web(offline=True, client=ExplodingClient())
     response = client.get("/search?keyword=rag&source=local&language=Python")
     assert response.status_code == 200
@@ -458,7 +478,10 @@ def test_offline_local_search_never_calls_client(web, db, make_repo):
 
 
 def test_web_search_auto_saves_replayable_history(web, db, make_repo):
-    db.upsert_repo(make_repo(208, "acme/history-web", description="rag", language="Python"))
+    db.upsert_repo(
+        make_repo(208, "acme/history-web", description="rag", language="Python"),
+        keyword="rag",
+    )
     client = web(client=FakeClient())
 
     response = client.get(
@@ -695,7 +718,10 @@ def test_failed_api_search_still_creates_history(web, db):
 
 
 def test_history_write_failure_does_not_hide_search_results(web, db, make_repo, monkeypatch):
-    db.upsert_repo(make_repo(210, "acme/history-failure", description="rag", language="Python"))
+    db.upsert_repo(
+        make_repo(210, "acme/history-failure", description="rag", language="Python"),
+        keyword="rag",
+    )
 
     def fail_history(*args, **kwargs):
         raise RuntimeError("history storage unavailable")
@@ -1056,9 +1082,9 @@ def test_trends_table_scrolls_horizontally_on_small_screens(web, db, make_repo):
     assert response.text.index('<div class="table-scroll">') < response.text.index("<table>")
 
 def test_local_search_reports_indexed_matches_not_per_language(web, db, make_repo):
-    db.upsert_repo(make_repo(910, "acme/index-a", language="Python"))
-    db.upsert_repo(make_repo(911, "acme/index-b", language="Python"))
-    db.upsert_repo(make_repo(912, "acme/index-c", language="Python"))
+    db.upsert_repo(make_repo(910, "acme/index-a", language="Python"), keyword="rag")
+    db.upsert_repo(make_repo(911, "acme/index-b", language="Python"), keyword="rag")
+    db.upsert_repo(make_repo(912, "acme/index-c", language="Python"), keyword="rag")
     client = web(client=FakeClient())
 
     response = client.get("/search?keyword=rag&source=local&limit=1")
@@ -1071,6 +1097,24 @@ def test_local_search_reports_indexed_matches_not_per_language(web, db, make_rep
     assert "per-language matches reported" not in text
     # Local results are counted over the index, not reported per language.
     assert "Python: 3" not in text
+
+
+def test_local_search_page_and_export_agree_on_the_keyword_filter(web, db, make_repo):
+    # One owner of the local pipeline: the page must apply the keyword the
+    # export applies, or an export can return rows the page never showed.
+    db.upsert_repo(make_repo(950, "acme/rag-repo", language="Python"), keyword="rag")
+    db.upsert_repo(make_repo(951, "acme/llm-repo", language="Python"), keyword="llm")
+    client = web(client=FakeClient())
+
+    page = _plain_text(client.get("/search?keyword=rag&source=local").text)
+    assert "acme/rag-repo" in page
+    assert "acme/llm-repo" not in page
+    # The count describes the filters the page applied, so the keyword counts too.
+    assert "1 shown of 1 indexed matches" in page
+
+    export = client.get("/export.csv?keyword=rag").text
+    assert "acme/rag-repo" in export
+    assert "acme/llm-repo" not in export
 
 
 def test_api_single_language_search_reports_total_matches(web, db, make_repo):
@@ -1200,6 +1244,32 @@ def test_trends_invalid_window_is_rejected_instead_of_coerced(web):
         assert key in text
 
 
+def test_trends_page_refuses_an_unknown_keyword(web, db, make_repo):
+    """A keyword typo is a 400 with the valid list, exactly like /search."""
+    db.upsert_repo(make_repo(960, "acme/rag", stars=100), keyword="rag")
+    db.upsert_repo(make_repo(961, "acme/vector", stars=100), keyword="vector-db")
+    client = web(client=FakeClient())
+
+    refused = client.get("/trends?keyword=rag-not-a-keyword")
+
+    assert refused.status_code == 400
+    text = _plain_text(refused.text)
+    assert "Unknown trend keyword" in text
+    assert "rag-not-a-keyword" in text
+    # Every slug the select offers is named, so the reader can pick one.
+    from github_tool.keywords import KEYWORD_BY_SLUG
+
+    for slug in KEYWORD_BY_SLUG:
+        assert slug in text
+
+    # A valid slug still ranks, and a display name resolves to the same slug.
+    assert "acme/rag" in client.get("/trends?keyword=rag").text
+    by_name = client.get("/trends?keyword=Vector DB")
+    assert by_name.status_code == 200
+    assert "acme/vector" in by_name.text
+    assert "acme/rag" not in by_name.text
+
+
 def test_repo_page_highlights_no_nav_item(web, db, make_repo):
     db.upsert_repo(make_repo(230, "acme/detail-page"))
     client = web(client=FakeClient())
@@ -1233,7 +1303,7 @@ def test_topbar_marks_the_current_page_for_assistive_tech(web):
 
 def test_pages_have_skip_link_landmark_and_scoped_headers(web, db, make_repo):
     readme = "## Install\n\n```bash\npip install demo\n```\n"
-    db.upsert_repo(make_repo(231, "acme/scoped", stars=100, readme_text=readme))
+    db.upsert_repo(make_repo(231, "acme/scoped", stars=100, readme_text=readme), keyword="rag")
     client = web(client=FakeClient())
 
     page = client.get("/").text
@@ -1382,7 +1452,8 @@ def test_search_page_says_the_search_was_recorded(web, db, make_repo):
 
 def test_history_hint_is_omitted_when_the_write_fails(web, db, make_repo, monkeypatch):
     db.upsert_repo(
-        make_repo(233, "acme/recorded", description="rag", language="Python", stars=100)
+        make_repo(233, "acme/recorded", description="rag", language="Python", stars=100),
+        keyword="rag",
     )
 
     def broken_history(*args, **kwargs):
@@ -1718,7 +1789,56 @@ def test_leaderboards_empty_keyword_board_is_listed_rather_than_hidden(web, db, 
     assert response.status_code == 200
     text = _plain_text(response.text)
     assert "rag" in text
-    assert "No repos indexed for this category" in text
+    # "nothing indexed" and "nothing passed your filters" are different
+    # truths: the keyword has an indexed repo, so the filters are the reason.
+    assert "1 repo indexed under this keyword" in text
+    assert "the star floor (now 50)" in text
+    assert "No repos indexed for this category" not in text
+
+
+def test_empty_keyword_board_distinguishes_no_index_from_filtered_out(web, db, make_repo):
+    """An empty board says which truth it is: nothing indexed, or filtered out."""
+    # The keyword is in the index, but its only repo sits below the star floor.
+    db.upsert_repo(make_repo(951, "acme/tiny", stars=10), keyword="rag")
+    client = web(client=FakeClient())
+
+    response = client.get("/leaderboards?categories=keywords")
+
+    assert response.status_code == 200
+    text = _plain_text(response.text)
+    # The board stays listed rather than vanishing, and blames the filters
+    # rather than claiming nothing was ever crawled.
+    assert "rag" in text
+    assert "1 repo indexed under this keyword" in text
+    assert "the star floor (now 50)" in text
+    assert "No repos indexed for this category" not in text
+
+    # The section model keeps the keys the export rows rely on, plus the count
+    # that decides which of the two sentences the board renders.
+    from github_tool.web.app import _leaderboard_sections
+
+    sections = _leaderboard_sections(
+        db,
+        period_keys=("today", "7d", "30d"),
+        category_keys=("keywords",),
+        top=10,
+        filters={
+            "min_stars": 50,
+            "license": None,
+            "include_archived": False,
+            "include_forks": False,
+            "max_fork_ratio": None,
+            "active_within_days": None,
+            "min_gain": 0,
+        },
+    )
+    board = sections[0]["boards"][0]
+    assert {"category", "pool", "periods"} <= set(board)
+    assert board["category"] == "rag"
+    assert board["pool"] == 0
+    assert board["indexed"] == 1
+    for period in board["periods"]:
+        assert {"key", "label", "days", "entries"} <= set(period)
 
 
 def test_leaderboards_nav_link_marks_the_current_page(web):
