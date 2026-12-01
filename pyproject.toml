@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff==0.17.6"]
+browser = ["playwright>=1.65"]
 exe = ["pyinstaller>=6"]
 
 [project.scripts]

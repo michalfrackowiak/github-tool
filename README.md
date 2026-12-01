@@ -158,7 +158,7 @@ Data flow: keyword map → sliced search queries → repo metadata + README (ETa
 - API-first; no bulk scraping; Trending fetched only a few times a day.
 - GitHub Actions' built-in `GITHUB_TOKEN` is capped at 1,000 req/hr/repo — use a PAT for scheduled runs.
 
-Details: [`docs/rate-limits.md`](docs/rate-limits.md) · validation evidence: [`docs/phase0-validation.md`](docs/phase0-validation.md) · background: [`context.md`](context.md) · plan: [`roadmap.md`](roadmap.md).
+Details: [`docs/rate-limits.md`](docs/rate-limits.md) · validation evidence: [`docs/phase0-validation.md`](docs/phase0-validation.md) · user guide: [`docs/user-guide.md`](docs/user-guide.md) · background: [`context.md`](context.md) · plan: [`roadmap.md`](roadmap.md).
 
 ## Testing
 
@@ -169,6 +169,8 @@ Details: [`docs/rate-limits.md`](docs/rate-limits.md) · validation evidence: [`
 **598 tests pass, 0 skipped/xfailed (90.29% coverage).** The suite covers links, keywords, schema/FTS and schema upgrades, the HTTP client with recorded fixtures and `MockTransport` (retry/backoff, ETag/304, README, star history, GraphQL, Trending HTML), the query planner (including the exact composed query for every steering qualifier), crawler resume/dedupe, the REST-vs-GraphQL sort behaviour, the request-free dry-run/plan-only path, trend math and sorts, extraction (heuristics + strict LLM JSON + manifest hints), export, CLI (including the `leaderboards`, `languages`, `compare`, `new`, and `keyword-rankings` commands and their JSON parity with the web exports, and every crawler steering flag and its refusals), scheduler, logging redaction, the web UI (including auto-saved search history, the bounded crawl trigger with its steering round-trip, the leaderboards boards, the complete-data toggle, the trend quick picks, the Phase 14 rankings and views, and the Phase 17 keyword hub with its typed-term bar and export parity), the desktop launcher, and both extraction-audit scripts.
 
 Install the development tooling with `python -m pip install -e ".[dev]"` (or `python -m pip install -r requirements.txt`). GitHub Actions (`.github/workflows/ci.yml`) runs `ruff check .` and the test suite with coverage on pushes and pull requests targeting `main`.
+
+On top of the unit suite, `python scripts/functional_walkthrough.py` is a headless-browser functional test: it seeds a temporary database, serves the real app offline and against a fake GitHub client, drives all 26 screens with Playwright, asserts visible text on each, and writes the screenshots plus the generated walkthrough in `docs/screenshots/` and `docs/functional-walkthrough.md`. It needs the `browser` extra (`pip install -e ".[browser]"`) and `python -m playwright install chromium`; it is run manually, so CI stays browser-free. A guided tour of every feature, illustrated with those screenshots, is [`docs/user-guide.md`](docs/user-guide.md).
 
 The two audit tools share one Markdown renderer, so these produce the same human spot-check packet:
 
@@ -194,7 +196,7 @@ github_tool/
   cli.py logging.py search_history.py __main__.py # CLI, token redaction, replayable search definitions
   web/                                            # FastAPI app, Jinja2 templates, CSS
 tests/                                            # pytest suite + recorded API fixtures
-scripts/                                          # validate_phase0.py, audit_extraction.py, make_spotcheck.py
-docs/                                             # validation reports, rate limits, generated keyword map
+scripts/                                          # validate_phase0.py, audit_extraction.py, make_spotcheck.py, functional_walkthrough.py
+docs/                                             # validation reports, rate limits, user guide, generated keyword map
 context.md roadmap.md pyproject.toml
 ```

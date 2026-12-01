@@ -1,0 +1,10 @@
+rank,full_name,url,language,stars,forks,gain,fork_ratio,relative_growth,acceleration,language_percentile,per_day_1d,per_day_7d,per_day_30d,is_new,license
+1,acme/context,https://github.com/acme/context,Rust,5100,510,35280,0.1,3528000.0,1.048,100.0,,,,no,MIT
+2,acme/orbit,https://github.com/acme/orbit,Python,4200,420,29148,0.1,2914800.0,1.034,100.0,,,,no,MIT
+3,acme/agentkit,https://github.com/acme/agentkit,Go,3300,330,22785,0.1,2278500.0,1.056,100.0,,,,no,MIT
+4,acme/lumen,https://github.com/acme/lumen,Python,2800,280,19432,0.1,1943200.0,1.034,66.7,,,,no,MIT
+5,acme/vertex,https://github.com/acme/vertex,TypeScript,1900,190,13174,0.1,1317400.0,1.038,100.0,,,,no,MIT
+6,acme/mesh,https://github.com/acme/mesh,TypeScript,1400,140,9695,0.1,969500.0,1.043,0.0,,,,no,MIT
+7,acme/pgvector,https://github.com/acme/pgvector,C++,900,90,6237,0.1,623700.0,1.04,100.0,,,,no,MIT
+8,acme/serve,https://github.com/acme/serve,Python,700,70,4858,0.1,485800.0,1.034,33.3,,,,no,MIT
+9,acme/nova,https://github.com/acme/nova,Python,320,32,1610,0.1,161000.0,3.653,0.0,,,,yes,MIT

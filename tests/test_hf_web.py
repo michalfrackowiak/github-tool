@@ -175,6 +175,12 @@ def test_hf_boards_page_groups_by_category_and_period(hf):
     assert "text-generation" in page.text
     assert "text-classification" in page.text
     assert "7 days" in page.text and "30 days" in page.text
+    # The cells are matched by the period's day count, not by int("7d") == 0.
+    assert "acme/small" in page.text
+    assert "acme/big" in page.text
+    assert "No repos qualify for this period." not in page.text
+    # The window label is not doubled up ("Last 7 days days").
+    assert "days days" not in page.text
 
 
 def test_hf_boards_refuses_an_unknown_category(hf):

@@ -1,0 +1,391 @@
+[
+  {
+    "slug": "01-home",
+    "title": "Discover — the landing page",
+    "section": "Start here",
+    "path": "/",
+    "title_tag": "Discover · GitHub-Tool",
+    "checks": [
+      "Discover",
+      "Offline mode",
+      "RAG"
+    ],
+    "screenshot": "01-home.png",
+    "download": null,
+    "note": "Nav bar, offline banner, keyword chips and the search entry point."
+  },
+  {
+    "slug": "02-keywords",
+    "title": "Keywords — top keywords by window",
+    "section": "Keywords",
+    "path": "/keywords",
+    "title_tag": "Keywords · GitHub-Tool",
+    "checks": [
+      "Top keywords",
+      "last 7 days",
+      "last 30 days",
+      "Search a term",
+      "Predefined keywords"
+    ],
+    "screenshot": "02-keywords.png",
+    "download": null,
+    "note": "Two rankings by total star gain plus the free-text keyword bar."
+  },
+  {
+    "slug": "03-keyword-term",
+    "title": "Keywords — a typed, non-predefined term",
+    "section": "Keywords",
+    "path": "/keywords?q=vector%20database",
+    "title_tag": "Keywords · GitHub-Tool",
+    "checks": [
+      "Search a term",
+      "Search local index",
+      "Open link-out views"
+    ],
+    "screenshot": "03-keyword-term.png",
+    "download": null,
+    "note": "Any term, not just the twelve predefined slugs, reaches search and link-outs."
+  },
+  {
+    "slug": "04-trends",
+    "title": "Trends — rank repos by star gain",
+    "section": "Trends",
+    "path": "/trends?window=7d&sort=most_gained",
+    "title_tag": "Trends · GitHub-Tool",
+    "checks": [
+      "acme/context",
+      "Rates",
+      "Complete"
+    ],
+    "screenshot": "04-trends.png",
+    "download": null,
+    "note": "Window, sort, keyword, min-gain, rates and the complete-data toggle."
+  },
+  {
+    "slug": "05-trends-rates",
+    "title": "Trends — velocity columns",
+    "section": "Trends",
+    "path": "/trends?window=7d&sort=most_gained&rates=1",
+    "title_tag": "Trends · GitHub-Tool",
+    "checks": [
+      "+/day (1d)",
+      "+/week (7d)",
+      "+/month (30d)"
+    ],
+    "screenshot": "05-trends-rates.png",
+    "download": null,
+    "note": "Stars-per-day columns use the fixed 1d/7d/30d windows."
+  },
+  {
+    "slug": "06-leaderboards",
+    "title": "Boards — top gainers per group",
+    "section": "Boards",
+    "path": "/leaderboards?periods=7d,30d&categories=languages,keywords",
+    "title_tag": "Boards · GitHub-Tool",
+    "checks": [
+      "Boards",
+      "Python",
+      "RAG"
+    ],
+    "screenshot": "06-leaderboards.png",
+    "download": null,
+    "note": "One table per category and period, sharing the trend engine."
+  },
+  {
+    "slug": "07-views-languages",
+    "title": "Views — language × window matrix",
+    "section": "Views",
+    "path": "/views/languages",
+    "title_tag": "Languages · GitHub-Tool",
+    "checks": [
+      "Language",
+      "Python",
+      "Top mover"
+    ],
+    "screenshot": "07-views-languages.png",
+    "download": null,
+    "note": "The top mover for each language, one row per window."
+  },
+  {
+    "slug": "08-views-compare",
+    "title": "Views — gainers beside decliners",
+    "section": "Views",
+    "path": "/views/compare?window=7d",
+    "title_tag": "Gainers and decliners · GitHub-Tool",
+    "checks": [
+      "Top gainers",
+      "Top decliners"
+    ],
+    "screenshot": "08-views-compare.png",
+    "download": null,
+    "note": "Both halves come from one candidate pool, so they cannot disagree."
+  },
+  {
+    "slug": "09-views-new",
+    "title": "Views — repos created inside a window",
+    "section": "Views",
+    "path": "/views/new?window=30d",
+    "title_tag": "New repositories · GitHub-Tool",
+    "checks": [
+      "New repositories",
+      "acme/nova"
+    ],
+    "screenshot": "09-views-new.png",
+    "download": null,
+    "note": "The one view that needs no star history."
+  },
+  {
+    "slug": "10-links",
+    "title": "Links — GitHub / Trending / topic link-outs",
+    "section": "Links",
+    "path": "/links?keyword=rag&language=Python&window=30d",
+    "title_tag": "rag links · GitHub-Tool",
+    "checks": [
+      "github.com",
+      "Trending",
+      "RAG"
+    ],
+    "screenshot": "10-links.png",
+    "download": null,
+    "note": "Instant external views for a keyword and language; no index needed."
+  },
+  {
+    "slug": "11-links-term",
+    "title": "Links — an arbitrary phrase",
+    "section": "Links",
+    "path": "/links?q=crdt",
+    "title_tag": "crdt links · GitHub-Tool",
+    "checks": [
+      "crdt",
+      "github.com"
+    ],
+    "screenshot": "11-links-term.png",
+    "download": null,
+    "note": "A term outside the keyword map is searched literally, not refused."
+  },
+  {
+    "slug": "12-search-local",
+    "title": "Search — local full-text index",
+    "section": "Search",
+    "path": "/search?q=orbit&source=local",
+    "title_tag": "Search · RAG",
+    "checks": [
+      "acme/orbit",
+      "Search",
+      "Save"
+    ],
+    "screenshot": "12-search-local.png",
+    "download": null,
+    "note": "Offline FTS over names, descriptions and READMEs, with a named-save form."
+  },
+  {
+    "slug": "13-saved",
+    "title": "Saved — history and named searches",
+    "section": "Saved",
+    "path": "/saved",
+    "title_tag": "Saved searches · GitHub-Tool",
+    "checks": [
+      "RAG this week",
+      "History"
+    ],
+    "screenshot": "13-saved.png",
+    "download": null,
+    "note": "Auto-saved replayable history plus named saves."
+  },
+  {
+    "slug": "14-repo",
+    "title": "Repo detail — README and install hints",
+    "section": "Search",
+    "path": "/repo/acme/orbit",
+    "title_tag": "acme/orbit · GitHub-Tool",
+    "checks": [
+      "acme/orbit",
+      "pip install orbit",
+      "16 GB RAM"
+    ],
+    "screenshot": "14-repo.png",
+    "download": null,
+    "note": "Sanitised README, sparkline, install command and hardware requirement."
+  },
+  {
+    "slug": "15-crawl-offline",
+    "title": "Crawl — offline refusal",
+    "section": "Crawl",
+    "path": "/crawl",
+    "title_tag": "Crawl status · GitHub-Tool",
+    "checks": [
+      "Offline",
+      "Start crawl"
+    ],
+    "screenshot": "15-crawl-offline.png",
+    "download": null,
+    "note": "Offline mode disables the start button and says why."
+  },
+  {
+    "slug": "16-hf",
+    "title": "HF — indexed models, datasets and Spaces",
+    "section": "HF",
+    "path": "/hf",
+    "title_tag": "Hugging Face · GitHub-Tool",
+    "checks": [
+      "Models",
+      "Datasets",
+      "Spaces",
+      "acme/orbit-model"
+    ],
+    "screenshot": "16-hf.png",
+    "download": null,
+    "note": "Separate Hub store; coverage sentence states how many snapshot days exist."
+  },
+  {
+    "slug": "17-hf-trends",
+    "title": "HF — counter growth by window",
+    "section": "HF",
+    "path": "/hf/trends?window=7d&counter=likes",
+    "title_tag": "HF Trends · GitHub-Tool",
+    "checks": [
+      "acme/orbit-model",
+      "Likes"
+    ],
+    "screenshot": "17-hf-trends.png",
+    "download": null,
+    "note": "Growth is computed from our own daily counters, not from the Hub."
+  },
+  {
+    "slug": "18-hf-boards",
+    "title": "HF — boards per category",
+    "section": "HF",
+    "path": "/hf/boards?periods=7d,30d&categories=pipeline_tags",
+    "title_tag": "HF Boards · GitHub-Tool",
+    "checks": [
+      "Boards",
+      "acme/orbit-model"
+    ],
+    "screenshot": "18-hf-boards.png",
+    "download": null,
+    "note": "Top-N most-gained HF repos per category and period."
+  },
+  {
+    "slug": "19-hf-repo",
+    "title": "HF — repo detail and GitHub link",
+    "section": "HF",
+    "path": "/hf/repo/acme/orbit-model",
+    "title_tag": "acme/orbit-model · GitHub-Tool",
+    "checks": [
+      "acme/orbit-model",
+      "GitHub repository",
+      "acme/orbit"
+    ],
+    "screenshot": "19-hf-repo.png",
+    "download": null,
+    "note": "Explicit model-card link-out to GitHub; nothing is guessed."
+  },
+  {
+    "slug": "20-export-csv",
+    "title": "Export — CSV",
+    "section": "Export",
+    "path": "/trends?window=7d",
+    "title_tag": "Trends · GitHub-Tool",
+    "checks": [
+      "Trend engine",
+      "CSV",
+      "download:rank",
+      "download:full_name",
+      "download:gain"
+    ],
+    "screenshot": "20-export-csv.png",
+    "download": "20-export.csv",
+    "note": "The Trends page's CSV button; the downloaded file is saved beside the screenshot."
+  },
+  {
+    "slug": "21-export-md",
+    "title": "Export — Markdown",
+    "section": "Export",
+    "path": "/keywords",
+    "title_tag": "Keywords · GitHub-Tool",
+    "checks": [
+      "Keyword hub",
+      "CSV",
+      "download:Keyword",
+      "download:Gain"
+    ],
+    "screenshot": "21-export-md.png",
+    "download": "21-export.md",
+    "note": "The Keywords page's Markdown button; the downloaded file carries the same filters."
+  },
+  {
+    "slug": "22-export-json",
+    "title": "Export — JSON",
+    "section": "Export",
+    "path": "/leaderboards?periods=7d",
+    "title_tag": "Boards · GitHub-Tool",
+    "checks": [
+      "Boards",
+      "CSV",
+      "download:title",
+      "download:rows"
+    ],
+    "screenshot": "22-export-json.png",
+    "download": "22-export.json",
+    "note": "The Boards page's JSON button; CLI --json emits these exact rows."
+  },
+  {
+    "slug": "23-refusal",
+    "title": "Honest refusal — an unknown window",
+    "section": "Export",
+    "path": "/keywords?periods=60d",
+    "title_tag": "Error · GitHub-Tool",
+    "checks": [
+      "Something went wrong",
+      "Valid values"
+    ],
+    "screenshot": "23-refusal.png",
+    "download": null,
+    "note": "A bad value is refused with the valid list, never silently coerced."
+  },
+  {
+    "slug": "24-search-api",
+    "title": "Search — the GitHub API branch",
+    "section": "Search",
+    "path": "/search?q=agent&source=api",
+    "title_tag": "Search · RAG",
+    "checks": [
+      "acme/orbit",
+      "source"
+    ],
+    "screenshot": "24-search-api.png",
+    "download": null,
+    "note": "Same page, API source; the fake client stands in for GitHub."
+  },
+  {
+    "slug": "25-crawl-form",
+    "title": "Crawl — steering controls",
+    "section": "Crawl",
+    "path": "/crawl",
+    "title_tag": "Crawl status · GitHub-Tool",
+    "checks": [
+      "Steering",
+      "Start crawl",
+      "Slice"
+    ],
+    "screenshot": "25-crawl-form.png",
+    "download": null,
+    "note": "Star floor/ceiling, recency, license, archived, slice order and count budget."
+  },
+  {
+    "slug": "26-crawl-run",
+    "title": "Crawl — submit and watch the job",
+    "section": "Crawl",
+    "path": "/crawl?job=6f0b8ffa8bf94a9c966a422ae8c0e51e",
+    "title_tag": "Crawl status · GitHub-Tool",
+    "checks": [
+      "status:paused",
+      "profile:ai",
+      "Crawl",
+      "Steering"
+    ],
+    "screenshot": "26-crawl-run.png",
+    "download": null,
+    "note": "A bounded job runs through the same Crawler as the CLI and persists repos."
+  }
+]

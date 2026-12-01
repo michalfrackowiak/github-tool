@@ -2797,6 +2797,7 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 counter=counter,
                 counter_labels=HF_COUNTER_LABELS,
                 period_keys=valid,
+                period_days={key: LEADERBOARD_PERIOD_KEYS[key] for key in valid},
                 period_options=WINDOWS,
                 category_keys=[category],
                 category_options=HF_BOARD_CATEGORY_OPTIONS,

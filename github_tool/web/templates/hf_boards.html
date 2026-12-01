@@ -57,9 +57,9 @@
 {% set _ = seen.append(board.category) %}
 <h2>{{ board.category }} <span class="muted small">· {{ board.pool }} repos indexed</span></h2>
 {% for period_key in period_keys %}
-{% set cells = boards | selectattr('category', 'equalto', board.category) | selectattr('period', 'equalto', period_key | int) | list %}
+{% set cells = boards | selectattr('category', 'equalto', board.category) | selectattr('period', 'equalto', period_days[period_key]) | list %}
 {% if cells %}
-<h3>{{ window_labels[period_key] if period_key in window_labels else period_key }} days</h3>
+<h3>{{ window_labels[period_key] if period_key in window_labels else (period_key ~ " days") }}</h3>
 <div class="tablewrap">
 <table class="grid">
   <thead>
@@ -85,7 +85,7 @@
 </table>
 </div>
 {% else %}
-<h3>{{ window_labels[period_key] if period_key in window_labels else period_key }} days</h3>
+<h3>{{ window_labels[period_key] if period_key in window_labels else (period_key ~ " days") }}</h3>
 <p class="muted small">No repos qualify for this period.</p>
 {% endif %}
 {% endfor %}
