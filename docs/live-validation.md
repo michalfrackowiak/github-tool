@@ -394,3 +394,77 @@ Rates and honesty: with 45 stored days, the 1/7/30-day windows are complete and
 the 90-day one is not — so /hf/repo/{id} marks exactly the 365-day cell
 partial and /hf/trends?window=90d&complete=1 honestly renders empty rather
 than projecting a gain from a series that stops.
+
+## Phase 17 — keyword hub: top keywords by window, free-text search (run 2026-12-01, offline)
+
+Offline `TestClient` renders and CLI runs over a **copy** of the live index (the
+original `~/.github-tool/github-tool.db` was only ever read to make the copy;
+no network call was made). Index as measured: **29,667 repos**, **10 crawled
+keyword labels** — `llm` 11,588, `agents` 11,147, `mcp` 9,826, `rag` 2,299,
+`finetuning` 1,905, `embeddings` 737, `vector-db` 620, `inference` 540, `db` 15,
+`api` 8 — and **163,816 `star_daily` rows**. Two of the twelve predefined
+keywords (`devtools`, `self-hosted`) have never been crawled, so they rank with
+honest zeros rather than vanishing. The candidate pool under the page's default
+filters (`min_stars=50`) is 16,568 repos, every one carrying a label.
+
+### What the two tables actually show
+
+`github-tool keyword-rankings --periods 7d,30d --top 5`, verbatim numbers:
+
+| Period | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Last 7 days | Agents 6,332 / **+84,165** (`stablyai/orca` +8,399) | LLM 6,790 / +65,112 (`BaaRai/ARTEX` +6,103) | MCP 5,293 / +56,830 | RAG 1,323 / +13,943 | Embeddings 405 / +1,761 |
+| Last 30 days | Agents 6,332 / **+544,692** | LLM 6,790 / +435,945 | MCP 5,293 / +384,473 | RAG 1,323 / +95,934 | Inference 325 / +7,319 |
+
+The rest of the 30-day table: Vector DB 347 / +6,624 · Fine-tuning 1,030 /
++6,288 · DB 15 / +1,618 · API 7 / +577. `avg/repo` runs 4.3–86.0 and `new`
+counts 0–204; the `complete` column is 207/6332, 246/6790, 148/5293 — i.e.
+**the star history covers the 7 days for 207 of the 6,332 repos the agents
+group holds**, which is what the column is for. The page marks that case with a
+tooltip instead of quietly averaging a window most of the group never had.
+
+### Cost rule and timings
+
+A counting `Database` subclass plus a SQL spy confirmed, per request:
+**1 candidate query, 1 `bulk_trend_windows`, 1 `keyword_membership()`** on
+`/keywords` and on each of `/export.csv`, `/export.md`, `/export.json` — the
+same counts `/leaderboards?categories=keywords` makes, and zero per-keyword
+`get_trending` calls. Warm timings (best of 3, cache hot):
+
+| Surface | Time | Result |
+|---|---|---|
+| `/keywords` | **2.65s** (3.34 / 2.72 / 2.65) | 200, 18,730 bytes |
+| `/export.json?view=keywords` | 2.70s | 200, 20 rows |
+| `/leaderboards?categories=keywords` | 3.07s | 200, for comparison |
+| `keyword-rankings --json` | 5.23s cold | 20 rows, byte-identical to the export |
+
+The **cold** first touch of a freshly made 1.1 GB copy took 93.45s / 36.10s /
+28.91s for the same three surfaces — that is disk I/O on a copy the OS had never
+read, not the page's cost; the boards page was cold-slow in the same ratio.
+No cache was added, for the reason recorded in Phase 13.
+
+### Refusals and the honest-number behaviour
+
+- `/keywords?periods=60d` → **400** "Unknown view period: '60d'. Valid values:
+  today, 7d, 30d, 90d, 365d" in ~0.03s — no ranking runs before validation, and
+  the export refuses with the same sentence through `InvalidExportParam`.
+- `keyword-rankings --periods 60d` → exit 1 with the same list;
+  `--periods 60` (a bare day count `_window_days` accepts and no ranking window
+  supports) → exit 1 from the CLI's own loop, so the sentence is the CLI's
+  rather than the engine's tuple.
+- `top` and `min_gain` are clamped, not refused, on every page that uses
+  `_int_param` — including this one. That is the app-wide rule; it is recorded
+  here because `top` is printed on the page and `min_gain` rides into the export
+  URLs, so a hand-edited URL changes the ranking and the label together rather
+  than silently.
+- A label the index holds that is not one of the twelve predefined keywords
+  (the discovery `hint` label) ranks on `/keywords` and in its exports, and
+  links nowhere: there is no keyword filter for it to link to. It is not
+  hidden and it is not invented either.
+- The free-text bar hands a typed term to `/search?q=…&source=local` (full text
+  over names, descriptions and READMEs) or to `/links?q=…`, which searches the
+  exact phrase. A term that resolves to a predefined keyword keeps its
+  topic-tested queries, so typing "Vector DB" reaches `topic:vector-database`
+  rather than the bare words.
+
+- Suite as shipped: **598 tests pass, 0 skipped/xfailed; 90.29% coverage**, `ruff check .` clean.

@@ -197,6 +197,31 @@ The Phase 15 reviewer's delayed report listed findings that were still open when
 
 Deliberately **not** changed, because both were judged out of scope in the original review: `compare` still has no language filter while `new` does, and `export --trends` still threads `max_stars` but none of the other trend filters. The `count_call_caps` `max(1, …)` floor can still overshoot a very small *programmatic* budget (it is unreachable through the CLI or the web form, which both enforce a floor).
 
+## Phase 17 review follow-ups (applied before merge)
+
+The Phase 17 reviewer verified every invariant (one candidate query, one
+`bulk_trend_windows` and one `keyword_membership` read per render on `/keywords`
+and on each of its exports; page/export/CLI row-for-row equality under a
+non-default filter set; the strict 400 on an unknown `periods`; the ranking
+order and the completeness rule, each recomputed independently from `star_daily`)
+and reproduced five defects. All five are fixed on this branch:
+
+| Finding | Fix |
+|---|---|
+| The keyword grid promised a filter the page does not have: "Every indexed repo under each keyword, **before the star floor above**", with no star-floor control on the page | The copy now says what the counts are — every repo the index holds. The counts come from `keyword_counts()`, which applies no floor, so the sentence can only describe that. |
+| `/keywords`' empty state recommended a crawl for a populated index and hedged "either no repos are indexed yet, or none passed the applied filters" — the exact defect F2/F4/F5 had just fixed on the boards page and both CLI commands | The page now passes the unfiltered index size and branches on truth: nothing crawled (crawl advice), or repos indexed but no repo crawled under a keyword (crawl with a profile whose keywords cover them). A label always yields a row — with zeros when the filters excluded everything — so a third "raise the star floor" branch would have been unreachable, which is why it is not written. Two tests. |
+| `docs/ui-improvements-plan.md` lost its closing `## Loop` paragraph when subtask 10 was inserted above it | Restored verbatim from history. |
+| `avg_gain` divided a `min_gain`-filtered total by the unfiltered pool, so under a floor it printed the average of nothing real (`+63` over a 4-repo pool where three repos contributed read as 15.8 instead of 21) | It now divides by the repos that cleared the floor, and the docstring says so: `pool` still describes the group's size, the average describes what contributed. One test seeds a floor of 20 and pins both. |
+| Dead code in `_keyword_ranking_periods` | Kept — the loop is reachable, for the one spelling `_window_days` accepts and no ranking window supports (`--periods 60`), and it answers with the CLI's own valid-list sentence instead of the engine's tuple. The docstring now says that. |
+
+Deliberately **not** changed: `top`/`min_gain` are still clamped rather than
+refused on `/keywords`, because that is the app-wide `_int_param` rule
+(pre-existing on `/trends` and `/leaderboards`) and the page prints the applied
+value so the ranking and the label cannot disagree; changing it is a per-param
+opt-in for a future round, not a one-page fix. Also noted for the docs rather
+than the code: `/export.csv?keyword=typo` still answers 200 with an empty body
+while `/search?keyword=typo` 400s (pre-existing on `main`).
+
 ## Remaining operator actions (not code defects)
 
 1. Create a fine-grained, public read-only token instead of the broad `gh` scopes used for validation.

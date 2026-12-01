@@ -88,6 +88,24 @@ VIEW_NEW_REPOS_COLUMNS = (
     "license",
 )
 
+# Phase 17: one row per (period, keyword) from ``trends.keyword_rankings()``.
+# The keys and their order are exactly what that function returns, so the web
+# page, its CSV/Markdown/JSON exports, and ``github-tool keyword-rankings
+# --json`` emit the same rows in the same order without a second shaping step.
+KEYWORD_COLUMNS = (
+    "period",
+    "keyword",
+    "name",
+    "pool",
+    "total_gain",
+    "avg_gain",
+    "rising",
+    "new_repos",
+    "complete",
+    "best_repo",
+    "best_gain",
+)
+
 
 def _clean(value: Any) -> str:
     if value is None:

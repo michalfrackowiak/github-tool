@@ -49,7 +49,11 @@
 <div class="group">
   <h3>{{ board.category }} <span class="muted small">· {{ board.pool }} repo{{ '' if board.pool == 1 else 's' }} indexed</span></h3>
   {% if board.pool == 0 %}
+  {% if board.indexed %}
+  <p class="muted">{{ board.indexed }} repo{{ '' if board.indexed == 1 else 's' }} indexed under this keyword, but none passed the applied filters — raise the star floor (now {{ min_stars }}) or relax the others.</p>
+  {% else %}
   <p class="muted">No repos indexed for this category.</p>
+  {% endif %}
   {% else %}
   <div class="board-periods">
     {% for period in board.periods %}

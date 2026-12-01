@@ -204,6 +204,46 @@ def get_keyword(name_or_slug: str) -> Keyword:
     raise KeyError(f"Unknown keyword: {name_or_slug!r}")
 
 
+def resolve_keyword(term: str) -> Keyword | None:
+    """The predefined keyword a typed term names, or ``None`` when it names none.
+
+    A free-text search box receives spellings the map never declares —
+    "Vector DB", "llm", "RAG" — and each of those should still reach the
+    topic-tested query instead of the raw text. The lookup is deliberately
+    forgiving in that order (exact slug, exact name, then a case-folded match on
+    both) and returns ``None`` rather than raising, because "no predefined
+    keyword" is a normal answer for a typed term, not an error: the caller then
+    falls back to the raw text.
+    """
+    key = term.strip()
+    if not key:
+        return None
+    if key in KEYWORD_BY_SLUG:
+        return KEYWORD_BY_SLUG[key]
+    if key in KEYWORD_BY_NAME:
+        return KEYWORD_BY_NAME[key]
+    folded = key.casefold()
+    for candidate, keyword in (*KEYWORD_BY_SLUG.items(), *KEYWORD_BY_NAME.items()):
+        if candidate.casefold() == folded:
+            return keyword
+    return None
+
+
+def ad_hoc_keyword(term: str) -> Keyword:
+    """A transient keyword whose query is the raw typed text.
+
+    The twelve predefined keywords are a starting point, not a boundary: a term
+    outside the map ("vector database", "crdt") is a legitimate search, so it
+    becomes a keyword with no topic and the text itself as its only phrase. It
+    is deliberately never written to the keyword map — a label a user typed
+    once is not a crawl profile — so the crawler and the profiles are untouched.
+    """
+    key = term.strip()
+    if not key:
+        raise ValueError("A keyword term cannot be empty")
+    return Keyword(name=key, slug=key, topic=None, phrases=(key,))
+
+
 def keyword_map_document() -> dict[str, object]:
     return {
         "generated_for": "github-tool",

@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% block title %}{{ keyword }} links · GitHub-Tool{% endblock %}
+{% block title %}{{ heading }} links · GitHub-Tool{% endblock %}
 {% block content %}
 <p class="crumbs"><a href="/">← Discover</a></p>
-<h1>Link-out views · {{ keyword }} · {{ window_labels.get(window, window) }}</h1>
+<h1>Link-out views · {{ heading }} · {{ window_labels.get(window, window) }}</h1>
+{% if term %}{% if not term_predefined %}<p class="hint">No predefined keyword matches “{{ term }}”, so these links search the exact phrase you typed.</p>{% endif %}{% endif %}
 <p class="muted">These open github.com or a third-party view. No token or crawler is used.</p>
 
 <form class="toolbar" method="get" action="/links">
@@ -44,8 +45,8 @@
 <section class="panel">
   <h2>Go deeper</h2>
   <div class="actions">
-    <a class="button" href="/search?keyword={{ keyword|urlencode }}&window={{ window|urlencode }}&source=api{% for lang in langs %}{% if lang %}&language={{ lang|urlencode }}{% endif %}{% endfor %}">Search GitHub now</a>
-    <a class="button" href="/search?keyword={{ keyword|urlencode }}&window={{ window|urlencode }}&source=local{% for lang in langs %}{% if lang %}&language={{ lang|urlencode }}{% endif %}{% endfor %}">Search local index</a>
+    <a class="button" href="/search?{% if term %}q={{ term|urlencode }}{% else %}keyword={{ keyword|urlencode }}{% endif %}&window={{ window|urlencode }}&source=api{% for lang in langs %}{% if lang %}&language={{ lang|urlencode }}{% endif %}{% endfor %}">Search GitHub now</a>
+    <a class="button" href="/search?{% if term %}q={{ term|urlencode }}{% else %}keyword={{ keyword|urlencode }}{% endif %}&window={{ window|urlencode }}&source=local{% for lang in langs %}{% if lang %}&language={{ lang|urlencode }}{% endif %}{% endfor %}">Search local index</a>
     <a class="button" href="/trends?window={{ window|urlencode }}">Trend engine</a>
   </div>
   <p class="hint">OSS Insight's event-derived ranking reports itself as unavailable since 2026-03-01. The trend engine uses GitHub star history and your own snapshots instead.</p>

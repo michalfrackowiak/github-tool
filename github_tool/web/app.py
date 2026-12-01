@@ -25,6 +25,7 @@ from markupsafe import Markup
 from ..config import Settings
 from ..db import Database
 from ..export import (
+    KEYWORD_COLUMNS,
     REPO_COLUMNS,
     TREND_COLUMNS,
     TREND_RATE_FIELDS,
@@ -35,9 +36,18 @@ from ..export import (
     to_markdown,
 )
 from ..github import GitHubClient, GitHubError, OfflineError
-from ..keywords import KEYWORDS, LANGUAGES, WINDOW_DAYS, WINDOW_LABELS, WINDOWS, get_keyword
+from ..keywords import (
+    KEYWORD_BY_SLUG,
+    KEYWORDS,
+    LANGUAGES,
+    WINDOW_DAYS,
+    WINDOW_LABELS,
+    WINDOWS,
+    get_keyword,
+    resolve_keyword,
+)
 from ..trends import LEADERBOARD_CATEGORY_KEYS, window_is_complete
-from ..links import generate_links
+from ..links import generate_links, generate_links_for_term
 from ..hf_rankings import (
     BOARD_CATEGORY_KEYS,
     HF_BOARD_TOP_OPTIONS,
@@ -357,6 +367,7 @@ def _local_match_count(
     include_forks: bool,
     in_readme: bool,
     readme_text: str,
+    keyword: str | None = None,
 ) -> int:
     """How many indexed repos match the active local /search filters.
 
@@ -402,6 +413,7 @@ def _local_match_count(
             min_stars=min_stars,
             include_archived=include_archived,
             include_forks=include_forks,
+            keyword=keyword,
         )
         for lang in langs or [None]
     )
@@ -666,10 +678,15 @@ def _leaderboard_sections(
         for board in boards:
             by_category.setdefault(board["category"], {})[board["period"]] = board
         names = set(by_category)
+        # A keyword the index knows about but that matches no repo is still
+        # listed, rather than vanishing. The unfiltered counts stay with the
+        # section so the empty state can tell "nothing crawled under this
+        # keyword" from "your filters excluded every repo that was": the two
+        # need different words, and only one of them is a crawl problem.
+        indexed: dict[str, int] = {}
         if dimension == "keyword":
-            # A keyword the index knows about but that matches no repo is still
-            # listed, with an honest "no repos indexed" instead of vanishing.
-            names |= set(database.keyword_counts())
+            indexed = database.keyword_counts()
+            names |= set(indexed)
 
         def pool_of(name: str) -> int:
             boards_for_name = by_category.get(name)
@@ -693,6 +710,11 @@ def _leaderboard_sections(
             {
                 "category": name,
                 "pool": pool_of(name),
+                # How many repos the index holds under this group before the
+                # applied filters, so an empty board can say which of the two
+                # truths it is. Language boards never merge an unfiltered set,
+                # so they carry 0 and always mean "nothing indexed".
+                "indexed": indexed.get(name, 0),
                 "periods": [
                     {
                         "key": period_key,
@@ -742,6 +764,79 @@ def _leaderboard_export_rows(sections: Sequence[dict[str, Any]]) -> list[dict[st
                         }
                     )
     return rows
+
+
+# The keyword hub ranks the same crawled-keyword membership and the same
+# star-gain windows the boards page uses, so /keywords, its export, and the CLI
+# cannot answer a different question than /leaderboards?categories=keywords does.
+
+
+def _keyword_period_keys(request: Request, *, strict: bool) -> list[str] | None:
+    """Valid ``periods`` keys for the keyword hub, defaulting to 7d and 30d.
+
+    The one question this hub answers is "which of my keywords is hottest this
+    week / this month", so those two windows are the default rather than the
+    boards' today/7d/30d. Everything else — comma-separated or repeated
+    spellings, and the strict refusal of an unknown key — is ``_window_keys``'s
+    own parsing, shared with the boards and the language matrix, so one
+    spelling of a window means one thing everywhere.
+    """
+    return _window_keys(request, strict=strict, default=("7d", "30d"))
+
+
+def _keyword_filters(request: Request) -> dict[str, Any]:
+    """The trend filters the keyword ranking shares, parsed once per caller.
+
+    ``_leaderboard_sections`` owns the boards' engine call; this owns the
+    keyword ranking's, so the CSV button cannot rank a different pool than the
+    page above it. The values are exactly what ``keyword_rankings`` accepts,
+    and an unset ``min_gain`` stays the engine's own default of 0 rather than
+    becoming a second opinion about which rows survive.
+    """
+    return {
+        "min_stars": _int_param(request, "min_stars", 50, 0),
+        "license": request.query_params.get("license") or None,
+        "include_archived": request.query_params.get("archived") == "1",
+        "include_forks": request.query_params.get("forks") == "1",
+        "max_fork_ratio": _ratio_param(request),
+        "active_within_days": _optional_int_param(request, "active_within"),
+        "min_gain": _optional_int_param(request, "min_gain") or 0,
+    }
+
+
+def _keyword_sections(
+    rows: Sequence[dict[str, Any]], period_keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Display shape for the ranking rows: one section per requested period.
+
+    The rows arrive already ranked, so a section is a label plus the rows in
+    the engine's own order and the rank is a row's position inside its period.
+    A label the index knows but that is not one of the twelve predefined
+    keywords (a discovery ``hint``, say) is still ranked — it just carries no
+    slug, because there is no keyword filter for it to link to.
+    """
+    by_days: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_days.setdefault(row["period"], []).append(row)
+    sections: list[dict[str, Any]] = []
+    for key in period_keys:
+        period_rows = by_days.get(LEADERBOARD_PERIOD_KEYS[key], [])
+        sections.append(
+            {
+                "key": key,
+                "label": WINDOW_LABELS[key],
+                "days": LEADERBOARD_PERIOD_KEYS[key],
+                "rows": [
+                    {
+                        **row,
+                        "rank": rank,
+                        "slug": row["keyword"] if row["keyword"] in KEYWORD_BY_SLUG else "",
+                    }
+                    for rank, row in enumerate(period_rows, start=1)
+                ],
+            }
+        )
+    return sections
 
 
 # A job that will never advance again: the outcome sentence replaces the live
@@ -1140,6 +1235,39 @@ def _export_new_repos_view(request: Request, database: Database) -> tuple[list[d
     return rows, "New repos"
 
 
+def _export_keywords_view(
+    request: Request, database: Database
+) -> tuple[list[dict[str, Any]], str]:
+    """The keyword hub's own rows: the same parse, the same call, the same order.
+
+    The page and this function parse through the same ``_keyword_period_keys``
+    and ``_keyword_filters`` helpers and each call ``keyword_rankings`` once,
+    so the file can only hold the page's rows. An unknown period refuses with
+    the page's own sentence rather than coercing to 7d/30d, exactly like the
+    other Phase 14 view exports.
+    """
+    from ..trends import keyword_rankings
+
+    period_keys = _keyword_period_keys(request, strict=True)
+    if period_keys is None:
+        raise _export_view_error(
+            request,
+            param="period",
+            unknown=[
+                key
+                for key in _split_csv_param(request, "periods")
+                if key not in LEADERBOARD_PERIOD_KEYS
+            ],
+        )
+    rows = keyword_rankings(
+        database,
+        periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
+        top=_int_param(request, "top", 12, 1, 50),
+        **_keyword_filters(request),
+    )
+    return rows, "Keyword rankings"
+
+
 def _language_matrix_display(
     matrix: Sequence[dict[str, Any]],
     periods: Sequence[dict[str, Any]],
@@ -1211,9 +1339,41 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
 
     @app.get("/links", response_class=HTMLResponse)
     def links_page(request: Request) -> HTMLResponse:
-        keyword = request.query_params.get("keyword", "rag")
         window = request.query_params.get("window", "30d")
         langs = _langs(request) or [None]
+        keyword = request.query_params.get("keyword") or ""
+        term = request.query_params.get("q", "").strip()
+        if not keyword and term:
+            # A typed term: the raw text is the documented fallback, so "vector
+            # database" is a search URL rather than an error. Only an absent or
+            # empty keyword reaches here, so the select's own unknown-keyword
+            # 400 is untouched.
+            try:
+                groups = [
+                    {"language": lang, "views": generate_links_for_term(term, lang, window)}
+                    for lang in langs
+                ]
+            except ValueError as exc:
+                return templates.TemplateResponse(
+                    request, "error.html", _context(request, message=str(exc)), status_code=400
+                )
+            resolved = resolve_keyword(term)
+            return templates.TemplateResponse(
+                request,
+                "links.html",
+                _context(
+                    request,
+                    nav="home",
+                    keyword="",
+                    heading=resolved.name if resolved else term,
+                    term=term,
+                    term_predefined=resolved is not None,
+                    window=window,
+                    langs=langs,
+                    groups=groups,
+                ),
+            )
+        keyword = keyword or "rag"
         try:
             groups = [
                 {"language": lang, "views": generate_links(keyword, lang, window)}
@@ -1226,7 +1386,17 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         return templates.TemplateResponse(
             request,
             "links.html",
-            _context(request, nav="home", keyword=keyword, window=window, langs=langs, groups=groups),
+            _context(
+                request,
+                nav="home",
+                keyword=keyword,
+                heading=keyword,
+                term="",
+                term_predefined=False,
+                window=window,
+                langs=langs,
+                groups=groups,
+            ),
         )
 
     @app.get("/search", response_class=HTMLResponse)
@@ -1274,6 +1444,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_archived=include_archived,
                 include_forks=include_forks,
                 sort=sort,
+                # The export forwards the keyword, so the page must too: one
+                # owner of the local pipeline, one answer. Dropping it here
+                # showed every indexed repo under a keyword the URL named.
+                keyword=keyword_slug,
             )
             total = _local_match_count(
                 database,
@@ -1285,6 +1459,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 include_forks=include_forks,
                 in_readme=in_readme,
                 readme_text=readme_query,
+                # The count describes the filters the page applied, so the
+                # keyword belongs there too: otherwise "1 shown of 2 indexed
+                # matches" overstates what the keyword matched.
+                keyword=keyword_slug,
             )
         else:
             try:
@@ -1358,11 +1536,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "source": source,
             "language": langs,
         }
-        # Local results are listed by language (or free-text FTS), never by
-        # keyword, so carrying a keyword into the export would silently drop
-        # rows that are visible on this page.
-        if source != "local":
-            filter_params["keyword"] = keyword_slug
+        # Local results are filtered by the same keyword the page applied (see the
+        # ``_local_search_repos`` call above), so the keyword has to ride along:
+        # dropping it would let the export return rows the page never showed.
+        filter_params["keyword"] = keyword_slug
         if query_override:
             filter_params["q"] = query_override
         if min_stars:
@@ -1449,6 +1626,22 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         max_stars = _optional_int_param(request, "max_stars")
         license_name = request.query_params.get("license") or None
         keyword = request.query_params.get("keyword") or None
+        if keyword is not None:
+            # The keyword filter narrows ``repo_keywords`` by its stored label
+            # (a crawl slug), so a typo — or a display name the select never
+            # emits — silently ranks an empty board. ``/search`` already refuses
+            # an unknown keyword with the valid list; this filter must answer
+            # the same way instead of rendering nothing.
+            try:
+                keyword = get_keyword(keyword).slug
+            except KeyError:
+                return _invalid_choice(
+                    request,
+                    kind="trend",
+                    param="keyword",
+                    unknown=[request.query_params.get("keyword") or ""],
+                    valid=KEYWORD_BY_SLUG,
+                )
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
         # Growth per day/week/month are fixed reference windows, so they mean
@@ -1680,6 +1873,102 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                 max_fork_ratio=max_fork_ratio,
                 active_within=active_within,
                 min_gain=min_gain,
+                export_csv=export_csv,
+                export_md=export_md,
+                export_json=export_json,
+            ),
+        )
+
+    @app.get("/keywords", response_class=HTMLResponse)
+    def keywords_page(request: Request) -> HTMLResponse:
+        """The keyword hub: which keyword moved, plus a free-text bar.
+
+        Both halves answer a question the keyword picker cannot: the tables rank
+        the crawled-keyword membership by star gain per window from one
+        ``keyword_rankings`` call (the boards' cost rule, reused), and the bar
+        hands a typed term to the local index search or the link-out views,
+        predefined or not.
+        """
+        from ..trends import keyword_rankings
+
+        period_keys = _keyword_period_keys(request, strict=True)
+        if period_keys is None:
+            # Strict, exactly like the boards: coercing an unknown window would
+            # rank by a window the form does not show.
+            return _invalid_choice(
+                request,
+                kind="view",
+                param="period",
+                unknown=[
+                    key
+                    for key in _split_csv_param(request, "periods")
+                    if key not in LEADERBOARD_PERIOD_KEYS
+                ],
+                valid=WINDOW_DAYS,
+            )
+        top = _int_param(request, "top", 12, 1, 50)
+        filters = _keyword_filters(request)
+        rows = keyword_rankings(
+            database,
+            periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
+            top=top,
+            **filters,
+        )
+        term = request.query_params.get("q", "").strip()
+        window = request.query_params.get("window", "30d")
+        params: dict[str, Any] = {
+            "periods": period_keys,
+            "top": top,
+            # ``min_stars`` always travels: dropping 0 would reinstate the
+            # engine default of 50 and silently drop small repos.
+            "min_stars": filters["min_stars"],
+            "license": filters["license"] or "",
+            "archived": "1" if filters["include_archived"] else "",
+            "forks": "1" if filters["include_forks"] else "",
+            "max_fork_ratio": (
+                filters["max_fork_ratio"] if filters["max_fork_ratio"] is not None else ""
+            ),
+            "active_within": (
+                filters["active_within_days"] if filters["active_within_days"] is not None else ""
+            ),
+            # Opt-in, exactly like /leaderboards: an unset min_gain is the
+            # engine's own default, so carrying one would advertise a filter
+            # nobody applied.
+            "min_gain": _optional_int_param(request, "min_gain") or "",
+        }
+        qs = _qs(params)
+        export_csv = f"/export.csv?view=keywords&{qs}"
+        export_md = f"/export.md?view=keywords&{qs}"
+        export_json = f"/export.json?view=keywords&{qs}"
+        return templates.TemplateResponse(
+            request,
+            "keywords.html",
+            _context(
+                request,
+                nav="keywords",
+                sections=_keyword_sections(rows, period_keys),
+                rows=rows,
+                term=term,
+                # A typed term that resolves to a predefined keyword keeps its
+                # topic-tested queries; anything else is the raw text, which is
+                # what the link-out views will search for.
+                typed_keyword=resolve_keyword(term) if term else None,
+                # The search bar's own language pick, kept so the select shows
+                # what was submitted even though the ranking ignores it.
+                bar_langs=_langs(request),
+                window=window,
+                period_keys=period_keys,
+                top=top,
+                # The star floor rides along for the empty state's backfill
+                # command; the other filters travel in the export URLs above.
+                min_stars=filters["min_stars"],
+                indexed_counts=database.keyword_counts(),
+                # The unfiltered index size, so the empty state can tell "nothing
+                # crawled" from "nothing crawled under a keyword" from "nothing
+                # passed your filters" — three different truths, and only the
+                # first is a crawl problem. /leaderboards and both CLI commands
+                # learned this in F2/F4/F5; this page starts with it.
+                indexed_repos=database.count_repos(),
                 export_csv=export_csv,
                 export_md=export_md,
                 export_json=export_json,
@@ -2309,6 +2598,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         if view == "new":
             rows, title = _export_new_repos_view(request, database)
             return rows, title, VIEW_NEW_REPOS_COLUMNS
+        if view == "keywords":
+            rows, title = _export_keywords_view(request, database)
+            return rows, title, KEYWORD_COLUMNS
         langs = [lang for lang in request.query_params.getlist("language") if lang]
         row_limit = _int_param(request, "limit", 1000, 1, 5000)
         min_stars = _int_param(request, "min_stars", 0, 0)

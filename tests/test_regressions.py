@@ -93,8 +93,11 @@ def test_partial_daily_data_is_not_a_complete_window(db, today, make_repo):
 
 
 def test_search_filters_apply_to_local_results(settings, db, make_repo):
-    db.upsert_repo(make_repo(1, "acme/mit", stars=500, license="MIT"))
-    db.upsert_repo(make_repo(2, "acme/apache", stars=10, license="Apache-2.0"))
+    # Crawled under the keyword the page asks for, as a real crawl stores them.
+    db.upsert_repo(make_repo(1, "acme/mit", stars=500, license="MIT"), keyword="rag")
+    db.upsert_repo(
+        make_repo(2, "acme/apache", stars=10, license="Apache-2.0"), keyword="rag"
+    )
     app = create_app(settings, db, client=NoCallsClient())
     client = TestClient(app)
 
@@ -286,26 +289,35 @@ def test_trends_page_shows_window_aware_relative_growth(db, settings, make_repo)
 
 
 def test_local_search_export_keeps_all_displayed_rows(db, settings, make_repo):
+    # Both rows are crawled under the keyword the page names, so the page shows
+    # two rows and the export has to carry both of them.
     db.upsert_repo(make_repo(902, "acme/rag", stars=200), keyword="rag")
-    db.upsert_repo(make_repo(903, "acme/llm", stars=150), keyword="llm")
+    db.upsert_repo(make_repo(903, "acme/llm", stars=150), keyword="rag")
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
     page = client.get("/search?keyword=rag&source=local&language=Python").text
 
+    assert "acme/rag" in page
     assert "acme/llm" in page
     match = re.search(r'href="(/export\.csv\?[^"]+)"', page)
     assert match is not None
     export_url = match.group(1)
-    assert "keyword=" not in export_url
+    # The keyword the page applied rides into the export, so the CSV cannot
+    # return a different set than the page above it.
+    assert "keyword=rag" in export_url
     body = client.get(export_url).text
     assert "acme/rag" in body
     assert "acme/llm" in body
 
 
 def test_local_browse_honors_archived_and_fork_flags(db, settings, make_repo):
-    db.upsert_repo(make_repo(930, "acme/normal", stars=200))
-    db.upsert_repo(make_repo(931, "acme/old", stars=150, archived=True))
-    db.upsert_repo(make_repo(932, "acme/forked", stars=120, fork=True))
+    db.upsert_repo(make_repo(930, "acme/normal", stars=200), keyword="rag")
+    db.upsert_repo(
+        make_repo(931, "acme/old", stars=150, archived=True), keyword="rag"
+    )
+    db.upsert_repo(
+        make_repo(932, "acme/forked", stars=120, fork=True), keyword="rag"
+    )
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
     plain = client.get("/search?keyword=rag&source=local&language=Python").text
@@ -675,7 +687,7 @@ def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings
     assert [row["full_name"] for row in payload["rows"]] == filtered
 
 
-def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_repo, today):
+def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_repo):
     """A repo that gained stars is not a repo that lost stars.
 
     Without the guard, /trends?sort=decaying on an index where nobody lost
@@ -688,6 +700,14 @@ def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_r
     for repo in (loser, flat, winner):
         db.upsert_repo(repo)
     # A signed daily gain: the endpoint reports removals as negative days.
+    # Seeded from the clock the route itself uses, not from the suite's fixed
+    # fixture date: /trends ranks against utc_today(), so a fixture that has
+    # drifted more than the window away makes the 7-day window cover no stored
+    # day and this test pass for the wrong reason (it once failed exactly that
+    # way once the calendar moved past the fixture). Neither the web app nor the
+    # CLI accepts an injected "today" today, so the only stable reference is the
+    # same utc_today() both of them read.
+    today = utc_today()
     db.save_star_days(loser.id, [StarDay(today - timedelta(days=o), -30) for o in range(7)])
     db.save_star_days(flat.id, [StarDay(today - timedelta(days=o), 0) for o in range(7)])
     db.save_star_days(winner.id, [StarDay(today - timedelta(days=o), 40) for o in range(7)])

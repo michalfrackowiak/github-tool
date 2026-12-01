@@ -9,7 +9,14 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from urllib.parse import quote, urlencode
 
-from .keywords import Keyword, WINDOW_DAYS, WINDOW_LABELS, get_keyword
+from .keywords import (
+    Keyword,
+    WINDOW_DAYS,
+    WINDOW_LABELS,
+    ad_hoc_keyword,
+    get_keyword,
+    resolve_keyword,
+)
 from .models import utc_today
 
 
@@ -169,6 +176,30 @@ def generate_links(
             )
         )
     return views
+
+
+def generate_links_for_term(
+    term: str,
+    language: str | None = None,
+    window: str = "30d",
+    today: date | None = None,
+) -> list[ViewLink]:
+    """Link-out views for a term a reader typed, predefined or not.
+
+    ``generate_links`` answers "one of the twelve keywords" and refuses anything
+    else with a ``KeyError``; a search box cannot work that way, because most of
+    what a reader types is not on the map. This is the documented fallback: a
+    term that resolves to a predefined keyword keeps its topic and phrase
+    variants (so "llm" still reaches ``topic:llm`` rather than the bare word),
+    and any other term becomes an ad-hoc keyword whose query is the raw text —
+    "vector database" is a quoted GitHub search instead of an error. An unknown
+    window is still refused with the valid list, and an empty term is refused
+    too: an empty query is not a link anyone can use.
+    """
+    keyword = resolve_keyword(term)
+    if keyword is None:
+        keyword = ad_hoc_keyword(term)
+    return generate_links(keyword, language, window, today)
 
 
 def web_search_links(keyword: str, language: str | None = None, window: str = "30d") -> dict[str, str]:
