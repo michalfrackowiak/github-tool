@@ -157,6 +157,47 @@ def test_retries_are_bounded_then_raise(settings):
     assert len(sleeps) == settings.max_retries
 
 
+def test_transport_errors_are_retried_then_succeed(settings):
+    """A dropped connection is retried like a 5xx, not fatal to a long crawl."""
+    search = load_fixture("search_repositories.json")
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    client, sleeps = build_client(settings, handler)
+    try:
+        page = client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert page.total_count == 2
+    assert attempts["n"] == 2
+    assert sleeps == [2.0]
+
+
+def test_transport_errors_are_bounded_then_raise(settings):
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        raise httpx.ReadTimeout("timed out")
+
+    client, sleeps = build_client(settings, handler)
+    try:
+        with pytest.raises(GitHubError) as excinfo:
+            client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert attempts["n"] == settings.max_retries + 1
+    assert len(sleeps) == settings.max_retries
+    assert "timed out" in str(excinfo.value)
+
+
 def test_readme_raw_etag_304_404_and_truncation(settings):
     readme_calls: list[httpx.Request] = []
 

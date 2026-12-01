@@ -153,9 +153,23 @@ class GitHubClient:
             raise OfflineError(str(exc)) from exc
         attempt = 0
         while True:
-            response = self._client.request(
-                method, url, params=params, headers=headers, json=json_body
-            )
+            try:
+                response = self._client.request(
+                    method, url, params=params, headers=headers, json=json_body
+                )
+            except httpx.TransportError as exc:
+                # A dropped connection or a read timeout is a transport
+                # failure, not a GitHub answer: without this branch one flaky
+                # read aborts an hours-long crawl mid-slice. Retried with the
+                # same bounded backoff a 5xx gets, then raised as GitHubError.
+                attempt += 1
+                if attempt > self.settings.max_retries:
+                    raise GitHubError(
+                        f"GitHub request failed after {attempt} attempts: {exc}",
+                        url=str(url),
+                    ) from exc
+                self._sleep(min(2.0 ** attempt, 30.0))
+                continue
             rl = self._track_rate_limit(response)
             if response.status_code == 304 and allow_304:
                 return response
