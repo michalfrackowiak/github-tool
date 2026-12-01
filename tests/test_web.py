@@ -2482,3 +2482,332 @@ def test_views_carry_only_params_their_exports_implement(web, db, make_repo):
             params = {part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")}
             assert params <= expected | {"view"}, (path, href)
             assert client.get(href).status_code == 200
+
+# ---------------------------------------------------------------------------
+# Phase 17: the keyword hub (/keywords), its exports, and the typed /links term.
+# ---------------------------------------------------------------------------
+
+
+def _seed_keyword_rankings(db, make_repo):
+    """rag has one fully covered repo; llm has a week-only one and a 20-day one."""
+    fast = make_repo(1700, "acme/fast", stars=200)
+    llm_fast = make_repo(1701, "acme/llm-fast", stars=300)
+    llm_slow = make_repo(1702, "acme/llm-slow", stars=400)
+    for repo in (fast, llm_fast, llm_slow):
+        db.upsert_repo(repo)
+    db.set_keywords(fast.id, ["rag"])
+    db.set_keywords(llm_fast.id, ["llm"])
+    db.set_keywords(llm_slow.id, ["llm"])
+    today = _today()
+    # rag: +3/day across the whole 30 days → +21 over the week, +90 over the month.
+    for offset in range(30):
+        db.save_star_days(fast.id, [StarDay(today - timedelta(days=offset), 3)])
+    # llm-fast: +5/day for the week only → +35, a partial 30-day window.
+    for offset in range(7):
+        db.save_star_days(llm_fast.id, [StarDay(today - timedelta(days=offset), 5)])
+    # llm-slow: +2/day for 20 days back → +14 over the week, +40 over the month.
+    for offset in range(20):
+        db.save_star_days(llm_slow.id, [StarDay(today - timedelta(days=offset), 2)])
+    return fast, llm_fast, llm_slow
+
+
+def _keyword_section(page: str, heading: str) -> str:
+    """Markup of the one keyword section headed by ``heading``."""
+    for block in page.split('<section class="group">')[1:]:
+        section = block.split("</section>")[0]
+        if heading in section:
+            return section
+    raise AssertionError(f"no section headed {heading!r}")
+
+
+def _keyword_row(section: str, name: str) -> list[str]:
+    """Cells of the one ranking row that renders ``name``."""
+    for row in re.findall(r"<tr>.*?</tr>", section, re.S):
+        if name in row:
+            return _plain_text(row).strip().split()
+    raise AssertionError(f"{name} is not ranked in this section")
+
+
+def test_keywords_page_ranks_keywords_by_gain_for_each_period(web, db, make_repo):
+    """One table per window, ranked by that window's total gain."""
+    _seed_keyword_rankings(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/keywords")
+
+    assert response.status_code == 200
+    week = _keyword_section(response.text, "Top keywords — last 7 days")
+    month = _keyword_section(response.text, "Top keywords — last 30 days")
+    text = _plain_text(response.text)
+    # Sections in the requested order, 7d before 30d.
+    assert text.index("Top keywords — last 7 days") < text.index("Top keywords — last 30 days")
+
+    # The two windows honestly disagree about which keyword moved most: llm
+    # takes the week (+49 against +21), rag takes the month (+90 against +75).
+    # A predefined keyword cell carries its trend filter and its index link.
+    assert _keyword_row(week, "LLM") == [
+        "1", "LLM", "index", "2", "+49", "+24.5", "2", "0", "2/2", "acme/llm-fast", "+35",
+    ]
+    assert _keyword_row(week, "RAG") == [
+        "2", "RAG", "index", "1", "+21", "+21.0", "1", "0", "1/1", "acme/fast", "+21",
+    ]
+    assert _keyword_row(month, "RAG") == [
+        "1", "RAG", "index", "1", "+90", "+90.0", "1", "0", "1/1", "acme/fast", "+90",
+    ]
+    # llm-slow and llm-fast cover the week but not the month, so neither of the
+    # pool's two windows is complete: counted, never laundered.
+    assert _keyword_row(month, "LLM") == [
+        "2", "LLM", "index", "2", "+75", "+37.5", "2", "0", "0/2", "acme/llm-slow", "+40",
+    ]
+    # A predefined keyword links to its trend filter and its local index search.
+    assert "/trends?keyword=llm&window=7d" in week
+    assert "/trends?keyword=rag&window=30d" in month
+    assert 'href="/search?keyword=rag&source=local"' in month
+
+
+def test_keywords_page_lists_a_keyword_with_no_repos_with_zeros(web, db, make_repo):
+    """A keyword the index knows but whose repos were all filtered out stays listed."""
+    # mcp is a keyword the index knows, but its only repo is below the star floor.
+    db.upsert_repo(make_repo(1710, "acme/tiny", stars=10), keyword="mcp")
+    rising = make_repo(1711, "acme/rising", stars=100)
+    db.upsert_repo(rising)
+    db.set_keywords(rising.id, ["rag"])
+    today = _today()
+    db.save_star_days(
+        rising.id, [StarDay(today - timedelta(days=offset), 5) for offset in range(7)]
+    )
+    client = web(client=FakeClient())
+
+    response = client.get("/keywords")
+
+    assert response.status_code == 200
+    week = _keyword_section(response.text, "Top keywords — last 7 days")
+    text = _plain_text(week)
+    # It is listed with honest zeros and ranked after every keyword that moved.
+    assert "MCP" in text
+    assert text.index("RAG") < text.index("MCP")
+    assert _keyword_row(week, "MCP") == [
+        "2", "MCP", "index", "0", "+0", "+0.0", "0", "0", "0/0", "—",
+    ]
+    assert _keyword_row(week, "RAG") == [
+        "1", "RAG", "index", "1", "+35", "+35.0", "1", "0", "1/1", "acme/rising", "+35",
+    ]
+
+
+def test_keywords_export_matches_the_page_rows(web, db, make_repo):
+    """Page and export come from the same keyword_rankings call, in one order."""
+    from github_tool.export import KEYWORD_COLUMNS
+    from github_tool.keywords import KEYWORD_BY_SLUG, WINDOW_DAYS
+    from github_tool.models import format_signed
+
+    _seed_keyword_rankings(db, make_repo)
+    client = web(client=FakeClient())
+
+    page = client.get("/keywords")
+    export_url = html.unescape(
+        re.search(r'href="(/export\.json\?[^"]+)"', page.text).group(1)
+    )
+    assert "view=keywords" in export_url
+    hrefs = [
+        href for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
+    ]
+    assert hrefs, "keyword export buttons must stay linked"
+
+    payload = client.get(export_url).json()
+    assert payload["title"] == "Keyword rankings"
+    rows = payload["rows"]
+    assert rows, "the seeded index must rank something"
+    assert set(rows[0]) == set(KEYWORD_COLUMNS)
+
+    # The same rows in the same order the page renders: period, then rank. The
+    # period is the day count the page labels with, like every other view export.
+    assert [(row["period"], row["keyword"]) for row in rows] == [
+        (7, "llm"), (7, "rag"), (30, "rag"), (30, "llm"),
+    ]
+    assert {row["period"] for row in rows} == {7, 30}
+
+    # Row for row against what the page shows, cell by cell.
+    for key, label in (("7d", "Top keywords — last 7 days"), ("30d", "Top keywords — last 30 days")):
+        section = _keyword_section(page.text, label)
+        period_rows = [row for row in rows if row["period"] == WINDOW_DAYS[key]]
+        assert period_rows
+        for rank, row in enumerate(period_rows, start=1):
+            cells = _keyword_row(section, row["name"])
+            # A predefined keyword cell carries its index link; a label the map
+            # does not declare (a discovery hint, say) carries neither link.
+            keyword_cell = (
+                [row["name"], "index"] if row["keyword"] in KEYWORD_BY_SLUG else [row["name"]]
+            )
+            best_mover = (
+                [row["best_repo"], format_signed(row["best_gain"])]
+                if row["best_repo"] else ["—"]
+            )
+            assert cells == (
+                [str(rank)]
+                + keyword_cell
+                + [
+                    f"{row['pool']:,}",
+                    format_signed(row["total_gain"]),
+                    format_signed(row["avg_gain"], digits=1),
+                    str(row["rising"]),
+                    str(row["new_repos"]),
+                    f"{row['complete']}/{row['pool']}",
+                ]
+                + best_mover
+            )
+
+    # The engine itself agrees, so the export cannot drift from the ranking.
+    from github_tool.trends import keyword_rankings
+
+    assert rows == keyword_rankings(db, periods=(7, 30), top=12)
+    for href in hrefs:
+        assert client.get(href).status_code == 200
+
+
+def test_keywords_export_refuses_an_unknown_period(web, db):
+    """An unknown period is refused with the valid list, on the page and its export."""
+    client = web(client=FakeClient())
+
+    for path in ("/keywords", "/export.csv?view=keywords", "/export.md?view=keywords", "/export.json?view=keywords"):
+        response = client.get(f"{path}&periods=60d" if "?" in path else f"{path}?periods=60d")
+        assert response.status_code == 400
+        text = _plain_text(response.text)
+        assert "Unknown view period" in text
+        assert "60d" in text
+        for key in ("today", "7d", "30d", "90d", "365d"):
+            assert key in text
+
+    # A valid selection still renders, whether repeated or comma-separated.
+    for query in ("?periods=today&periods=90d", "?periods=today,90d", "?periods=7d,30d"):
+        assert client.get(f"/keywords{query}").status_code == 200
+
+
+def test_keywords_page_accepts_any_typed_term(web, db):
+    """A term outside the map is a search, not an error."""
+    client = web(client=FakeClient())
+
+    page = client.get("/keywords?q=vector%20database&language=Python&window=7d")
+
+    assert page.status_code == 200
+    assert "/links?q=vector%20database&window=7d" in page.text
+    assert "/search?q=vector%20database&window=7d&source=local" in page.text
+    text = _plain_text(page.text)
+    assert "the exact phrase you typed" in text
+    assert "full text over names, descriptions and READMEs" in text
+
+
+def test_keywords_page_resolves_a_typed_predefined_keyword(web, db):
+    """A spelling the map declares still reaches the topic-tested queries."""
+    client = web(client=FakeClient())
+
+    page = client.get("/keywords?q=Vector%20DB&window=7d")
+
+    assert page.status_code == 200
+    assert "/trends?keyword=vector-db&window=7d" in page.text
+    assert "/search?keyword=vector-db&window=7d&source=local" in page.text
+    assert "Vector DB" in _plain_text(page.text)
+    # The resolution is a keyword, so the raw-phrase explanation stays away.
+    assert "the exact phrase you typed" not in _plain_text(page.text)
+
+
+def test_keywords_page_grid_links_every_predefined_keyword_with_its_indexed_count(web, db, make_repo):
+    """Every predefined keyword is reachable, with the count the index holds."""
+    from github_tool.keywords import KEYWORD_BY_SLUG
+
+    for repo_id in (1720, 1721):
+        db.upsert_repo(make_repo(repo_id, f"acme/grid{repo_id}", stars=100), keyword="rag")
+    client = web(client=FakeClient())
+
+    page = client.get("/keywords")
+    text = _plain_text(page.text)
+
+    assert page.status_code == 200
+    assert "RAG" in text and "2 repos indexed" in text
+    # A keyword nobody ever crawled still shows, with an honest zero.
+    assert "Devtools" in text and "0 repos indexed" in text
+    for slug in KEYWORD_BY_SLUG:
+        assert f'href="/search?keyword={slug}&source=local"' in page.text
+        assert f'href="/links?keyword={slug}"' in page.text
+
+
+def test_keywords_page_carries_only_params_its_export_implements(web, db, make_repo):
+    """The CSV/Markdown/JSON buttons never drop or invent a filter."""
+    _seed_keyword_rankings(db, make_repo)
+    client = web(client=FakeClient())
+
+    implemented = {
+        "periods", "top", "min_stars", "min_gain", "license",
+        "archived", "forks", "max_fork_ratio", "active_within",
+    }
+    hrefs = [
+        html.unescape(href)
+        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', client.get("/keywords").text)
+    ]
+    assert hrefs, "keyword export buttons must stay linked"
+    for href in hrefs:
+        params = {part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")}
+        assert params <= implemented | {"view"}, href
+        assert client.get(href).status_code == 200
+
+
+def test_keywords_page_and_export_rank_from_one_engine_call(web, db, make_repo):
+    """The boards' cost rule, inherited: one ranking call per request."""
+    from github_tool import trends
+
+    _seed_keyword_rankings(db, make_repo)
+    client = web(client=FakeClient())
+    original = trends.keyword_rankings
+    calls: list[dict] = []
+
+    def counted(database, **kwargs):
+        calls.append(kwargs)
+        return original(database, **kwargs)
+
+    trends.keyword_rankings = counted
+    try:
+        client.get("/keywords")
+        client.get("/keywords?periods=7d&top=3&min_stars=0")
+        client.get("/export.json?view=keywords&periods=7d&top=3")
+    finally:
+        trends.keyword_rankings = original
+
+    assert len(calls) == 3
+    # Both periods from one call, in the order asked for, and top capped after.
+    assert calls[0]["periods"] == [7, 30]
+    assert calls[0]["top"] == 12
+    assert calls[1]["periods"] == [7] and calls[1]["top"] == 3
+    assert calls[2]["periods"] == [7] and calls[2]["top"] == 3
+
+
+def test_keywords_nav_link_marks_the_current_page(web):
+    client = web(client=FakeClient())
+
+    page = client.get("/keywords").text
+
+    assert 'aria-current="page"' in _nav_link(page, "/keywords")
+    assert "aria-current" not in _nav_link(page, "/trends")
+    assert re.search(r'<a href="/keywords"[^>]*>Keywords</a>', page)
+
+
+def test_links_page_accepts_a_typed_term(web):
+    """A typed term becomes a search URL, quoted when it is more than one word."""
+    client = web(client=FakeClient())
+
+    page = client.get("/links?q=vector%20database&window=7d")
+
+    assert page.status_code == 200
+    assert "https://github.com/search?" in page.text
+    # The raw text becomes one quoted phrase, not two search words.
+    assert "%22vector+database%22" in html.unescape(page.text)
+    text = _plain_text(page.text)
+    assert "No predefined keyword matches" in text
+    assert "the exact phrase you typed" in text
+    # The typed term's own local-index link carries the term, not a keyword slug.
+    assert "/search?q=vector%20database&window=7d&source=local" in page.text
+
+    # A predefined spelling of the same term keeps its topic-tested query, so
+    # the heading shows the keyword name and the fallback sentence stays away.
+    resolved = client.get("/links?q=Vector%20DB&window=7d")
+    assert resolved.status_code == 200
+    assert "github.com/topics/vector-database" in resolved.text
+    assert "No predefined keyword matches" not in _plain_text(resolved.text)

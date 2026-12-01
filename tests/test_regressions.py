@@ -687,7 +687,7 @@ def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings
     assert [row["full_name"] for row in payload["rows"]] == filtered
 
 
-def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_repo, today):
+def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_repo):
     """A repo that gained stars is not a repo that lost stars.
 
     Without the guard, /trends?sort=decaying on an index where nobody lost
@@ -700,6 +700,14 @@ def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_r
     for repo in (loser, flat, winner):
         db.upsert_repo(repo)
     # A signed daily gain: the endpoint reports removals as negative days.
+    # Seeded from the clock the route itself uses, not from the suite's fixed
+    # fixture date: /trends ranks against utc_today(), so a fixture that has
+    # drifted more than the window away makes the 7-day window cover no stored
+    # day and this test pass for the wrong reason (it once failed exactly that
+    # way once the calendar moved past the fixture). Neither the web app nor the
+    # CLI accepts an injected "today" today, so the only stable reference is the
+    # same utc_today() both of them read.
+    today = utc_today()
     db.save_star_days(loser.id, [StarDay(today - timedelta(days=o), -30) for o in range(7)])
     db.save_star_days(flat.id, [StarDay(today - timedelta(days=o), 0) for o in range(7)])
     db.save_star_days(winner.id, [StarDay(today - timedelta(days=o), 40) for o in range(7)])

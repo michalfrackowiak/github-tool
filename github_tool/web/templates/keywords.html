@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Keywords · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Keyword hub</h1>
+<p class="muted">Which crawled keyword gained the most, per window, from your local star history — plus a bar for any term that is not one of the twelve. Same engine and same ranking as <a href="/leaderboards?categories=keywords">Boards</a>.</p>
+
+<section class="panel">
+  <h2>Search a term</h2>
+  <form class="toolbar" method="get" action="/keywords">
+    <label>Keyword <input type="text" name="q" value="{{ term }}" placeholder="Type any keyword…"></label>
+    <label>Language
+      <select name="language">
+        <option value="">All</option>
+        {% for lang in languages %}<option value="{{ lang }}" {% if lang in bar_langs %}selected{% endif %}>{{ lang }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Window
+      <select name="window">
+        {% for key, label, days in windows %}<option value="{{ key }}" {% if key == window %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <div class="actions">
+      <button class="primary" type="submit" formaction="/search" name="source" value="local">Search local index</button>
+      <button type="submit" formaction="/links">Open link-out views</button>
+    </div>
+  </form>
+  {% if term %}
+  {% if typed_keyword %}
+  <p class="hint">“{{ term }}” is the predefined keyword <strong>{{ typed_keyword.name }}</strong>, so the trend filter and the local index search use its topic-tested queries.</p>
+  <div class="actions">
+    <a class="button" href="/trends?keyword={{ typed_keyword.slug|urlencode }}&window={{ window|urlencode }}">Trends for {{ typed_keyword.name }}</a>
+    <a class="button" href="/search?keyword={{ typed_keyword.slug|urlencode }}&window={{ window|urlencode }}&source=local">Local index search</a>
+  </div>
+  {% else %}
+  <p class="hint">“{{ term }}” is not one of the twelve predefined keywords, so the link-out views search the exact phrase you typed and the local index search is full text over names, descriptions and READMEs.</p>
+  <div class="actions">
+    <a class="button" href="/links?q={{ term|urlencode }}&window={{ window|urlencode }}">Open link-out views</a>
+    <a class="button" href="/search?q={{ term|urlencode }}&window={{ window|urlencode }}&source=local">Local index search</a>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+
+{% if rows %}
+{% for section in sections %}
+<section class="group">
+  <h2>Top keywords — {{ section.label|lower }}</h2>
+  <div class="table-scroll">
+  <table>
+    <thead>
+      <tr><th scope="col">#</th><th scope="col">Keyword</th><th scope="col">Repos</th><th scope="col">Gain</th><th scope="col">Avg/repo</th><th scope="col">Rising</th><th scope="col">New</th><th scope="col">Complete</th><th scope="col">Best mover</th></tr>
+    </thead>
+    <tbody>
+      {% for row in section.rows %}
+      <tr>
+        <td class="num">{{ row.rank }}</td>
+        <td>{% if row.slug %}<a href="/trends?keyword={{ row.keyword|urlencode }}&window={{ section.key }}"><strong>{{ row.name }}</strong></a> <a class="badge link" href="/search?keyword={{ row.keyword|urlencode }}&source=local">index</a>{% else %}<strong>{{ row.name }}</strong>{% endif %}</td>
+        <td class="num">{{ "{:,}".format(row.pool) }}</td>
+        <td class="num gain">{{ row.total_gain|signed }}</td>
+        <td class="num">{{ row.avg_gain|signed(1) }}</td>
+        <td class="num">{{ row.rising }}</td>
+        <td class="num">{{ row.new_repos }}</td>
+        <td class="num"{% if row.complete < row.pool %} title="Star history does not cover the whole window for {{ row.pool - row.complete }} of {{ row.pool }} repos, so the gain is not a full {{ section.days }}-day gain"{% endif %}>{{ row.complete }}/{{ row.pool }}</td>
+        <td>{% if row.best_repo %}<a href="/repo/{{ row.best_repo }}">{{ row.best_repo }}</a> <span class="gain">{{ row.best_gain|signed }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endfor %}
+{% else %}
+<div class="empty">
+  <p>No keywords ranked yet.</p>
+  <p class="muted">Nothing to rank: either no repos are indexed yet, or none passed the applied filters. Populate the index, then backfill star history:</p>
+  <pre><code>python -m github_tool crawl --profile ai
+python -m github_tool backfill --min-stars {{ min_stars }}
+python -m github_tool snapshot</code></pre>
+</div>
+{% endif %}
+
+<section class="group">
+  <h2>Predefined keywords</h2>
+  <p class="muted">Every indexed repo under each keyword, before the star floor above. Pick one to browse or to open its link-out views.</p>
+  <div class="grid cards">
+    {% for k in keywords %}
+    <div class="card">
+      <strong>{{ k.name }}</strong>
+      <span class="muted">{{ indexed_counts.get(k.slug, 0) }} repo{{ '' if indexed_counts.get(k.slug, 0) == 1 else 's' }} indexed</span>
+      <span class="muted small">{{ k.description }}</span>
+      <div class="actions">
+        <a class="button small" href="/search?keyword={{ k.slug|urlencode }}&source=local">Local index</a>
+        <a class="button small" href="/links?keyword={{ k.slug|urlencode }}">Link-out views</a>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<div class="toolbar spread">
+  <div><strong>{{ rows|length }}</strong> keyword row{{ '' if rows|length == 1 else 's' }} · top {{ top }} · {{ period_keys|join(", ") }}</div>
+  <div class="buttons">
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+{% endblock %}

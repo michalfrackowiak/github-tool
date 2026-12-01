@@ -837,3 +837,127 @@ def test_compare_and_new_json_match_the_web_export(tmp_path, capsys, make_repo):
         "rank", "full_name", "url", "language", "stars", "forks", "created_at", "license",
     }
     assert cli_new == client.get("/export.json?view=new&window=30d&min_stars=0").json()["rows"]
+
+# ------------------------------------------------- Phase 17: keyword-rankings
+def _seed_keyword_rankings(settings, make_repo):
+    """rag has one fully covered repo; llm has one fast and one partial one."""
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    database = Database(settings.db_path)
+    database.initialize()
+    today = utc_today()
+    fast = make_repo(1700, "acme/fast", stars=200)
+    llm_fast = make_repo(1701, "acme/llm-fast", stars=300)
+    llm_slow = make_repo(1702, "acme/llm-slow", stars=400)
+    for repo in (fast, llm_fast, llm_slow):
+        database.upsert_repo(repo)
+    database.set_keywords(fast.id, ["rag"])
+    database.set_keywords(llm_fast.id, ["llm"])
+    database.set_keywords(llm_slow.id, ["llm"])
+    # rag: +3/day across the whole 30 days; llm-fast: +5/day for the week only;
+    # llm-slow: +2/day for 20 days back.
+    for offset in range(30):
+        database.save_star_days(fast.id, [StarDay(today - timedelta(days=offset), 3)])
+    for offset in range(7):
+        database.save_star_days(llm_fast.id, [StarDay(today - timedelta(days=offset), 5)])
+    for offset in range(20):
+        database.save_star_days(llm_slow.id, [StarDay(today - timedelta(days=offset), 2)])
+    return str(settings.db_path)
+
+
+def test_cli_keyword_rankings_tables_group_by_period(settings, capsys, make_repo):
+    db_path = _seed_keyword_rankings(settings, make_repo)
+
+    assert main(["keyword-rankings", "--db", db_path, "--periods", "7d,30d", "--top", "3"]) == 0
+    out = capsys.readouterr().out
+
+    assert "Last 7 days" in out and "Last 30 days" in out
+    assert "#  Keyword" in out and "Repos" in out and "Avg" in out and "Best mover" in out
+    # The two windows honestly disagree about which keyword moved most.
+    week = out.split("Last 7 days")[1].split("Last 30 days")[0]
+    month = out.split("Last 30 days")[1]
+    assert week.index("LLM") < week.index("RAG")
+    assert month.index("RAG") < month.index("LLM")
+    assert "+49" in week and "+21" in week
+    assert "+90" in month and "+75" in month
+    # A partial window is counted, not laundered into a plausible number.
+    assert "2/2" in week and "0/2" in month
+
+
+def test_cli_keyword_rankings_json_matches_the_web_export(settings, capsys, make_repo):
+    """The CLI emits exactly the rows the page's export button returns."""
+    from fastapi.testclient import TestClient
+
+    from github_tool.db import Database
+    from github_tool.export import KEYWORD_COLUMNS
+    from github_tool.web.app import create_app
+
+    db_path = _seed_keyword_rankings(settings, make_repo)
+    assert (
+        main(
+            [
+                "keyword-rankings", "--db", db_path,
+                "--periods", "7d,30d", "--top", "5", "--json",
+            ]
+        )
+        == 0
+    )
+    cli_rows = json.loads(capsys.readouterr().out)
+    assert cli_rows
+    assert set(cli_rows[0]) == set(KEYWORD_COLUMNS)
+    assert [(row["period"], row["keyword"]) for row in cli_rows] == [
+        (7, "llm"), (7, "rag"), (30, "rag"), (30, "llm"),
+    ]
+
+    client = TestClient(create_app(settings, Database(db_path), client=None))
+    payload = client.get("/export.json?view=keywords&periods=7d,30d&top=5").json()
+    assert cli_rows == payload["rows"]
+
+    # The shared trend filters reach the ranking from both surfaces: the
+    # 200-star rag repo is below the floor, so rag stays listed with honest
+    # zeros and ranks after llm instead of vanishing.
+    assert main(["keyword-rankings", "--db", db_path, "--min-stars", "250", "--json"]) == 0
+    assert [row["keyword"] for row in json.loads(capsys.readouterr().out)] == [
+        "llm", "rag", "llm", "rag",
+    ]
+
+
+def test_cli_keyword_rankings_rejects_unknown_period(settings, capsys, make_repo):
+    db_path = _seed_keyword_rankings(settings, make_repo)
+
+    assert main(["keyword-rankings", "--db", db_path, "--periods", "60d"]) == 1
+    err = capsys.readouterr().err
+    assert "60d" in err
+    # Valid values are named, never a silent fallback to 7d and 30d.
+    for key in ("today", "7d", "30d", "90d", "365d"):
+        assert key in err
+
+    assert main(["keyword-rankings", "--db", db_path, "--periods", "today,7d"]) == 0
+
+
+def test_cli_keyword_rankings_empty_index_recommends_a_crawl(tmp_path, capsys):
+    db_path = str(tmp_path / "empty.db")
+    assert main(["keyword-rankings", "--db", db_path]) == 0
+    out = capsys.readouterr().out
+    assert "No keyword rankings" in out
+    assert "python -m github_tool backfill" in out
+
+
+def test_cli_keyword_rankings_names_the_filters_on_a_populated_index(tmp_path, capsys, make_repo):
+    """A populated index whose repos are all below --min-stars is not a crawl problem."""
+    from github_tool.db import Database
+
+    db_path = str(tmp_path / "filtered.db")
+    database = Database(db_path)
+    database.initialize()
+    # Indexed, but under the engine's default star floor.
+    database.upsert_repo(make_repo(980, "acme/small", stars=10))
+
+    assert main(["keyword-rankings", "--db", db_path]) == 0
+    out = capsys.readouterr().out
+    assert "No keyword rankings match these filters" in out
+    assert "1 repos are indexed" in out
+    assert "--min-stars" in out
+    # The crawl advice is only true for an empty index.
+    assert "python -m github_tool backfill" not in out

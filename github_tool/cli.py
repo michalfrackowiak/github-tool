@@ -16,7 +16,7 @@ if TYPE_CHECKING:  # the crawler is imported lazily to keep CLI startup light
 
 from .config import Settings
 from .db import Database
-from .export import TREND_RATE_FIELDS
+from .export import KEYWORD_COLUMNS, TREND_RATE_FIELDS
 from .github import GitHubClient, GitHubError, OfflineError
 from .hf import HuggingFaceClient
 from .hf_rankings import hf_boards, hf_trends
@@ -450,6 +450,27 @@ def _leaderboard_periods(value: str) -> list[int]:
     return periods
 
 
+def _keyword_ranking_periods(value: str) -> list[int]:
+    """``--periods`` keys as day counts, in the order given, deduplicated.
+
+    The web page parses the same keys strictly and answers a 400; the CLI
+    refuses the same way — with the valid list — instead of silently falling
+    back to 7d and 30d. ``_leaderboard_periods`` owns the spellings a CLI
+    window may take, so this adds only the valid list to its refusal.
+    """
+    try:
+        periods = _leaderboard_periods(value)
+    except ValueError as exc:
+        raise ValueError(f"{exc} Valid windows: {', '.join(WINDOW_DAYS)}.") from exc
+    for days in periods:
+        if days not in WINDOW_DAYS.values():
+            raise ValueError(
+                f"Unknown ranking window: {days!r}. "
+                f"Valid windows: {', '.join(WINDOW_DAYS)}."
+            )
+    return periods
+
+
 def _leaderboard_export_rows(boards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rows for ``leaderboards --json``, identical to the web export's rows.
 
@@ -479,6 +500,72 @@ def _leaderboard_export_rows(boards: list[dict[str, Any]]) -> list[dict[str, Any
 
 def _indent(text: str, prefix: str = "  ") -> str:
     return "\n".join(prefix + line for line in text.splitlines())
+
+
+def _keyword_ranking_export_rows(rankings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows for ``keyword-rankings --json``, identical to the web export's rows.
+
+    Same keys, same order, same values as ``/export.json?view=keywords``, so
+    the two cannot drift apart.
+    """
+    return [{column: row[column] for column in KEYWORD_COLUMNS} for row in rankings]
+
+
+def _print_keyword_rankings(
+    rankings: list[dict[str, Any]], periods: Sequence[int], *, indexed_repos: int = 0
+) -> None:
+    """One block per period, one table per window, like the page renders.
+
+    ``indexed_repos`` is what the index holds before any filter, so an empty
+    answer names the right reason: nothing crawled yet, or nothing that
+    survived ``--min-stars`` and the other trend filters. The crawl advice is
+    only true for the first one.
+    """
+    if not rankings:
+        if indexed_repos > 0:
+            print(
+                f"\nNo keyword rankings match these filters. {indexed_repos:,} repos "
+                "are indexed, but none passed --min-stars or the other trend "
+                "filters — relax them and try again."
+            )
+            return
+        print(
+            "\nNo keyword rankings. Crawl/backfill first: "
+            "python -m github_tool crawl && python -m github_tool backfill"
+        )
+        return
+    by_period: dict[int, list[dict[str, Any]]] = {}
+    for row in rankings:
+        by_period.setdefault(row["period"], []).append(row)
+    for days in periods:
+        rows = by_period.get(days, [])
+        print(f"\n{_period_label(days)} — {len(rows)} keyword{'' if len(rows) == 1 else 's'}")
+        table_rows = []
+        for rank, row in enumerate(rows, start=1):
+            table_rows.append(
+                [
+                    rank,
+                    row["name"],
+                    f"{row['pool']:,}",
+                    format_signed(row["total_gain"]),
+                    format_signed(row["avg_gain"], digits=1),
+                    row["rising"],
+                    row["new_repos"],
+                    # How many of the pool's windows are complete: a partial
+                    # window is counted, never laundered into a plausible number.
+                    f"{row['complete']}/{row['pool']}",
+                    row["best_repo"] or "-",
+                ]
+            )
+        print(
+            _indent(
+                _table(
+                    ["#", "Keyword", "Repos", "Gain", "Avg", "Rising", "New", "Complete", "Best mover"],
+                    table_rows,
+                ),
+                "  ",
+            )
+        )
 
 
 def _language_matrix_export_rows(matrix: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -807,6 +894,31 @@ def cmd_leaderboards(args: argparse.Namespace) -> int:
         print(json.dumps(_leaderboard_export_rows(boards), indent=2))
         return 0
     _print_leaderboards(boards, indexed_repos=db.count_repos())
+    return 0
+
+
+def cmd_keyword_rankings(args: argparse.Namespace) -> int:
+    from .trends import keyword_rankings
+
+    settings = _settings(args)
+    db = _db(settings)
+    periods = _keyword_ranking_periods(args.periods)
+    rankings = keyword_rankings(
+        db,
+        periods=periods,
+        top=args.top,
+        min_stars=args.min_stars,
+        license=args.license,
+        include_archived=args.include_archived,
+        include_forks=args.include_forks,
+        max_fork_ratio=args.max_fork_ratio,
+        active_within_days=args.active_within,
+        min_gain=args.min_gain,
+    )
+    if args.json:
+        print(json.dumps(_keyword_ranking_export_rows(rankings), indent=2))
+        return 0
+    _print_keyword_rankings(rankings, periods, indexed_repos=db.count_repos())
     return 0
 
 
@@ -1472,6 +1584,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for each period")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
     p.set_defaults(func=cmd_leaderboards)
+
+    p = sub.add_parser("keyword-rankings", parents=[common], help="Which crawled keyword gained the most, per period")
+    p.add_argument(
+        "--periods", default="7d,30d",
+        help="Comma-separated ranking windows: today, 7d, 30d, 90d, 365d",
+    )
+    p.add_argument("--top", type=int, default=12, help="Keywords per period")
+    p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
+    p.add_argument("--license", help="Filter by license name")
+    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument("--include-forks", action="store_true", help="Include forks")
+    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
+    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain in each period")
+    p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
+    p.set_defaults(func=cmd_keyword_rankings)
 
     p = sub.add_parser("languages", parents=[common], help="Top mover per language, per window (matrix view)")
     p.add_argument(
