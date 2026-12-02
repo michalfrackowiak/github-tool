@@ -468,3 +468,29 @@ No cache was added, for the reason recorded in Phase 13.
   rather than the bare words.
 
 - Suite as shipped: **598 tests pass, 0 skipped/xfailed; 90.29% coverage**, `ruff check .` clean.
+
+## Live index refresh (2026-12-01 → 2026-12-02)
+
+The full `ai` profile was re-crawled against the live `~/.github-tool/github-tool.db`
+as run `3fce1bcc6aa244148efda9d9d372650c` — 173/173 slices, status
+`completed`, started 2026-12-01T14:57:18Z, finished 2026-12-02T00:36:27Z
+(≈9h39m across three sessions). The final leg alone saw 3,186 repos,
+inserted 11, updated 3,175, fetched 69 READMEs, and got 304 Not Modified for
+3,111 (the ETag cache doing its job). Index after: **29,884 repos** (+217),
+`llm` 11,664 · `agents` 11,252 · `mcp` 9,920 · `rag` 2,311 · `finetuning` 1,918 ·
+`embeddings` 738 · `vector-db` 621 · `inference` 542.
+
+The refresh survived two transient network failures, which is itself evidence:
+the first (pre-fix) aborted the run mid-slice with a raw
+`RemoteProtocolError`; the fix in `github.py` (`da2907c`) now retries
+`httpx.TransportError` with the same bounded backoff a 5xx gets, and the second
+failure — a DNS blip — surfaced as a clean `GitHub request failed after 4
+attempts: getaddrinfo failed` with the run still resumable. The third resume
+finished the profile without incident. Two regression tests cover the
+retry-then-succeed and bounded-then-raise paths (`tests/test_client.py`).
+
+`keyword-rankings --periods 7d --top 5` on the refreshed index: Agents 6,380
+repos / +64,740 · LLM 6,827 / +50,183 · MCP 5,335 / +44,259 · RAG 1,333 /
++10,865 · Embeddings 405 / +1,371, best mover `stablyai/orca`. `star_daily`
+row count is unchanged at 163,816 — a crawl upserts repos and keyword
+membership, not star history; windows keep coming from snapshots/backfill.
