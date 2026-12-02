@@ -1077,10 +1077,10 @@ def _hf_fetch_into_index(args: argparse.Namespace, kind: str) -> int:
             limit=args.limit,
             full=args.full,
         )
-        stored = sum(1 for repo in page.repos if db.upsert_hf_repo(repo))
+        stored = sum(1 for repo in page.items if db.upsert_hf_repo(repo))
     print(
         json.dumps(
-            {"kind": kind, "fetched": len(page.repos), "new": stored, "query": args.query or ""},
+            {"kind": kind, "fetched": len(page.items), "new": stored, "query": args.query or ""},
             indent=2,
         )
     )

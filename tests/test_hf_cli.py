@@ -167,6 +167,35 @@ def test_hf_fetch_is_refused_offline(tmp_path):
     assert main(["--offline", "hf-fetch", "--db", db_path, "--kind", "model"]) == 1
 
 
+def test_hf_fetch_stores_the_listing(tmp_path, capsys, monkeypatch):
+    """The fetch-into-index path reads HFListPage.items, not .repos (regression:
+    the first live run crashed with AttributeError before storing anything)."""
+    from github_tool.db import Database
+    from github_tool.hf import HuggingFaceClient
+    from github_tool.models import HFListPage, RateLimit
+
+    db_path = tmp_path / "hf-fetch.db"
+    Database(db_path).initialize()
+
+    def fake_list(self, kind, **kwargs):
+        return HFListPage(
+            items=[
+                HFRepo(repo_id=f"acme/{kind}-1", kind=kind, author="acme", likes=5, downloads=50),
+                HFRepo(repo_id=f"acme/{kind}-2", kind=kind, author="acme", likes=3, downloads=30),
+            ],
+            rate_limit=RateLimit(),
+        )
+
+    monkeypatch.setattr(HuggingFaceClient, "list", fake_list)
+
+    assert main(["hf-fetch", "--db", str(db_path), "--kind", "model", "--limit", "2"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"kind": "model", "fetched": 2, "new": 2, "query": ""}
+
+    db = Database(db_path)
+    assert db.count_hf_repos(kind="model") == 2
+
+
 def test_every_hf_option_has_help_text():
     from github_tool.cli import build_parser
 
