@@ -262,7 +262,7 @@ asserted on visible text before its screenshot is taken.
 
 ### 26 — Crawl — submit and watch the job
 
-- Path: `/crawl?job=6f0b8ffa8bf94a9c966a422ae8c0e51e`
+- Path: `/crawl?job=d52773341f354852998baca51d4aa71a`
 - Page title: `Crawl status · GitHub-Tool`
 - Asserted visible text: `status:paused`, `profile:ai`, `Crawl`, `Steering`
 - A bounded job runs through the same Crawler as the CLI and persists repos.

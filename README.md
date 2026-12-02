@@ -201,11 +201,25 @@ docs/                                             # validation reports, rate lim
 context.md roadmap.md pyproject.toml
 ```
 
-## Screenshot
+## Screenshots
 
-The app as it opens — keyword, language and window pickers on the Discover page, with the offline banner shown when no token is configured:
+The app as it opens — keyword, language and window pickers on the Discover page, the local index (38 seeded repositories across all 12 keyword labels here), and the offline banner shown when no token is configured:
 
 ![GitHub-Tool — the Discover page](docs/screenshots/01-home.png)
+
+**Keywords** — which crawled keyword is rising, per window, plus a free-text bar for any term:
+
+![Keywords — top keywords by window](docs/screenshots/02-keywords.png)
+
+**Trends** — repositories ranked by 7-day star gain, with relative growth, acceleration, and per-language percentiles:
+
+![Trends — rank repos by star gain](docs/screenshots/04-trends.png)
+
+**Boards** — top-N most-gained repos per language and per crawled keyword, one table per period:
+
+![Boards — top gainers per group](docs/screenshots/06-leaderboards.png)
+
+The full click-by-click tour of every surface (search, saved, repo detail, Hugging Face, crawl, exports, refusals) is in [`docs/functional-walkthrough.md`](docs/functional-walkthrough.md), generated with its screenshots by `scripts/functional_walkthrough.py`.
 
 ## Documentation
 

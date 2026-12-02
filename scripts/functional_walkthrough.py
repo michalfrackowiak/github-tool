@@ -65,7 +65,39 @@ REPOS = (
     (107, "acme/pgvector", "db", "C++", 900, 3),
     (108, "acme/serve", "inference", "Python", 700, 2),
     (109, "acme/nova", "agents", "Python", 320, 30),
+    (110, "acme/bridge", "api", "Go", 1500, 9),
+    (111, "acme/forge", "devtools", "Rust", 2100, 11),
+    (112, "acme/vault", "self-hosted", "Go", 1700, 7),
+    (113, "acme/tune", "finetuning", "Python", 1100, 6),
+    (114, "acme/sift", "embeddings", "Python", 950, 4),
+    (115, "acme/river", "llm", "TypeScript", 2600, 10),
+    (116, "acme/quill", "rag", "JavaScript", 640, 3),
+    (117, "acme/atlas", "mcp", "Python", 1250, 6),
+    (118, "acme/coral", "db", "Rust", 800, 4),
+    (119, "acme/pulse", "api", "TypeScript", 1350, 7),
+    (120, "acme/grove", "self-hosted", "Python", 720, 5),
+    (121, "acme/spark", "agents", "TypeScript", 1900, 12),
+    (122, "acme/flint", "devtools", "JavaScript", 560, 3),
+    (123, "acme/harbor", "db", "Go", 1500, 8),
+    (124, "acme/lantern", "llm", "Go", 2300, 9),
+    (125, "acme/mosaic", "vector-db", "Python", 1400, 7),
+    (126, "acme/nimbus", "inference", "Go", 620, 3),
+    (127, "acme/orchard", "rag", "Java", 480, 2),
+    (128, "acme/prism", "embeddings", "TypeScript", 830, 4),
+    (129, "acme/quarry", "mcp", "Rust", 700, 5),
+    (130, "acme/ridge", "finetuning", "TypeScript", 590, 3),
+    (131, "acme/summit", "llm", "C++", 1700, 6),
+    (132, "acme/tandem", "api", "Python", 1100, 6),
+    (133, "acme/umbra", "self-hosted", "Rust", 900, 4),
+    (134, "acme/vista", "devtools", "TypeScript", 1050, 5),
+    (135, "acme/willow", "vector-db", "Go", 760, 4),
+    (136, "acme/xenon", "agents", "Rust", 1600, 10),
+    (137, "acme/yarrow", "rag", "Python", 520, 3),
+    (138, "acme/zephyr", "llm", "Python", 440, 2),
 )
+
+# Repos created inside the last 30 days, so /views/new has rows to rank.
+RECENT_CREATED_DAYS = {109: 5, 137: 12, 138: 20}
 
 HF_REPOS = (
     ("acme/orbit-model", "model", 12_000, "text-generation", "transformers", None),
@@ -99,8 +131,8 @@ def seed(db: Database) -> None:
             language=language,
             topics=[slug.replace("-", "")],
             created_at=(
-                f"{(today - timedelta(days=5)).isoformat()}T00:00:00Z"
-                if repo_id == 109
+                f"{(today - timedelta(days=RECENT_CREATED_DAYS[repo_id])).isoformat()}T00:00:00Z"
+                if repo_id in RECENT_CREATED_DAYS
                 else "2025-01-01T00:00:00Z"
             ),
             pushed_at="2026-11-28T00:00:00Z",
