@@ -33,9 +33,13 @@ def _env_int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class Settings:
-    db_path: Path = field(default_factory=lambda: Path(os.environ.get("GITHUB_TOOL_DB") or DEFAULT_DB))
+    db_path: Path = field(
+        default_factory=lambda: Path(os.environ.get("GITHUB_TOOL_DB") or DEFAULT_DB)
+    )
     token: str | None = field(
-        default_factory=lambda: os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or None,
+        default_factory=lambda: (
+            os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or None
+        ),
         repr=False,
     )
     api_url: str = "https://api.github.com"
@@ -49,11 +53,22 @@ class Settings:
     readme_max_bytes: int = 1_500_000
     # GitHub allows 30 authenticated search requests/minute (10 without token).
     search_min_interval: float = field(
-        default_factory=lambda: 2.1 if (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")) else 6.1
+        default_factory=lambda: (
+            2.1
+            if (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+            else 6.1
+        )
     )
-    llm_url: str | None = field(default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_URL") or None)
-    llm_key: str | None = field(default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_KEY") or None, repr=False)
-    llm_model: str | None = field(default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_MODEL") or None)
+    llm_url: str | None = field(
+        default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_URL") or None
+    )
+    llm_key: str | None = field(
+        default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_KEY") or None,
+        repr=False,
+    )
+    llm_model: str | None = field(
+        default_factory=lambda: os.environ.get("GITHUB_TOOL_LLM_MODEL") or None
+    )
     # Hugging Face: every endpoint this tool reads is public, so the token only
     # raises the anonymous rate limit (500 to 1,000 requests per 5 minutes) and
     # unlocks gated repos. It is repr=False for the same reason the GitHub token

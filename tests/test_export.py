@@ -7,7 +7,13 @@ import io
 
 import pytest
 
-from github_tool.export import REPO_COLUMNS, TREND_COLUMNS, to_csv, to_markdown, write_export
+from github_tool.export import (
+    REPO_COLUMNS,
+    TREND_COLUMNS,
+    to_csv,
+    to_markdown,
+    write_export,
+)
 
 
 def sample_rows():
@@ -119,7 +125,10 @@ def test_markdown_trend_rows_use_explicit_trend_columns():
 
 
 def test_csv_newlines_are_flattened():
-    text = to_csv([{"id": 1, "full_name": "a/b", "description": "line1\nline2\r\nline3"}], columns=["id", "full_name", "description"])
+    text = to_csv(
+        [{"id": 1, "full_name": "a/b", "description": "line1\nline2\r\nline3"}],
+        columns=["id", "full_name", "description"],
+    )
     assert len(text.splitlines()) == 2
     assert "line1 line2  line3" in text
 

@@ -20,7 +20,14 @@ from .export import KEYWORD_COLUMNS, TREND_RATE_FIELDS
 from .github import GitHubClient, GitHubError, OfflineError
 from .hf import HuggingFaceClient
 from .hf_rankings import hf_boards, hf_trends
-from .keywords import KEYWORDS, PROFILES, WINDOW_DAYS, WINDOW_LABELS, get_keyword, write_keyword_map
+from .keywords import (
+    KEYWORDS,
+    PROFILES,
+    WINDOW_DAYS,
+    WINDOW_LABELS,
+    get_keyword,
+    write_keyword_map,
+)
 from .links import generate_links
 from .models import Repo, format_signed, utc_today
 from .search_history import normalize_search_params, record_best_effort
@@ -32,7 +39,15 @@ def _window_days(value: str | int) -> int:
     raw = str(value).strip().lower()
     if raw.isdigit():
         return int(raw)
-    mapping = {"today": 1, "day": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365, "year": 365}
+    mapping = {
+        "today": 1,
+        "day": 1,
+        "7d": 7,
+        "30d": 30,
+        "90d": 90,
+        "365d": 365,
+        "year": 365,
+    }
     if raw not in mapping:
         raise ValueError(f"Unknown window: {value!r}")
     return mapping[raw]
@@ -77,13 +92,24 @@ def _clip(value: Any, width: int) -> str:
     return text if len(text) <= width else text[: max(width - 1, 0)] + "…"
 
 
-def _table(headers: list[str], rows: list[list[Any]], widths: list[int] | None = None) -> str:
-    widths = widths or [max(len(h), *(len(_clip(r[i], 60)) for r in rows)) if rows else len(h) for i, h in enumerate(headers)]
+def _table(
+    headers: list[str], rows: list[list[Any]], widths: list[int] | None = None
+) -> str:
+    widths = widths or [
+        max(len(h), *(len(_clip(r[i], 60)) for r in rows)) if rows else len(h)
+        for i, h in enumerate(headers)
+    ]
     widths = [min(w, 60) for w in widths]
-    lines = ["  ".join(_clip(h, widths[i]).ljust(widths[i]) for i, h in enumerate(headers))]
+    lines = [
+        "  ".join(_clip(h, widths[i]).ljust(widths[i]) for i, h in enumerate(headers))
+    ]
     lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
     for row in rows:
-        lines.append("  ".join(_clip(row[i], widths[i]).ljust(widths[i]) for i in range(len(headers))))
+        lines.append(
+            "  ".join(
+                _clip(row[i], widths[i]).ljust(widths[i]) for i in range(len(headers))
+            )
+        )
     return "\n".join(lines)
 
 
@@ -92,7 +118,9 @@ def _velocity_cell(velocity: float | None) -> str:
     return format_signed(velocity, digits=2)
 
 
-def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) -> list[dict[str, Any]]:
+def _trend_export_rows(
+    rows: list[Any], window: int = 7, rates: bool = False
+) -> list[dict[str, Any]]:
     out = []
     for rank, row in enumerate(rows, start=1):
         exported: dict[str, Any] = {
@@ -105,11 +133,13 @@ def _trend_export_rows(rows: list[Any], window: int = 7, rates: bool = False) ->
             "gain": row.gain(window),
             "fork_ratio": round(row.repo.forks / max(row.repo.stars, 1), 3),
             "relative_growth": (
-                "" if row.relative_growth_for(window) is None
+                ""
+                if row.relative_growth_for(window) is None
                 else row.relative_growth_for(window)
             ),
             "acceleration": (
-                "" if row.acceleration_for(window) is None
+                ""
+                if row.acceleration_for(window) is None
                 else row.acceleration_for(window)
             ),
             "language_percentile": (
@@ -143,7 +173,9 @@ def cmd_keywords(args: argparse.Namespace) -> int:
     print(_table(["Keyword", "Topic", "Phrases"], rows, [14, 20, 60]))
     print("\nProfiles:")
     for name, profile in PROFILES.items():
-        print(f"  {name}: {len(profile.keywords)} keywords × {len(profile.languages)} languages")
+        print(
+            f"  {name}: {len(profile.keywords)} keywords × {len(profile.languages)} languages"
+        )
     return 0
 
 
@@ -192,7 +224,9 @@ def cmd_search(args: argparse.Namespace) -> int:
             "source": "local" if args.local else "api",
             # Local CLI search does not apply --language; recording it would
             # make a replay filter out rows the original command displayed.
-            "language": [] if args.local else ([args.language] if args.language else []),
+            "language": []
+            if args.local
+            else ([args.language] if args.language else []),
             "sort": args.sort,
             "limit": args.limit,
             "in_readme": args.in_readme,
@@ -215,10 +249,16 @@ def cmd_search(args: argparse.Namespace) -> int:
             page = 1
             while len(collected) < args.limit and page <= 10:
                 result = client.search_repositories(
-                    query, sort=args.sort, order=args.order, per_page=per_page, page=page
+                    query,
+                    sort=args.sort,
+                    order=args.order,
+                    per_page=per_page,
+                    page=page,
                 )
                 collected.extend(result.items)
-                if len(result.items) < per_page or len(collected) >= min(result.total_count, 1000):
+                if len(result.items) < per_page or len(collected) >= min(
+                    result.total_count, 1000
+                ):
                     break
                 page += 1
                 per_page = min(100, args.limit - len(collected))
@@ -235,13 +275,31 @@ def cmd_search(args: argparse.Namespace) -> int:
     _print_repos(collected)
     print(f"\n{len(collected)} shown · GitHub total {result.total_count:,}")
     if result.rate_limit.remaining is not None:
-        print(f"search rate limit remaining: {result.rate_limit.remaining}/{result.rate_limit.limit}")
+        print(
+            f"search rate limit remaining: {result.rate_limit.remaining}/{result.rate_limit.limit}"
+        )
     return 0
 
 
 def _print_repos(repos: list[Any]) -> None:
-    rows = [[r.full_name, r.language or "-", f"{r.stars:,}", f"{r.forks:,}", r.license or "-", _clip(r.description, 70)] for r in repos]
-    print(_table(["Repository", "Language", "Stars", "Forks", "License", "Description"], rows, [42, 14, 10, 9, 14, 60]))
+    rows = [
+        [
+            r.full_name,
+            r.language or "-",
+            f"{r.stars:,}",
+            f"{r.forks:,}",
+            r.license or "-",
+            _clip(r.description, 70),
+        ]
+        for r in repos
+    ]
+    print(
+        _table(
+            ["Repository", "Language", "Stars", "Forks", "License", "Description"],
+            rows,
+            [42, 14, 10, 9, 14, 60],
+        )
+    )
 
 
 def _crawl_options(args: argparse.Namespace) -> CrawlOptions:
@@ -254,8 +312,10 @@ def _crawl_options(args: argparse.Namespace) -> CrawlOptions:
     from .keywords import PROFILES
 
     profile = PROFILES.get(args.profile)
-    floor = args.min_stars if args.min_stars is not None else (
-        profile.min_stars if profile is not None else 0
+    floor = (
+        args.min_stars
+        if args.min_stars is not None
+        else (profile.min_stars if profile is not None else 0)
     )
     return CrawlOptions(
         min_stars=floor,
@@ -285,9 +345,13 @@ def _print_crawl_plan(
     from .planner import DEFAULT_MAX_SLICES
 
     crawl_profile = PROFILES.get(profile)
-    print(f"Crawl plan for profile {profile} — no count, search or README request was made")
+    print(
+        f"Crawl plan for profile {profile} — no count, search or README request was made"
+    )
     print(f"Steering: {options.summary()}")
-    print(f"Slice cap: {slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES} per query")
+    print(
+        f"Slice cap: {slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES} per query"
+    )
     if crawl_profile is not None:
         cap_total = projected_slices(crawl_profile, slice_cap=slice_cap)
         print(
@@ -330,8 +394,11 @@ def cmd_crawl(args: argparse.Namespace) -> int:
             0 if crawl_profile is None else projected_count_calls(crawl_profile)
         )
         _print_crawl_plan(
-            args.profile, slices,
-            options=options, count_calls=count_calls, slice_cap=args.slice_cap,
+            args.profile,
+            slices,
+            options=options,
+            count_calls=count_calls,
+            slice_cap=args.slice_cap,
             max_slices=args.max_slices,
         )
         return 0
@@ -354,6 +421,33 @@ def cmd_crawl(args: argparse.Namespace) -> int:
 
 def cmd_trends(args: argparse.Namespace) -> int:
     from .trends import get_trending
+
+    if args.feed_url:
+        # Pure URL construction: the printed URL must be reachable offline, so
+        # no database is opened and no network call is even possible. The
+        # vocabulary is owned by feeds.TrendFilters, the same object the web
+        # autodiscovery link and the feed's self link go through.
+        from .feeds import TrendFilters
+
+        filters = TrendFilters(
+            window_key=args.window,
+            window=_window_days(args.window),
+            sort=args.sort,
+            language=args.language,
+            min_stars=args.min_stars,
+            max_stars=args.max_stars,
+            license_name=args.license,
+            keyword=args.keyword,
+            include_archived=args.include_archived,
+            include_forks=args.include_forks,
+            max_fork_ratio=args.max_fork_ratio,
+            active_within=args.active_within,
+            min_gain=args.min_gain,
+            limit=args.limit,
+            complete_only=args.complete,
+        )
+        print(filters.feed_url())
+        return 0
 
     settings = _settings(args)
     db = _db(settings)
@@ -394,12 +488,22 @@ def cmd_trends(args: argparse.Namespace) -> int:
             "-"
             if r.relative_growth_for(window) is None
             else f"{r.relative_growth_for(window):.1f}%",
-            "-" if r.acceleration_for(window) is None else f"{r.acceleration_for(window):.2f}",
+            "-"
+            if r.acceleration_for(window) is None
+            else f"{r.acceleration_for(window):.2f}",
         ]
         cells.extend(_velocity_cell(r.velocity_for(days)) for days in rate_windows)
         cells.append("new" if r.is_new else "")
         table_rows.append(cells)
-    headers = ["#", "Repository", "Language", "Stars", f"Gain {window}d", "Growth", "Accel"]
+    headers = [
+        "#",
+        "Repository",
+        "Language",
+        "Stars",
+        f"Gain {window}d",
+        "Growth",
+        "Accel",
+    ]
     widths = [4, 42, 14, 10, 12, 9, 7]
     if args.rates:
         headers += ["+/day (1d)", "+/week (7d)", "+/month (30d)"]
@@ -408,7 +512,9 @@ def cmd_trends(args: argparse.Namespace) -> int:
     widths.append(5)
     print(_table(headers, table_rows, widths))
     if not rows:
-        print("\nNo rows. Crawl/backfill first: python -m github_tool crawl && python -m github_tool backfill")
+        print(
+            "\nNo rows. Crawl/backfill first: python -m github_tool crawl && python -m github_tool backfill"
+        )
     return 0
 
 
@@ -507,7 +613,9 @@ def _indent(text: str, prefix: str = "  ") -> str:
     return "\n".join(prefix + line for line in text.splitlines())
 
 
-def _keyword_ranking_export_rows(rankings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _keyword_ranking_export_rows(
+    rankings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Rows for ``keyword-rankings --json``, identical to the web export's rows.
 
     Same keys, same order, same values as ``/export.json?view=keywords``, so
@@ -544,7 +652,9 @@ def _print_keyword_rankings(
         by_period.setdefault(row["period"], []).append(row)
     for days in periods:
         rows = by_period.get(days, [])
-        print(f"\n{_period_label(days)} — {len(rows)} keyword{'' if len(rows) == 1 else 's'}")
+        print(
+            f"\n{_period_label(days)} — {len(rows)} keyword{'' if len(rows) == 1 else 's'}"
+        )
         table_rows = []
         for rank, row in enumerate(rows, start=1):
             table_rows.append(
@@ -565,7 +675,17 @@ def _print_keyword_rankings(
         print(
             _indent(
                 _table(
-                    ["#", "Keyword", "Repos", "Gain", "Avg", "Rising", "New", "Complete", "Best mover"],
+                    [
+                        "#",
+                        "Keyword",
+                        "Repos",
+                        "Gain",
+                        "Avg",
+                        "Rising",
+                        "New",
+                        "Complete",
+                        "Best mover",
+                    ],
                     table_rows,
                 ),
                 "  ",
@@ -627,11 +747,11 @@ def _print_language_matrix(
         return
     for language in matrix:
         pool = language["pool"]
-        print(
-            f"{language['language']} · {pool} repo{'' if pool == 1 else 's'} indexed"
-        )
+        print(f"{language['language']} · {pool} repo{'' if pool == 1 else 's'} indexed")
         rows = []
-        for rank in range(1, max((len(cell["entries"]) for cell in language["cells"]), default=0) + 1):
+        for rank in range(
+            1, max((len(cell["entries"]) for cell in language["cells"]), default=0) + 1
+        ):
             cells: list[Any] = [rank]
             for cell, key in zip(language["cells"], period_keys):
                 entry = next((e for r, e in cell["entries"] if r == rank), None)
@@ -698,7 +818,12 @@ def _print_compare(sides: dict[str, list[Any]], window: int) -> None:
                     gain,
                 ]
             )
-        print(_indent(_table(["#", "Repository", "Language", "Stars", "Gain"], table_rows), "  "))
+        print(
+            _indent(
+                _table(["#", "Repository", "Language", "Stars", "Gain"], table_rows),
+                "  ",
+            )
+        )
         print()
 
 
@@ -862,7 +987,12 @@ def _print_leaderboards(
                     ]
                 )
             if rows:
-                print(_indent(_table(["#", "Repository", "Language", "Stars", "Gain"], rows), "  "))
+                print(
+                    _indent(
+                        _table(["#", "Repository", "Language", "Stars", "Gain"], rows),
+                        "  ",
+                    )
+                )
             else:
                 print("  No repos qualify for this period.")
 
@@ -927,6 +1057,132 @@ def cmd_keyword_rankings(args: argparse.Namespace) -> int:
     return 0
 
 
+def _watch_digest_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows for ``watch digest --json``, identical to the web export's rows.
+
+    The engine already returns exactly ``WATCHLIST_COLUMNS``' keys, so the
+    shaping is a projection: the same rule ``_keyword_ranking_export_rows``
+    follows, so the CLI and ``/export.json?view=watchlist`` cannot drift.
+    """
+    from .export import WATCHLIST_COLUMNS
+
+    return [{column: row[column] for column in WATCHLIST_COLUMNS} for row in rows]
+
+
+def _print_watch_digest(rows: list[dict[str, Any]]) -> None:
+    """The digest table, one row per watched repo, honest data column last."""
+    if not rows:
+        print(
+            "\nNothing watched yet. Watch a repo from the web UI or:\n"
+            "  python -m github_tool watch add owner/name"
+        )
+        return
+    table_rows = []
+    for row in rows:
+        table_rows.append(
+            [
+                row["full_name"],
+                f"{row['stars']:,}",
+                row["note"] or "-",
+                format_signed(row["gain_1d"]),
+                format_signed(row["gain_7d"]),
+                format_signed(row["gain_30d"]),
+                "stale" if row["stale"] else "complete",
+            ]
+        )
+    print(
+        _indent(
+            _table(
+                ["Repository", "Stars", "Note", "+1d", "+7d", "+30d", "Data"],
+                table_rows,
+            ),
+            "  ",
+        )
+    )
+    stale = [row["full_name"] for row in rows if row["stale"]]
+    if stale:
+        print(
+            f"\nStale data: {len(stale)} repo{'' if len(stale) == 1 else 's'} "
+            f"({', '.join(stale)}) lack star history covering every window — "
+            "their gains are the observed change across the days stored, "
+            "not complete windows. Run `github-tool backfill` / `snapshot`."
+        )
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    from .trends import watchlist_digest
+
+    settings = _settings(args)
+    db = _db(settings)
+    action = args.watch_command
+
+    if action == "add":
+        target = db.get_repo(args.repo)
+        if target is None:
+            print(
+                f"Repo {args.repo!r} is not in the local index. "
+                "Search or crawl for it first."
+            )
+            return 1
+        added = db.add_watch(target.id, note=args.note)
+        if added:
+            print(f"Watching {target.full_name}.")
+        else:
+            print(f"Already watching {target.full_name}; note updated.")
+        return 0
+
+    if action == "remove":
+        target = db.get_repo(args.repo)
+        removed = db.remove_watch(target.id if target is not None else args.repo)
+        if removed:
+            print(f"No longer watching {args.repo}.")
+            return 0
+        print(f"{args.repo} was not watched.")
+        return 1
+
+    if action == "list":
+        watched = db.list_watchlist()
+        if not watched:
+            print(
+                "\nNothing watched yet. Watch a repo from the web UI or:\n"
+                "  python -m github_tool watch add owner/name"
+            )
+            return 0
+        table_rows = [
+            [
+                row["full_name"],
+                f"{row['stars']:,}",
+                row["note"] or "-",
+                row["created_at"],
+            ]
+            for row in watched
+        ]
+        print(
+            _indent(
+                _table(["Repository", "Stars", "Note", "Watched since"], table_rows),
+                "  ",
+            )
+        )
+        return 0
+
+    # digest
+    if args.reset:
+        # Re-baseline: forget the stored baseline first, so this digest
+        # reports the ordinary full 1/7/30-day windows, then start counting
+        # from today for the next one.
+        db.set_watchlist_state(baseline=None, last_digest=None)
+    rows = watchlist_digest(db)
+    if args.json:
+        print(json.dumps(_watch_digest_rows(rows), indent=2))
+    else:
+        state = db.watchlist_state()
+        if state["baseline"]:
+            print(f"Digest baseline: {state['baseline']}")
+        _print_watch_digest(rows)
+    db.record_digest(utc_today())
+    return 0
+
+
 def cmd_backfill(args: argparse.Namespace) -> int:
     from .trends import backfill_star_history
 
@@ -939,9 +1195,19 @@ def cmd_backfill(args: argparse.Namespace) -> int:
             repo_ids=args.ids or None,
             weeks_back=args.weeks,
             min_stars=args.min_stars,
-            progress=lambda done, total: print(f"  backfill {done}/{total}", file=sys.stderr),
+            progress=lambda done, total: print(
+                f"  backfill {done}/{total}", file=sys.stderr
+            ),
         )
     print(json.dumps(stats, indent=2))
+    # A backfill updates star history in place, so the view cache's data
+    # version may not move for days already stored — clear explicitly, like
+    # the crawler does on completion.
+    from .viewcache import ViewCache
+
+    cleared = ViewCache(db).clear()
+    if cleared:
+        print(f"cleared {cleared} cached view(s)", file=sys.stderr)
     return 1 if stats.get("errors") and stats.get("fetched", 0) == 0 else 0
 
 
@@ -958,7 +1224,9 @@ def _hf_client(settings: Settings, db: Database) -> HuggingFaceClient:
     return HuggingFaceClient(settings, cache=db)
 
 
-def _hf_trend_rows(rows: list[Any], counter: str, window: int, rates: bool = False) -> list[dict[str, Any]]:
+def _hf_trend_rows(
+    rows: list[Any], counter: str, window: int, rates: bool = False
+) -> list[dict[str, Any]]:
     """Flat trend rows for --json, one owner for the CLI and the web export."""
     from .hf_rankings import HF_RATE_FIELDS, HF_WINDOWS
 
@@ -1055,9 +1323,22 @@ def cmd_hf_list(args: argparse.Namespace) -> int:
         limit=args.limit,
     )
     if args.json:
-        print(json.dumps(_hf_trend_rows(rows, args.counter, _window_days(args.window), rates=args.rates), indent=2))
+        print(
+            json.dumps(
+                _hf_trend_rows(
+                    rows, args.counter, _window_days(args.window), rates=args.rates
+                ),
+                indent=2,
+            )
+        )
         return 0
-    _print_hf_trends(rows, counter=args.counter, window=_window_days(args.window), rates=args.rates, kind=kind)
+    _print_hf_trends(
+        rows,
+        counter=args.counter,
+        window=_window_days(args.window),
+        rates=args.rates,
+        kind=kind,
+    )
     return 0
 
 
@@ -1080,7 +1361,12 @@ def _hf_fetch_into_index(args: argparse.Namespace, kind: str) -> int:
         stored = sum(1 for repo in page.items if db.upsert_hf_repo(repo))
     print(
         json.dumps(
-            {"kind": kind, "fetched": len(page.items), "new": stored, "query": args.query or ""},
+            {
+                "kind": kind,
+                "fetched": len(page.items),
+                "new": stored,
+                "query": args.query or "",
+            },
             indent=2,
         )
     )
@@ -1112,17 +1398,23 @@ def cmd_hf_links(args: argparse.Namespace) -> int:
             repo_ids=args.ids or None,
             kind=args.kind,
             limit=args.limit,
-            progress=lambda done, total: print(f"  linked {done}/{total}", file=sys.stderr),
+            progress=lambda done, total: print(
+                f"  linked {done}/{total}", file=sys.stderr
+            ),
         )
     print(json.dumps(stats, indent=2))
     return 0
 
 
-def _print_hf_trends(rows, *, counter: str, window: int, rates: bool = False, kind: str = "model") -> None:
+def _print_hf_trends(
+    rows, *, counter: str, window: int, rates: bool = False, kind: str = "model"
+) -> None:
     from .hf_rankings import HF_RATE_FIELDS, window_label
 
     if not rows:
-        print(f"No Hugging Face {kind}s indexed yet. Run 'github-tool hf-models --fetch' first.")
+        print(
+            f"No Hugging Face {kind}s indexed yet. Run 'github-tool hf-models --fetch' first."
+        )
         return
     gain_header = f"Gain {window_label(window)}"
     headers = ["#", "Repo", "Value", gain_header]
@@ -1132,7 +1424,9 @@ def _print_hf_trends(rows, *, counter: str, window: int, rates: bool = False, ki
         widths += [11, 13, 14]
     headers.append("complete")
     widths.append(10)
-    lines = ["  ".join(_clip(h, widths[i]).ljust(widths[i]) for i, h in enumerate(headers))]
+    lines = [
+        "  ".join(_clip(h, widths[i]).ljust(widths[i]) for i, h in enumerate(headers))
+    ]
     lines.append("  ".join("-" * w for w in widths))
     for rank, row in enumerate(rows, start=1):
         cells: list[Any] = [
@@ -1145,7 +1439,11 @@ def _print_hf_trends(rows, *, counter: str, window: int, rates: bool = False, ki
             for _name, days in HF_RATE_FIELDS:
                 cells.append(format_signed(row.velocity_for(counter, days), digits=2))
         cells.append("complete" if row.is_complete(counter, window) else "(partial)")
-        lines.append("  ".join(_clip(cells[i], widths[i]).ljust(widths[i]) for i in range(len(headers))))
+        lines.append(
+            "  ".join(
+                _clip(cells[i], widths[i]).ljust(widths[i]) for i in range(len(headers))
+            )
+        )
     print(chr(10).join(lines))
 
 
@@ -1163,9 +1461,18 @@ def cmd_hf_snapshot(args: argparse.Namespace) -> int:
             repo_ids=args.ids or None,
             kind=kind,
             limit=args.limit,
-            progress=lambda done, total: print(f"  snapshot {done}/{total}", file=sys.stderr),
+            progress=lambda done, total: print(
+                f"  snapshot {done}/{total}", file=sys.stderr
+            ),
         )
     print(json.dumps(stats, indent=2))
+    # Phase 22.2: hf-daily writes stale the cached HF pages, so they are
+    # dropped (the prewarm on the next server request/start rebuilds them).
+    from .viewcache import VIEW_HF, ViewCache
+
+    cleared = ViewCache(db).clear(view=VIEW_HF)
+    if cleared:
+        print(f"Cleared {cleared} cached HF view(s).")
     return 1 if stats.get("errors") and stats.get("fetched", 0) == 0 else 0
 
 
@@ -1190,9 +1497,19 @@ def cmd_hf_trends(args: argparse.Namespace) -> int:
         limit=args.limit,
     )
     if args.json:
-        print(json.dumps(_hf_trend_rows(rows, args.counter, window, rates=args.rates), indent=2))
+        print(
+            json.dumps(
+                _hf_trend_rows(rows, args.counter, window, rates=args.rates), indent=2
+            )
+        )
         return 0
-    _print_hf_trends(rows, counter=args.counter, window=window, rates=args.rates, kind=args.kind or "model")
+    _print_hf_trends(
+        rows,
+        counter=args.counter,
+        window=window,
+        rates=args.rates,
+        kind=args.kind or "model",
+    )
     return 0
 
 
@@ -1231,7 +1548,7 @@ def _hf_periods(value: str) -> list[int]:
     """--periods spellings as day counts, deduplicated, refusing the unknown.
 
     Reuses `_window_days` so the HF boards accept exactly the same spellings as
-    	rends --window and leaderboards --periods (`today`, `7d`, `30d`,
+        rends --window and leaderboards --periods (`today`, `7d`, `30d`,
     or a plain day count) instead of a second vocabulary for one concept.
     """
     from .hf_rankings import HF_WINDOWS
@@ -1245,11 +1562,14 @@ def _hf_periods(value: str) -> list[int]:
             days = _window_days(raw)
         except ValueError as exc:
             raise ValueError(
-                f"{exc} Valid values: {', '.join(WINDOW_DAYS)} (or " + ", ".join(str(w) for w in HF_WINDOWS) + " days)"
+                f"{exc} Valid values: {', '.join(WINDOW_DAYS)} (or "
+                + ", ".join(str(w) for w in HF_WINDOWS)
+                + " days)"
             ) from exc
         if days not in HF_WINDOWS:
             raise ValueError(
-                f"Unknown window {raw!r}; valid values: {', '.join(WINDOW_DAYS)} " + ("or " + ", ".join(str(w) for w in HF_WINDOWS) + " days")
+                f"Unknown window {raw!r}; valid values: {', '.join(WINDOW_DAYS)} "
+                + ("or " + ", ".join(str(w) for w in HF_WINDOWS) + " days")
             )
         if days not in periods:
             periods.append(days)
@@ -1262,7 +1582,9 @@ def _print_hf_boards(boards: list[dict[str, Any]], *, counter: str) -> None:
     from .hf_rankings import window_label
 
     if not boards:
-        print("No Hugging Face repos indexed yet. Run 'github-tool hf-models --fetch' first.")
+        print(
+            "No Hugging Face repos indexed yet. Run 'github-tool hf-models --fetch' first."
+        )
         return
     groups: dict[str, list[dict[str, Any]]] = {}
     for board in boards:
@@ -1293,12 +1615,43 @@ def _print_hf_boards(boards: list[dict[str, Any]], *, counter: str) -> None:
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
     from .trends import take_snapshots
+    from .viewcache import ViewCache
 
     settings = _settings(args)
     db = _db(settings)
     with _client(settings, db) as client:
         count = take_snapshots(db, client, repo_ids=args.ids or None)
+    # Phase 22.2: new snapshots stale every trend ranking, so the whole view
+    # cache is dropped; the next server request/start rewarms it.
+    cleared = ViewCache(db).clear()
+    if cleared:
+        print(f"Cleared {cleared} cached view(s).")
     print(f"Stored {count} snapshots for {utc_today().isoformat()}.")
+    return 0
+
+
+def cmd_cache_clear(args: argparse.Namespace) -> int:
+    """Phase 22.2: drop cached web views, all of them or one view class."""
+    from .viewcache import CACHE_VIEWS, ViewCache
+
+    if args.all and args.view:
+        valid = ", ".join(CACHE_VIEWS)
+        print(f"Pass either --all or --view NAME, not both. Valid views: {valid}")
+        return 2
+    if not args.all and not args.view:
+        valid = "\n  ".join(CACHE_VIEWS)
+        print("Nothing cleared: pass --all or --view NAME. Valid views:")
+        print(f"  {valid}")
+        return 2
+    if args.view is not None and args.view not in CACHE_VIEWS:
+        valid = ", ".join(CACHE_VIEWS)
+        print(f"Unknown view {args.view!r}. Valid views: {valid}")
+        return 2
+    settings = _settings(args)
+    db = _db(settings)
+    cleared = ViewCache(db).clear(None if args.all else args.view)
+    noun = "entrie" if cleared != 1 else "y"
+    print(f"Cleared {cleared} cached view {noun}s.")
     return 0
 
 
@@ -1308,7 +1661,10 @@ def _llm_complete(settings: Settings):
     def complete(prompt: str) -> str:
         response = httpx.post(
             settings.llm_url or "",
-            headers={"Authorization": f"Bearer {settings.llm_key}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {settings.llm_key}",
+                "Content-Type": "application/json",
+            },
             json={
                 "model": settings.llm_model,
                 "messages": [{"role": "user", "content": prompt}],
@@ -1328,11 +1684,16 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
     settings = _settings(args)
     db = _db(settings)
-    repos = db.list_repos(language=args.language, min_stars=args.min_stars, limit=args.limit)
+    repos = db.list_repos(
+        language=args.language, min_stars=args.min_stars, limit=args.limit
+    )
     llm = None
     if args.use_llm:
         if not (settings.llm_url and settings.llm_key and settings.llm_model):
-            print("error: LLM settings are incomplete (GITHUB_TOOL_LLM_URL/KEY/MODEL)", file=sys.stderr)
+            print(
+                "error: LLM settings are incomplete (GITHUB_TOOL_LLM_URL/KEY/MODEL)",
+                file=sys.stderr,
+            )
             return 1
         llm = LLMExtractor(_llm_complete(settings))
     client = None
@@ -1349,7 +1710,12 @@ def cmd_extract(args: argparse.Namespace) -> int:
                     import hashlib
 
                     text = result.text
-                    db.update_readme(repo.id, text, result.etag, hashlib.sha256(text.encode()).hexdigest())
+                    db.update_readme(
+                        repo.id,
+                        text,
+                        result.etag,
+                        hashlib.sha256(text.encode()).hexdigest(),
+                    )
             if not text:
                 skipped += 1
                 continue
@@ -1386,7 +1752,9 @@ def cmd_extract(args: argparse.Namespace) -> int:
     finally:
         if client is not None:
             client.close()
-    print(f"Extracted {processed} repos ({commands} install commands, {hw} hardware rows); skipped {skipped}.")
+    print(
+        f"Extracted {processed} repos ({commands} install commands, {hw} hardware rows); skipped {skipped}."
+    )
     return 0
 
 
@@ -1416,11 +1784,15 @@ def cmd_export(args: argparse.Namespace) -> int:
         title = f"Trending {args.language or 'all languages'} · {WINDOW_LABELS.get(args.window, str(window) + 'd')}"
         columns = TREND_COLUMNS
     else:
-        rows = db.export_rows(language=args.language, min_stars=args.min_stars, limit=args.limit)
+        rows = db.export_rows(
+            language=args.language, min_stars=args.min_stars, limit=args.limit
+        )
         title = "Repository index"
     if args.output:
         if args.format in {"md", "markdown"}:
-            path = write_export(rows, args.output, fmt=args.format, columns=columns, title=title)
+            path = write_export(
+                rows, args.output, fmt=args.format, columns=columns, title=title
+            )
         else:
             path = write_export(rows, args.output, fmt=args.format, columns=columns)
         print(f"Wrote {len(rows)} rows to {path}")
@@ -1443,8 +1815,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
     os.environ["GITHUB_TOOL_DB"] = str(settings.db_path)
     if settings.offline:
         os.environ["GITHUB_TOOL_OFFLINE"] = "1"
-    print(f"Serving GitHub-Tool at http://{args.host}:{args.port}" + (" (offline)" if settings.offline else ""))
-    uvicorn.run("github_tool.web.app:app", host=args.host, port=args.port, reload=args.reload)
+    print(
+        f"Serving GitHub-Tool at http://{args.host}:{args.port}"
+        + (" (offline)" if settings.offline else "")
+    )
+    uvicorn.run(
+        "github_tool.web.app:app", host=args.host, port=args.port, reload=args.reload
+    )
     return 0
 
 
@@ -1487,28 +1864,52 @@ def build_parser() -> argparse.ArgumentParser:
     # ranking cannot exist in one place and not the other.
     from .crawler import SLICE_ORDERS
     from .trends import SORTS
+    from .viewcache import CACHE_VIEWS
 
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", default=argparse.SUPPRESS, help="Path to the SQLite database")
-    common.add_argument("--offline", action="store_true", default=argparse.SUPPRESS, help="Never make network calls")
+    common.add_argument(
+        "--db", default=argparse.SUPPRESS, help="Path to the SQLite database"
+    )
+    common.add_argument(
+        "--offline",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Never make network calls",
+    )
 
-    parser = argparse.ArgumentParser(prog="github-tool", description="Discover GitHub repos by keyword and recent star growth.")
-    parser.add_argument("--db", default=argparse.SUPPRESS, help="Path to the SQLite database")
-    parser.add_argument("--offline", action="store_true", default=argparse.SUPPRESS, help="Never make network calls")
+    parser = argparse.ArgumentParser(
+        prog="github-tool",
+        description="Discover GitHub repos by keyword and recent star growth.",
+    )
+    parser.add_argument(
+        "--db", default=argparse.SUPPRESS, help="Path to the SQLite database"
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Never make network calls",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("init-db", parents=[common], help="Create/upgrade the local database")
+    p = sub.add_parser(
+        "init-db", parents=[common], help="Create/upgrade the local database"
+    )
     p.set_defaults(func=cmd_init_db)
 
     p = sub.add_parser("keywords", parents=[common], help="List the keyword map")
     p.add_argument("--json", help="Write the keyword map JSON here")
     p.set_defaults(func=cmd_keywords)
 
-    p = sub.add_parser("links", parents=[common], help="Generate link-out views (no token needed)")
+    p = sub.add_parser(
+        "links", parents=[common], help="Generate link-out views (no token needed)"
+    )
     p.add_argument("keyword", help="Keyword name or slug")
     p.add_argument("--language", help="Limit links to a GitHub language (e.g. Python)")
     p.add_argument(
-        "--window", default="30d", choices=["today", "7d", "30d", "90d", "365d"],
+        "--window",
+        default="30d",
+        choices=["today", "7d", "30d", "90d", "365d"],
         help="Time window used in the generated search links",
     )
     p.set_defaults(func=cmd_links)
@@ -1517,167 +1918,466 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("keyword", help="Keyword name or slug")
     p.add_argument("--query", help="Override the generated query")
     p.add_argument("--language", help="Limit to a GitHub language (e.g. Python)")
-    p.add_argument("--window", choices=["today", "7d", "30d", "90d", "365d"], help="Restrict to a recent activity window")
-    p.add_argument("--sort", default="stars", choices=["stars", "forks", "updated"], help="Sort field")
-    p.add_argument("--order", default="desc", choices=["asc", "desc"], help="Sort direction")
+    p.add_argument(
+        "--window",
+        choices=["today", "7d", "30d", "90d", "365d"],
+        help="Restrict to a recent activity window",
+    )
+    p.add_argument(
+        "--sort",
+        default="stars",
+        choices=["stars", "forks", "updated"],
+        help="Sort field",
+    )
+    p.add_argument(
+        "--order", default="desc", choices=["asc", "desc"], help="Sort direction"
+    )
     p.add_argument("--limit", type=int, default=30, help="Maximum results to show")
-    p.add_argument("--save", action="store_true", help="Store results in the local index")
-    p.add_argument("--local", action="store_true", help="Search the local FTS index instead of the API")
-    p.add_argument("--in-readme", action="store_true", help="Also match keywords inside README text")
-    p.add_argument("--include-forks", action="store_true", help="Include forks in API results")
+    p.add_argument(
+        "--save", action="store_true", help="Store results in the local index"
+    )
+    p.add_argument(
+        "--local",
+        action="store_true",
+        help="Search the local FTS index instead of the API",
+    )
+    p.add_argument(
+        "--in-readme",
+        action="store_true",
+        help="Also match keywords inside README text",
+    )
+    p.add_argument(
+        "--include-forks", action="store_true", help="Include forks in API results"
+    )
     p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("crawl", parents=[common], help="Run or resume a crawl profile")
-    p.add_argument("--profile", default="default", choices=sorted(PROFILES), help="Crawl profile to run")
+    p.add_argument(
+        "--profile",
+        default="default",
+        choices=sorted(PROFILES),
+        help="Crawl profile to run",
+    )
     p.add_argument("--resume", help="Resume this run id")
     p.add_argument("--no-readmes", action="store_true", help="Skip README fetching")
-    p.add_argument("--discovery", default="rest", choices=["rest", "graphql"], help="Discovery API for repository search")
-    p.add_argument("--max-slices", type=int, help="Pause after this many slices (resume later)")
-    p.add_argument("--plan-only", action="store_true", help="Print the composed plan without making any request")
-    p.add_argument("--in-readme", action="store_true", help="Match keywords inside README text while discovering")
-    p.add_argument("--include-forks", action="store_true", help="Include forks while discovering")
-    p.add_argument("--min-stars", type=int, help="Minimum stars for discovered repos (default: the profile's floor)")
-    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars; refused when it is below the floor")
-    p.add_argument("--created-after", help="Only repos created on or after this date (YYYY-MM-DD)")
-    p.add_argument("--pushed-after", help="Only repos pushed to on or after this date (YYYY-MM-DD)")
-    p.add_argument("--license", help="License key qualifier such as mit or apache-2.0; an unknown key is refused, never ignored")
-    p.add_argument("--exclude-archived", action="store_true", help="Add archived:false to every slice query")
-    p.add_argument("--order-by", help="Slice result order: " + ", ".join(SLICE_ORDERS) + " (GraphQL discovery cannot sort and ignores it)")
-    p.add_argument("--slice-cap", type=int, help="Maximum slices the planner may emit per keyword x language x variant query")
-    p.add_argument("--sample", type=int, help="Maximum pages fetched per slice, to sample each slice instead of paging to its end")
-    p.add_argument("--dry-run", action="store_true", help="Print the projected plan and count-call total without making any request")
+    p.add_argument(
+        "--discovery",
+        default="rest",
+        choices=["rest", "graphql"],
+        help="Discovery API for repository search",
+    )
+    p.add_argument(
+        "--max-slices", type=int, help="Pause after this many slices (resume later)"
+    )
+    p.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="Print the composed plan without making any request",
+    )
+    p.add_argument(
+        "--in-readme",
+        action="store_true",
+        help="Match keywords inside README text while discovering",
+    )
+    p.add_argument(
+        "--include-forks", action="store_true", help="Include forks while discovering"
+    )
+    p.add_argument(
+        "--min-stars",
+        type=int,
+        help="Minimum stars for discovered repos (default: the profile's floor)",
+    )
+    p.add_argument(
+        "--max-stars",
+        type=int,
+        help="Ceiling on repo stars; refused when it is below the floor",
+    )
+    p.add_argument(
+        "--created-after", help="Only repos created on or after this date (YYYY-MM-DD)"
+    )
+    p.add_argument(
+        "--pushed-after", help="Only repos pushed to on or after this date (YYYY-MM-DD)"
+    )
+    p.add_argument(
+        "--license",
+        help="License key qualifier such as mit or apache-2.0; an unknown key is refused, never ignored",
+    )
+    p.add_argument(
+        "--exclude-archived",
+        action="store_true",
+        help="Add archived:false to every slice query",
+    )
+    p.add_argument(
+        "--order-by",
+        help="Slice result order: "
+        + ", ".join(SLICE_ORDERS)
+        + " (GraphQL discovery cannot sort and ignores it)",
+    )
+    p.add_argument(
+        "--slice-cap",
+        type=int,
+        help="Maximum slices the planner may emit per keyword x language x variant query",
+    )
+    p.add_argument(
+        "--sample",
+        type=int,
+        help="Maximum pages fetched per slice, to sample each slice instead of paging to its end",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the projected plan and count-call total without making any request",
+    )
     p.set_defaults(func=cmd_crawl)
 
-    p = sub.add_parser("trends", parents=[common], help="Show trending repos from the local index")
-    p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window")
-    p.add_argument("--sort", default="most_gained", choices=list(SORTS), help="Ranking strategy")
+    p = sub.add_parser(
+        "trends", parents=[common], help="Show trending repos from the local index"
+    )
+    p.add_argument(
+        "--window",
+        default="7d",
+        choices=["today", "7d", "30d", "90d", "365d"],
+        help="Ranking window",
+    )
+    p.add_argument(
+        "--sort", default="most_gained", choices=list(SORTS), help="Ranking strategy"
+    )
     p.add_argument("--language", help="Limit to a GitHub language")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
-    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars; the breakout ranking only considers repos below it")
+    p.add_argument(
+        "--max-stars",
+        type=int,
+        help="Ceiling on repo stars; the breakout ranking only considers repos below it",
+    )
     p.add_argument("--license", help="Filter by license name")
-    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument(
+        "--include-archived", action="store_true", help="Include archived repos"
+    )
     p.add_argument("--include-forks", action="store_true", help="Include forks")
-    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
-    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument(
+        "--max-fork-ratio",
+        type=float,
+        help="Exclude repos whose forks/stars ratio exceeds this value",
+    )
+    p.add_argument(
+        "--active-within",
+        type=int,
+        help="Only include repos pushed to within this many days",
+    )
     p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
     p.add_argument(
-        "--min-gain", type=int, default=0,
+        "--min-gain",
+        type=int,
+        default=0,
         help="Minimum star gain for the selected window (ignored by decaying and cooling, which rank the opposite direction)",
     )
     p.add_argument("--limit", type=int, default=30, help="Maximum rows to show")
-    p.add_argument("--rates", action="store_true", help="Add stars-per-day columns for the fixed 1d, 7d and 30d windows")
-    p.add_argument("--complete", action="store_true", help="Only show repos whose star history covers the whole selected window")
+    p.add_argument(
+        "--rates",
+        action="store_true",
+        help="Add stars-per-day columns for the fixed 1d, 7d and 30d windows",
+    )
+    p.add_argument(
+        "--complete",
+        action="store_true",
+        help="Only show repos whose star history covers the whole selected window",
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+    p.add_argument(
+        "--feed-url",
+        action="store_true",
+        help="Print the /feeds/trends.xml Atom feed URL for these filters and exit "
+        "(pure URL construction: no database open, no network)",
+    )
     p.set_defaults(func=cmd_trends)
 
-    p = sub.add_parser("leaderboards", parents=[common], help="Show top-N most-gained repos per category, per period")
+    p = sub.add_parser(
+        "leaderboards",
+        parents=[common],
+        help="Show top-N most-gained repos per category, per period",
+    )
     p.add_argument(
-        "--periods", default="7d",
+        "--periods",
+        default="7d",
         help="Comma-separated ranking windows: today, 7d, 30d, 90d, 365d",
     )
     p.add_argument(
-        "--categories", default="languages",
+        "--categories",
+        default="languages",
         help="Board dimension: languages (group by language) or keywords (group by crawled keyword)",
     )
     p.add_argument("--top", type=int, default=10, help="Rows per board")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
     p.add_argument("--license", help="Filter by license name")
-    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument(
+        "--include-archived", action="store_true", help="Include archived repos"
+    )
     p.add_argument("--include-forks", action="store_true", help="Include forks")
-    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
-    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
-    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain for each period")
+    p.add_argument(
+        "--max-fork-ratio",
+        type=float,
+        help="Exclude repos whose forks/stars ratio exceeds this value",
+    )
+    p.add_argument(
+        "--active-within",
+        type=int,
+        help="Only include repos pushed to within this many days",
+    )
+    p.add_argument(
+        "--min-gain", type=int, default=0, help="Minimum star gain for each period"
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
     p.set_defaults(func=cmd_leaderboards)
 
-    p = sub.add_parser("keyword-rankings", parents=[common], help="Which crawled keyword gained the most, per period")
+    p = sub.add_parser(
+        "keyword-rankings",
+        parents=[common],
+        help="Which crawled keyword gained the most, per period",
+    )
     p.add_argument(
-        "--periods", default="7d,30d",
+        "--periods",
+        default="7d,30d",
         help="Comma-separated ranking windows: today, 7d, 30d, 90d, 365d",
     )
     p.add_argument("--top", type=int, default=12, help="Keywords per period")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
     p.add_argument("--license", help="Filter by license name")
-    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument(
+        "--include-archived", action="store_true", help="Include archived repos"
+    )
     p.add_argument("--include-forks", action="store_true", help="Include forks")
-    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
-    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
-    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain in each period")
+    p.add_argument(
+        "--max-fork-ratio",
+        type=float,
+        help="Exclude repos whose forks/stars ratio exceeds this value",
+    )
+    p.add_argument(
+        "--active-within",
+        type=int,
+        help="Only include repos pushed to within this many days",
+    )
+    p.add_argument(
+        "--min-gain", type=int, default=0, help="Minimum star gain in each period"
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
     p.set_defaults(func=cmd_keyword_rankings)
 
-    p = sub.add_parser("languages", parents=[common], help="Top mover per language, per window (matrix view)")
+    p = sub.add_parser(
+        "watch",
+        parents=[common],
+        help="Watch repos and print star-change digests",
+    )
+    watch_cmds = p.add_subparsers(
+        dest="watch_command",
+        required=True,
+        help="Watch subcommands: add, remove, list, digest",
+    )
+    # Each sub-subcommand carries ``common`` too, so ``--db`` keeps working
+    # before or after the whole command like every other subcommand's flags.
+    p_add = watch_cmds.add_parser(
+        "add", parents=[common], help="Watch a repo by full name or id"
+    )
+    p_add.add_argument("repo", help="Full name (owner/name) or numeric repo id")
+    p_add.add_argument("--note", help="Optional note stored with the watch")
+    p_remove = watch_cmds.add_parser(
+        "remove", parents=[common], help="Stop watching a repo"
+    )
+    p_remove.add_argument("repo", help="Full name (owner/name) or numeric repo id")
+    watch_cmds.add_parser("list", parents=[common], help="List watched repos")
+    p_digest = watch_cmds.add_parser(
+        "digest",
+        parents=[common],
+        help="Per-window star gains for every watched repo",
+    )
+    p_digest.add_argument(
+        "--json", action="store_true", help="Emit exactly the /watchlist export rows"
+    )
+    p_digest.add_argument(
+        "--reset",
+        action="store_true",
+        help="Re-baseline: report the ordinary 1/7/30-day windows this run, then count from today",
+    )
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser(
+        "languages",
+        parents=[common],
+        help="Top mover per language, per window (matrix view)",
+    )
     p.add_argument(
-        "--periods", default="today,7d,30d",
+        "--periods",
+        default="today,7d,30d",
         help="Comma-separated ranking windows: today, 7d, 30d, 90d, 365d",
     )
     p.add_argument("--top", type=int, default=1, help="Rows per language and period")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
     p.add_argument("--license", help="Filter by license name")
-    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument(
+        "--include-archived", action="store_true", help="Include archived repos"
+    )
     p.add_argument("--include-forks", action="store_true", help="Include forks")
-    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
-    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
-    p.add_argument("--min-gain", type=int, default=0, help="Minimum star gain in each period")
+    p.add_argument(
+        "--max-fork-ratio",
+        type=float,
+        help="Exclude repos whose forks/stars ratio exceeds this value",
+    )
+    p.add_argument(
+        "--active-within",
+        type=int,
+        help="Only include repos pushed to within this many days",
+    )
+    p.add_argument(
+        "--min-gain", type=int, default=0, help="Minimum star gain in each period"
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
     p.set_defaults(func=cmd_languages)
 
-    p = sub.add_parser("compare", parents=[common], help="Top gainers beside top decliners for one window")
-    p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window")
+    p = sub.add_parser(
+        "compare",
+        parents=[common],
+        help="Top gainers beside top decliners for one window",
+    )
+    p.add_argument(
+        "--window",
+        default="7d",
+        choices=["today", "7d", "30d", "90d", "365d"],
+        help="Ranking window",
+    )
     p.add_argument("--top", type=int, default=10, help="Rows per side")
     p.add_argument("--min-stars", type=int, default=50, help="Minimum stars")
     p.add_argument("--max-stars", type=int, help="Ceiling on repo stars")
     p.add_argument("--license", help="Filter by license name")
     p.add_argument("--keyword", help="Restrict ranking to a keyword slug")
-    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument(
+        "--include-archived", action="store_true", help="Include archived repos"
+    )
     p.add_argument("--include-forks", action="store_true", help="Include forks")
-    p.add_argument("--max-fork-ratio", type=float, help="Exclude repos whose forks/stars ratio exceeds this value")
-    p.add_argument("--active-within", type=int, help="Only include repos pushed to within this many days")
+    p.add_argument(
+        "--max-fork-ratio",
+        type=float,
+        help="Exclude repos whose forks/stars ratio exceeds this value",
+    )
+    p.add_argument(
+        "--active-within",
+        type=int,
+        help="Only include repos pushed to within this many days",
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON instead of tables")
     p.set_defaults(func=cmd_compare)
 
-    p = sub.add_parser("new", parents=[common], help="Repos created inside a window, ranked by stars")
-    p.add_argument("--window", default="30d", choices=["today", "7d", "30d", "90d", "365d"], help="How recently the repo was created")
+    p = sub.add_parser(
+        "new", parents=[common], help="Repos created inside a window, ranked by stars"
+    )
+    p.add_argument(
+        "--window",
+        default="30d",
+        choices=["today", "7d", "30d", "90d", "365d"],
+        help="How recently the repo was created",
+    )
     p.add_argument("--language", help="Limit to a GitHub language")
     p.add_argument("--min-stars", type=int, default=0, help="Minimum stars")
     p.add_argument("--license", help="Filter by license name")
-    p.add_argument("--include-archived", action="store_true", help="Include archived repos")
+    p.add_argument(
+        "--include-archived", action="store_true", help="Include archived repos"
+    )
     p.add_argument("--include-forks", action="store_true", help="Include forks")
     p.add_argument("--limit", type=int, default=20, help="Maximum rows to show")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p.set_defaults(func=cmd_new)
 
-    p = sub.add_parser("backfill", parents=[common], help="Backfill star history for indexed repos")
+    p = sub.add_parser(
+        "backfill", parents=[common], help="Backfill star history for indexed repos"
+    )
     p.add_argument("ids", nargs="*", help="Repo ids (default: candidates)")
-    p.add_argument("--weeks", type=int, default=53, help="Weeks of star history to backfill")
-    p.add_argument("--min-stars", type=int, default=50, help="Minimum stars for candidate repos")
+    p.add_argument(
+        "--weeks", type=int, default=53, help="Weeks of star history to backfill"
+    )
+    p.add_argument(
+        "--min-stars", type=int, default=50, help="Minimum stars for candidate repos"
+    )
     p.set_defaults(func=cmd_backfill)
 
     # ---- Hugging Face -------------------------------------------------
-    from .hf_rankings import BOARD_CATEGORY_KEYS, HF_COUNTERS, HF_KINDS, SORTS as HF_SORTS
+    from .hf_rankings import (
+        BOARD_CATEGORY_KEYS,
+        HF_COUNTERS,
+        HF_KINDS,
+        SORTS as HF_SORTS,
+    )
 
     def _hf_browse_parser(name: str, help_text: str):
         q = sub.add_parser(name, parents=[common], help=help_text)
-        q.add_argument("query", nargs="?", help="Free-text search over ids, authors and cards")
-        q.add_argument("--sort", choices=("downloads", "likes", "trendingScore", "createdAt", "lastModified"), default="likes", help="Live listing order (fetch mode only)")
-        q.add_argument("--asc", action="store_true", help="Ascending instead of descending order (fetch mode only)")
-        q.add_argument("--limit", type=int, default=30, help="How many repos to fetch or show")
-        q.add_argument("--full", action="store_true", help="Fetch the full listing body (fetch mode only)")
-        q.add_argument("--fetch", action="store_true", help="Query the HF Hub and store the results (online only)")
+        q.add_argument(
+            "query", nargs="?", help="Free-text search over ids, authors and cards"
+        )
+        q.add_argument(
+            "--sort",
+            choices=(
+                "downloads",
+                "likes",
+                "trendingScore",
+                "createdAt",
+                "lastModified",
+            ),
+            default="likes",
+            help="Live listing order (fetch mode only)",
+        )
+        q.add_argument(
+            "--asc",
+            action="store_true",
+            help="Ascending instead of descending order (fetch mode only)",
+        )
+        q.add_argument(
+            "--limit", type=int, default=30, help="How many repos to fetch or show"
+        )
+        q.add_argument(
+            "--full",
+            action="store_true",
+            help="Fetch the full listing body (fetch mode only)",
+        )
+        q.add_argument(
+            "--fetch",
+            action="store_true",
+            help="Query the HF Hub and store the results (online only)",
+        )
         # Ranking over the local index.
-        q.add_argument("--counter", choices=HF_COUNTERS, default="likes", help="Which counter to rank by")
-        q.add_argument("--window", choices=WINDOW_DAYS, default="7d", help="Growth window")
-        q.add_argument("--rank-sort", choices=HF_SORTS, default="most_gained", help="Local ranking order")
+        q.add_argument(
+            "--counter",
+            choices=HF_COUNTERS,
+            default="likes",
+            help="Which counter to rank by",
+        )
+        q.add_argument(
+            "--window", choices=WINDOW_DAYS, default="7d", help="Growth window"
+        )
+        q.add_argument(
+            "--rank-sort",
+            choices=HF_SORTS,
+            default="most_gained",
+            help="Local ranking order",
+        )
         q.add_argument("--pipeline-tag", help="Only this pipeline tag")
         q.add_argument("--library", help="Only this library")
         q.add_argument("--sdk", help="Only this Space SDK")
-        q.add_argument("--min-likes", type=int, default=0, help="Minimum current counter value")
+        q.add_argument(
+            "--min-likes", type=int, default=0, help="Minimum current counter value"
+        )
         q.add_argument("--keyword", help="Only repos crawled under this keyword slug")
-        q.add_argument("--min-gain", type=int, default=0, help="Drop rows below this window gain")
+        q.add_argument(
+            "--min-gain", type=int, default=0, help="Drop rows below this window gain"
+        )
         q.add_argument("--max-value", type=int, help="Ceiling for the breakout ranking")
-        q.add_argument("--complete", action="store_true", help="Only fully covered windows")
-        q.add_argument("--rates", action="store_true", help="Add per-day rate columns for the fixed 1d/7d/30d windows")
-        q.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+        q.add_argument(
+            "--complete", action="store_true", help="Only fully covered windows"
+        )
+        q.add_argument(
+            "--rates",
+            action="store_true",
+            help="Add per-day rate columns for the fixed 1d/7d/30d windows",
+        )
+        q.add_argument(
+            "--json", action="store_true", help="Emit JSON instead of a table"
+        )
         # One handler for all three: the command name decides the kind.
         q.set_defaults(func=cmd_hf_list)
         return q
@@ -1686,99 +2386,237 @@ def build_parser() -> argparse.ArgumentParser:
     _hf_browse_parser("hf-datasets", "Browse Hugging Face datasets")
     _hf_browse_parser("hf-spaces", "Browse Hugging Face spaces")
 
-    p = sub.add_parser("hf-fetch", parents=[common], help="Query the Hugging Face Hub and store what it returns")
-    p.add_argument("--kind", choices=tuple(HF_KINDS), default="model", help="Which repo kind to fetch")
-    p.add_argument("query", nargs="?", help="Free-text search over ids, authors and cards")
-    p.add_argument("--sort", choices=("downloads", "likes", "trendingScore", "createdAt", "lastModified"), default="likes", help="Listing order")
+    p = sub.add_parser(
+        "hf-fetch",
+        parents=[common],
+        help="Query the Hugging Face Hub and store what it returns",
+    )
+    p.add_argument(
+        "--kind",
+        choices=tuple(HF_KINDS),
+        default="model",
+        help="Which repo kind to fetch",
+    )
+    p.add_argument(
+        "query", nargs="?", help="Free-text search over ids, authors and cards"
+    )
+    p.add_argument(
+        "--sort",
+        choices=("downloads", "likes", "trendingScore", "createdAt", "lastModified"),
+        default="likes",
+        help="Listing order",
+    )
     p.add_argument("--asc", action="store_true", help="Ascending instead of descending")
     p.add_argument("--limit", type=int, default=30, help="How many repos to fetch")
     p.add_argument("--full", action="store_true", help="Fetch the full listing body")
     p.set_defaults(func=cmd_hf_fetch_generic)
 
-    p = sub.add_parser("hf-snapshot", parents=[common], help="Store today's Hugging Face counters")
+    p = sub.add_parser(
+        "hf-snapshot", parents=[common], help="Store today's Hugging Face counters"
+    )
     p.add_argument("ids", nargs="*", help="Repo ids (default: the indexed set)")
     p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only snapshot this kind")
-    p.add_argument("--limit", type=int, help="Cap how many repos are read (the anonymous budget is 500/5min)")
+    p.add_argument(
+        "--limit",
+        type=int,
+        help="Cap how many repos are read (the anonymous budget is 500/5min)",
+    )
     p.set_defaults(func=cmd_hf_snapshot)
 
-    p = sub.add_parser("hf-trends", parents=[common], help="Rank indexed Hugging Face repos by counter growth")
-    p.add_argument("--counter", choices=HF_COUNTERS, default="likes", help="Which counter to rank by")
+    p = sub.add_parser(
+        "hf-trends",
+        parents=[common],
+        help="Rank indexed Hugging Face repos by counter growth",
+    )
+    p.add_argument(
+        "--counter",
+        choices=HF_COUNTERS,
+        default="likes",
+        help="Which counter to rank by",
+    )
     p.add_argument("--window", choices=WINDOW_DAYS, default="7d", help="Growth window")
-    p.add_argument("--sort", choices=HF_SORTS, default="most_gained", help="Local ranking order")
+    p.add_argument(
+        "--sort", choices=HF_SORTS, default="most_gained", help="Local ranking order"
+    )
     p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only this kind")
     p.add_argument("--pipeline-tag", help="Only this pipeline tag")
     p.add_argument("--library", help="Only this library")
     p.add_argument("--sdk", help="Only this Space SDK")
-    p.add_argument("--min-likes", type=int, default=0, help="Minimum current counter value")
+    p.add_argument(
+        "--min-likes", type=int, default=0, help="Minimum current counter value"
+    )
     p.add_argument("--keyword", help="Only repos crawled under this keyword slug")
-    p.add_argument("--min-gain", type=int, default=0, help="Drop rows below this window gain")
+    p.add_argument(
+        "--min-gain", type=int, default=0, help="Drop rows below this window gain"
+    )
     p.add_argument("--max-value", type=int, help="Ceiling for the breakout ranking")
     p.add_argument("--complete", action="store_true", help="Only fully covered windows")
-    p.add_argument("--rates", action="store_true", help="Add per-day rate columns for the fixed 1d/7d/30d windows")
+    p.add_argument(
+        "--rates",
+        action="store_true",
+        help="Add per-day rate columns for the fixed 1d/7d/30d windows",
+    )
     p.add_argument("--limit", type=int, default=30, help="How many rows to show")
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p.set_defaults(func=cmd_hf_trends)
 
-    p = sub.add_parser("hf-boards", parents=[common], help="Top-N most-gained Hugging Face repos per category, per period")
-    p.add_argument("--counter", choices=HF_COUNTERS, default="likes", help="Which counter to rank by")
-    p.add_argument("--periods", default="7d", help="Comma-separated windows in days (today is 1)")
-    p.add_argument("--categories", choices=tuple(BOARD_CATEGORY_KEYS), default="pipeline_tags", help="How to group the boards")
+    p = sub.add_parser(
+        "hf-boards",
+        parents=[common],
+        help="Top-N most-gained Hugging Face repos per category, per period",
+    )
+    p.add_argument(
+        "--counter",
+        choices=HF_COUNTERS,
+        default="likes",
+        help="Which counter to rank by",
+    )
+    p.add_argument(
+        "--periods", default="7d", help="Comma-separated windows in days (today is 1)"
+    )
+    p.add_argument(
+        "--categories",
+        choices=tuple(BOARD_CATEGORY_KEYS),
+        default="pipeline_tags",
+        help="How to group the boards",
+    )
     p.add_argument("--top", type=int, default=10, help="Rows per board")
     p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only this kind")
     p.add_argument("--pipeline-tag", help="Only this pipeline tag")
     p.add_argument("--library", help="Only this library")
     p.add_argument("--sdk", help="Only this Space SDK")
-    p.add_argument("--min-likes", type=int, default=0, help="Minimum current counter value")
+    p.add_argument(
+        "--min-likes", type=int, default=0, help="Minimum current counter value"
+    )
     p.add_argument("--keyword", help="Only repos crawled under this keyword slug")
-    p.add_argument("--min-gain", type=int, default=0, help="Drop rows below this window gain")
+    p.add_argument(
+        "--min-gain", type=int, default=0, help="Drop rows below this window gain"
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p.set_defaults(func=cmd_hf_boards)
 
-    p = sub.add_parser("hf-links", parents=[common], help="Link indexed Hugging Face repos to their GitHub repository from the card")
+    p = sub.add_parser(
+        "hf-links",
+        parents=[common],
+        help="Link indexed Hugging Face repos to their GitHub repository from the card",
+    )
     p.add_argument("ids", nargs="*", help="Repo ids (default: the indexed set)")
     p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only link this kind")
     p.add_argument("--limit", type=int, help="Cap how many cards are read")
     p.set_defaults(func=cmd_hf_links)
 
-    p = sub.add_parser("snapshot", parents=[common], help="Take today's star snapshots via GraphQL")
+    p = sub.add_parser(
+        "snapshot", parents=[common], help="Take today's star snapshots via GraphQL"
+    )
     p.add_argument("ids", nargs="*", help="Repo ids (default: all indexed repos)")
     p.set_defaults(func=cmd_snapshot)
 
-    p = sub.add_parser("extract", parents=[common], help="Extract install commands and hardware requirements")
+    p = sub.add_parser(
+        "extract",
+        parents=[common],
+        help="Extract install commands and hardware requirements",
+    )
     p.add_argument("--limit", type=int, default=100, help="Maximum repos to process")
-    p.add_argument("--min-stars", type=int, default=0, help="Minimum stars for candidate repos")
+    p.add_argument(
+        "--min-stars", type=int, default=0, help="Minimum stars for candidate repos"
+    )
     p.add_argument("--language", help="Limit to a GitHub language")
-    p.add_argument("--force", action="store_true", help="Re-extract even unchanged READMEs")
-    p.add_argument("--fetch-missing", action="store_true", help="Fetch READMEs that are not in the DB")
-    p.add_argument("--manifests", action="store_true", help="Also fetch requirements/pyproject/Dockerfile hints")
-    p.add_argument("--use-llm", action="store_true", help="Run the optional LLM extraction pass")
+    p.add_argument(
+        "--force", action="store_true", help="Re-extract even unchanged READMEs"
+    )
+    p.add_argument(
+        "--fetch-missing",
+        action="store_true",
+        help="Fetch READMEs that are not in the DB",
+    )
+    p.add_argument(
+        "--manifests",
+        action="store_true",
+        help="Also fetch requirements/pyproject/Dockerfile hints",
+    )
+    p.add_argument(
+        "--use-llm", action="store_true", help="Run the optional LLM extraction pass"
+    )
     p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("export", parents=[common], help="Export CSV or Markdown")
-    p.add_argument("--format", default="csv", choices=["csv", "md", "markdown"], help="Output format")
+    p.add_argument(
+        "--format",
+        default="csv",
+        choices=["csv", "md", "markdown"],
+        help="Output format",
+    )
     p.add_argument("--output", help="Write to this file instead of stdout")
     p.add_argument("--language", help="Limit to a GitHub language")
     p.add_argument("--min-stars", type=int, default=0, help="Minimum stars")
     p.add_argument("--limit", type=int, default=1000, help="Maximum rows to export")
-    p.add_argument("--trends", action="store_true", help="Export the trend ranking instead of the repo index")
-    p.add_argument("--window", default="7d", choices=["today", "7d", "30d", "90d", "365d"], help="Ranking window for trend exports")
-    p.add_argument("--sort", default="most_gained", choices=list(SORTS), help="Ranking strategy for trend exports")
-    p.add_argument("--max-stars", type=int, help="Ceiling on repo stars for trend exports")
+    p.add_argument(
+        "--trends",
+        action="store_true",
+        help="Export the trend ranking instead of the repo index",
+    )
+    p.add_argument(
+        "--window",
+        default="7d",
+        choices=["today", "7d", "30d", "90d", "365d"],
+        help="Ranking window for trend exports",
+    )
+    p.add_argument(
+        "--sort",
+        default="most_gained",
+        choices=list(SORTS),
+        help="Ranking strategy for trend exports",
+    )
+    p.add_argument(
+        "--max-stars", type=int, help="Ceiling on repo stars for trend exports"
+    )
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("serve", parents=[common], help="Run the local web UI")
     p.add_argument("--host", default="127.0.0.1", help="Bind address")
     p.add_argument("--port", type=int, default=8000, help="Bind port")
-    p.add_argument("--reload", action="store_true", help="Auto-reload on source changes (development only)")
+    p.add_argument(
+        "--reload",
+        action="store_true",
+        help="Auto-reload on source changes (development only)",
+    )
     p.set_defaults(func=cmd_serve)
 
+    p = sub.add_parser(
+        "cache-clear",
+        parents=[common],
+        help="Drop cached web views (Phase 22 view cache)",
+    )
+    p.add_argument(
+        "--all", action="store_true", help="Clear every cached view (default)"
+    )
+    p.add_argument(
+        "--view",
+        metavar="VIEW",
+        help="Clear one view class (one of: " + ", ".join(CACHE_VIEWS) + ")",
+    )
+    p.set_defaults(func=cmd_cache_clear)
+
     p = sub.add_parser("schedule", parents=[common], help="Print scheduler snippets")
-    p.add_argument("--format", default="cron", choices=["cron", "systemd", "github-actions"], help="Snippet format")
-    p.add_argument("--root", default=".", help="Installed project path on the target host")
-    p.add_argument("--python", default="python", help="Python executable on the target host")
+    p.add_argument(
+        "--format",
+        default="cron",
+        choices=["cron", "systemd", "github-actions"],
+        help="Snippet format",
+    )
+    p.add_argument(
+        "--root", default=".", help="Installed project path on the target host"
+    )
+    p.add_argument(
+        "--python", default="python", help="Python executable on the target host"
+    )
     p.set_defaults(func=cmd_schedule)
 
-    p = sub.add_parser("hints", parents=[common], help="Discover hint repos from OSS Insight and GitHub Trending")
+    p = sub.add_parser(
+        "hints",
+        parents=[common],
+        help="Discover hint repos from OSS Insight and GitHub Trending",
+    )
     p.add_argument("--language", help="Limit Trending to a GitHub language")
     p.add_argument(
         "--period",
@@ -1786,7 +2624,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("past_24_hours", "past_week", "past_month", "past_3_months"),
         help="Trending period",
     )
-    p.add_argument("--source", default="all", choices=("all", "oss", "trending"), help="Hint source")
+    p.add_argument(
+        "--source",
+        default="all",
+        choices=("all", "oss", "trending"),
+        help="Hint source",
+    )
     p.set_defaults(func=cmd_hints)
 
     p = sub.add_parser("rate-limit", parents=[common], help="Show GitHub rate limits")

@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Trends · GitHub-Tool{% endblock %}
+{% block head %}
+<link rel="alternate" type="application/atom+xml" title="Trending repos ({{ window_key }})" href="{{ feed_url }}">
+{% endblock %}
 {% block content %}
 <h1>Trend engine</h1>
 <p class="muted">Star gains come from GitHub's star-history endpoint, with your own daily snapshots as fallback.</p>
@@ -69,6 +72,7 @@
 <div class="toolbar spread">
   <div><strong>{{ rows|length }}</strong> repos · gain over {{ window }} day{% if window != 1 %}s{% endif %}{% if complete_only %} <span class="muted">· only complete data</span>{% endif %}{% if rates %} <span class="muted">· rates: fixed 1d / 7d / 30d windows</span>{% endif %}</div>
   <div class="buttons">
+    <a class="button small" href="{{ feed_url }}" title="Atom feed for these filters — paste the URL into any feed reader">Feed</a>
     <a class="button small" href="{{ export_csv }}">CSV</a>
     <a class="button small" href="{{ export_md }}">Markdown</a>
     <a class="button small" href="{{ export_json }}">JSON</a>
@@ -79,7 +83,7 @@
 <div class="table-scroll">
 <table>
   <thead>
-    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th><th scope="col">Accel.</th><th scope="col" title="Percentile of this repo inside its own language for the applied sort, 100 = top">Lang. %</th>{% if rates %}<th scope="col" title="Stars per day over the last day">+/day (1d)</th><th scope="col" title="Stars per day over the last 7 days">+/week (7d)</th><th scope="col" title="Stars per day over the last 30 days">+/month (30d)</th>{% endif %}<th scope="col"></th></tr>
+    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Language</th><th scope="col">Stars</th><th scope="col">Gain</th><th scope="col">Relative</th><th scope="col">Accel.</th><th scope="col" title="Percentile of this repo inside its own language for the applied sort, 100 = top">Lang. %</th>{% if rates %}<th scope="col" title="Stars per day over the last day">+/day (1d)</th><th scope="col" title="Stars per day over the last 7 days">+/week (7d)</th><th scope="col" title="Stars per day over the last 30 days">+/month (30d)</th>{% endif %}<th scope="col"></th><th scope="col"></th></tr>
   </thead>
   <tbody>
     {% for r in rows %}
@@ -95,6 +99,21 @@
       <td class="num">{% if r.language_percentile is not none %}{{ "%.0f"|format(r.language_percentile) }}{% else %}—{% endif %}</td>
       {% if rates %}<td class="num">{{ r.velocity_for(1)|signed(2) }}</td><td class="num">{{ r.velocity_for(7)|signed(2) }}</td><td class="num">{{ r.velocity_for(30)|signed(2) }}</td>{% endif %}
       <td>{% if r.is_new %}<span class="badge">new</span>{% endif %}</td>
+      <td>
+        {% if r.repo.id in watched %}
+        <form method="post" action="/unwatch" class="inline">
+          <input type="hidden" name="repo" value="{{ r.repo.full_name }}">
+          <input type="hidden" name="back" value="/trends">
+          <button class="button small" type="submit" title="Remove from the watchlist">Unwatch</button>
+        </form>
+        {% else %}
+        <form method="post" action="/watch" class="inline">
+          <input type="hidden" name="repo" value="{{ r.repo.full_name }}">
+          <input type="hidden" name="back" value="/trends">
+          <button class="button small" type="submit" title="Add to the watchlist; star gains show on /watchlist">Watch</button>
+        </form>
+        {% endif %}
+      </td>
     </tr>
     {% endfor %}
   </tbody>

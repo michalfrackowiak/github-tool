@@ -21,7 +21,9 @@ from github_tool.models import HFTrendRow, HFRepo
 TODAY = date(2026, 11, 24)
 
 
-def make_repo(repo_id: str, *, kind: str = "model", likes: int = 100, **kwargs) -> HFRepo:
+def make_repo(
+    repo_id: str, *, kind: str = "model", likes: int = 100, **kwargs
+) -> HFRepo:
     defaults = dict(
         author="acme",
         likes=likes,
@@ -36,7 +38,9 @@ def make_repo(repo_id: str, *, kind: str = "model", likes: int = 100, **kwargs) 
     return HFRepo(repo_id=repo_id, kind=kind, **defaults)
 
 
-def seed(db, repo: HFRepo, series: dict[str, dict[int, int]] | None = None, *, keyword=None):
+def seed(
+    db, repo: HFRepo, series: dict[str, dict[int, int]] | None = None, *, keyword=None
+):
     """Store a repo plus per-counter *daily gains*, as the cumulative values the
     Hub would report on each day.
 
@@ -55,7 +59,11 @@ def seed(db, repo: HFRepo, series: dict[str, dict[int, int]] | None = None, *, k
         for offset in range(max(gains) + 1 if gains else 0):
             before = sum(gains.get(day, 0) for day in range(offset))
             db.save_hf_daily(
-                repo.repo_id, repo.kind, counter, TODAY - timedelta(days=offset), base - before
+                repo.repo_id,
+                repo.kind,
+                counter,
+                TODAY - timedelta(days=offset),
+                base - before,
             )
 
 
@@ -196,7 +204,9 @@ def test_the_decaying_sort_only_ranks_real_losses(db):
     assert rows[0].gain("likes", 7) == -35
     # The default min_gain floor of 0 is exempt for the momentum ranking.
     assert hf_trends(db, counter="likes", window=7, sort="decaying", today=TODAY)
-    assert hf_trends(db, counter="likes", window=7, sort="decaying", min_gain=0, today=TODAY)
+    assert hf_trends(
+        db, counter="likes", window=7, sort="decaying", min_gain=0, today=TODAY
+    )
 
 
 def test_breakout_ranks_relative_growth_below_a_ceiling(db):
@@ -282,9 +292,14 @@ def test_boards_group_by_pipeline_tag_and_rank_per_period(db):
         {"likes": daily(5, 7)},
     )
 
-    boards = hf_boards(db, counter="likes", periods=(7,), category="pipeline_tag", top=1, today=TODAY)
+    boards = hf_boards(
+        db, counter="likes", periods=(7,), category="pipeline_tag", top=1, today=TODAY
+    )
     # Equal pools, so the boards come back ordered by name.
-    assert [board["category"] for board in boards] == ["text-classification", "text-generation"]
+    assert [board["category"] for board in boards] == [
+        "text-classification",
+        "text-generation",
+    ]
     tg = boards[1]
     assert tg["pool"] == 1
     assert tg["entries"][0][1].repo.repo_id == "acme/tg"
@@ -294,21 +309,32 @@ def test_boards_group_by_pipeline_tag_and_rank_per_period(db):
 
 def test_boards_group_by_library_sdk_and_kind(db):
     db.upsert_hf_repo(make_repo("acme/m", library_name="peft"))
-    db.upsert_hf_repo(make_repo("acme/d", kind="dataset", pipeline_tag=None, library_name="datasets"))
-    db.upsert_hf_repo(make_repo("acme/s", kind="space", sdk="gradio", pipeline_tag=None))
+    db.upsert_hf_repo(
+        make_repo("acme/d", kind="dataset", pipeline_tag=None, library_name="datasets")
+    )
+    db.upsert_hf_repo(
+        make_repo("acme/s", kind="space", sdk="gradio", pipeline_tag=None)
+    )
 
-    assert [b["category"] for b in hf_boards(db, periods=(1,), category="library", today=TODAY)] == [
+    assert [
+        b["category"]
+        for b in hf_boards(db, periods=(1,), category="library", today=TODAY)
+    ] == [
         "datasets",
         "peft",
         "transformers",
     ]
-    assert [b["category"] for b in hf_boards(db, periods=(1,), category="sdk", today=TODAY)] == [
+    assert [
+        b["category"] for b in hf_boards(db, periods=(1,), category="sdk", today=TODAY)
+    ] == [
         "(none)",
         "gradio",
     ]
     # Boards are ordered by pool then name, so an unlabelled repo is still a
     # position rather than a dropped row.
-    assert [b["category"] for b in hf_boards(db, periods=(1,), category="kind", today=TODAY)] == [
+    assert [
+        b["category"] for b in hf_boards(db, periods=(1,), category="kind", today=TODAY)
+    ] == [
         "dataset",
         "model",
         "space",
@@ -339,20 +365,33 @@ def test_boards_cap_entries_after_ranking(db):
             make_repo(f"acme/b{index}", pipeline_tag="text-generation"),
             {"likes": daily(10 * (index + 1), 7)},
         )
-    boards = hf_boards(db, counter="likes", periods=(7,), category="pipeline_tag", top=2, today=TODAY)
+    boards = hf_boards(
+        db, counter="likes", periods=(7,), category="pipeline_tag", top=2, today=TODAY
+    )
     assert len(boards) == 1
     assert len(boards[0]["entries"]) == 2
     assert boards[0]["pool"] == 3
     # Ranked by 7-day gain, not by the pool's like counts.
-    assert [row.repo.repo_id for _rank, row in boards[0]["entries"]] == ["acme/b2", "acme/b1"]
+    assert [row.repo.repo_id for _rank, row in boards[0]["entries"]] == [
+        "acme/b2",
+        "acme/b1",
+    ]
 
 
 def test_boards_honour_min_gain(db):
     seed(db, make_repo("acme/flat"), {"likes": daily(0, 7)})
-    boards = hf_boards(db, counter="likes", periods=(7,), category="pipeline_tag", top=5, today=TODAY)
+    boards = hf_boards(
+        db, counter="likes", periods=(7,), category="pipeline_tag", top=5, today=TODAY
+    )
     assert boards[0]["entries"]
     empty = hf_boards(
-        db, counter="likes", periods=(7,), category="pipeline_tag", top=5, min_gain=1, today=TODAY
+        db,
+        counter="likes",
+        periods=(7,),
+        category="pipeline_tag",
+        top=5,
+        min_gain=1,
+        today=TODAY,
     )
     assert empty[0]["entries"] == []
 

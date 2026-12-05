@@ -363,7 +363,8 @@ renders over the DB those checks wrote.
 Three defects were found by this live pass and fixed before the round was
 proposed:
 
-1. epo_detail sent expand[]=downloads for every kind, so **every Space
+1. 
+epo_detail sent expand[]=downloads for every kind, so **every Space
    snapshot failed** with HTTP 400 naming the options the Hub accepts. The
    expand list is now built per kind.
 2. The per-kind counter set excluded 	rending_score for Spaces. Verified live
@@ -494,3 +495,106 @@ repos / +64,740 · LLM 6,827 / +50,183 · MCP 5,335 / +44,259 · RAG 1,333 /
 +10,865 · Embeddings 405 / +1,371, best mover `stablyai/orca`. `star_daily`
 row count is unchanged at 163,816 — a crawl upserts repos and keyword
 membership, not star history; windows keep coming from snapshots/backfill.
+## Phase 19 — repo watchlist with star-change digests (run 2026-12-06, offline)
+
+Watchlist tables and state were validated offline against a seeded temporary
+SQLite database (500 repos, 30 days of `star_daily` rows each, snapshots on
+every other repo) through the real CLI (`python -m github_tool … --offline`)
+and the real app served to FastAPI's `TestClient`. All times below are
+wall-clock on the development machine and include Python start-up for the CLI
+rows:
+
+| Check | Result | Time |
+|---|---|---|
+| `watch add <indexed repo>` | `Watching acme/repo0.`; second add reports "Already watching; note updated" | ~630 ms |
+| `watch add` an unindexed name | exit 1, "not in the local index" — never a silent watch | ~630 ms |
+| `watch list` (20 watched) | table of names, stars, notes, watched-since | ~605 ms |
+| `watch digest` (20 watched) | one row per repo, +1d/+7d/+30d and a complete/stale Data column | ~610 ms |
+| `watch digest --json` (20 watched) | 20 rows, keys exactly the export columns | ~2.5 s |
+| `watch digest --reset` | re-baselines: full 1/7/30-day windows this run, baseline=today after | ~1.3 s |
+| `/watchlist` page (500-repo index, 20 watched) | HTTP 200, gains + state line + Run digest/Reset buttons | ~180 ms |
+| `/export.csv?view=watchlist` | HTTP 200, 12 columns matching `WATCHLIST_COLUMNS` | ~23 ms |
+| `/export.md?view=watchlist` | HTTP 200, "Watchlist digest" title | ~22 ms |
+| `/export.json?view=watchlist` | HTTP 200, rows byte-identical to `watch digest --json` (pinned by test) | ~23 ms |
+
+Behaviour checks, each with a regression test in the suite:
+
+- Consecutive digests report only new gains: after a digest, the stored
+  baseline makes the next one clamp every window at that date (+15 in the
+  7-day column where the full window showed +35), and a same-day re-digest
+  reports an honest, complete +0 rather than a stale flag.
+- A repo whose star history lags is flagged `stale` with the observed change
+  across the days stored; it is never shown as a complete zero. A snapshot
+  that brackets a window within two days counts as complete, matching
+  `db.snapshot_gain`'s rule.
+- `watch digest --json` and `/export.json?view=watchlist` emit the same rows
+  in the same order (`tests/test_cli.py::test_watch_digest_json_matches_the_web_export`,
+  the Phase 17 parity pattern). The export never mutates the baseline; the
+  CLI digest advances it after printing.
+- Watch/unwatch round-trips from the repo detail page, Trends rows and Search
+  rows, each bouncing back to where the click came from; the watch row dies
+  with its repo (FK cascade).
+- An unparseable `?baseline=` on the page or its exports 400s with the valid
+  format, never a silently different digest.
+
+Suite after Phase 19: **620 tests pass, 0 skipped/xfailed**; `ruff format .`
+and `ruff check .` clean; `python -m mypy` clean (config/models/trends/db).
+
+## Phase 20 — RSS/Atom feeds for trends (run 2026-12-06, offline)
+
+The feed was validated offline against a seeded temporary SQLite database
+(500 repos, 30 days of `star_daily` rows each, snapshots on every other repo)
+through the real app served to FastAPI's `TestClient`, and the CLI
+`--feed-url` path through the real `python -m github_tool` entry point. All
+times below are wall-clock on the development machine and include Python
+start-up for the CLI rows:
+
+| Check | Result | Time |
+|---|---|---|
+| `GET /feeds/trends.xml?window=7d` (500-repo index) | HTTP 200, `application/atom+xml`, parses with `xml.etree`, `<link rel="self">` echoes the query | ~213 ms |
+| `GET /feeds/trends.xml?window=30d&keyword=rag&language=Python` | HTTP 200, filters applied, self link carries all of them | ~105 ms |
+| `/trends?window=7d` (same index, for comparison) | HTTP 200, HTML page with the Feed button | ~155 ms |
+| `trends --feed-url --window 7d --sort hot_new --keyword rag … --offline` | prints `/feeds/trends.xml?window=7d&sort=hot_new&min_stars=10&keyword=rag&limit=25`, exit 0; the database file is never created — pure URL construction | ~500 ms |
+
+Behaviour checks, each with a regression test in the suite:
+
+- Well-formed XML: `xml.etree.ElementTree.fromstring` parses it, the root is
+  `{http://www.w3.org/2005/Atom}feed`, and the content type is
+  `application/atom+xml`.
+- Stable IDs: entry IDs are `urn:github-tool:trends:{window}:{repo HTML URL}`
+  and two identical renders are byte-identical — `updated` comes from the
+  snapshot data (the `latest_snapshot_by_id` out-param of the one bulk read
+  the ranking already makes), never from render time.
+- The ordering follows the window: a seeded 1d-only mover leads the `today`
+  feed while a larger older mover leads the `30d` feed.
+- Offline mode: with `GITHUB_TOOL_OFFLINE` / `settings.offline` on and an
+  exploding client wired in, the feed still serves from the local index.
+- Refusal parity: an unknown `window`, `sort`, or `keyword` on the feed
+  returns the same 400 body the page returns for the same value — never a
+  silently coerced ranking. This is stricter than the export paths, which
+  drop unrecognised values because the page only ever links valid ones.
+- Autodiscovery: `/trends` and the home page carry
+  `<link rel="alternate" type="application/atom+xml">` reflecting the current
+  filters, and `/trends` shows a visible "Feed" button next to the export
+  buttons. The CLI's `--feed-url` output is byte-equal to the page's link
+  because both go through the same `feeds.TrendFilters`.
+
+Suite after Phase 20: **629 tests pass, 0 skipped/xfailed**; `ruff format .`
+and `ruff check .` clean; `python -m mypy` clean (config/models/trends/db).
+
+## Phase 21 — review rounds and final state
+
+Two independent reviewer rounds over the Phase 18–20 diff: round 1 found 10 issues (3 blocking), all fixed with regression tests; round 2 verified nine fixes, found one remaining blocker (the backslash open-redirect bypass in `_safe_back`) and four recommendations, all fixed. Suite after round 2: **638 tests pass, 0 skipped/xfailed**; `ruff format .` and `ruff check .` clean; `python -m mypy` clean; full details in `docs/review-fixes.md`.
+
+## Phase 22 — view cache, prewarm, ETags
+
+Before/after measured against the live 36k-repo index in offline mode
+(`scripts/benchmark_views.py`; full tables in `docs/performance.md`):
+before, every click recomputed the trend engine (6.7–15.5 s per view);
+after, a warm repeat click renders in **45–77 ms** and a repeat request with
+a warm ETag is answered `304` with no body. A completed crawl with unchanged
+data keeps its cache hits (fingerprint-precise invalidation); any real data
+write (crawl, hf-snapshot, CLI insert) recomputes on the next click, and the
+crawler clears the table explicitly on completion. Suite after Phase 22:
+**654 tests pass, 0 skipped/xfailed**; `ruff format .`/`ruff check .` clean;
+`python -m mypy` clean.

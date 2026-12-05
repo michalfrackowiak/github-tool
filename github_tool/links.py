@@ -202,6 +202,8 @@ def generate_links_for_term(
     return generate_links(keyword, language, window, today)
 
 
-def web_search_links(keyword: str, language: str | None = None, window: str = "30d") -> dict[str, str]:
+def web_search_links(
+    keyword: str, language: str | None = None, window: str = "30d"
+) -> dict[str, str]:
     """Convenience mapping for templates."""
     return {view.id: view.url for view in generate_links(keyword, language, window)}

@@ -33,7 +33,11 @@ def _seed(db) -> None:
         # windows are all covered and only 90/365 are partial.
         for offset in range(45):
             db.save_hf_daily(
-                repo_id, "model", "likes", today - timedelta(days=offset), per_day * (45 - offset)
+                repo_id,
+                "model",
+                "likes",
+                today - timedelta(days=offset),
+                per_day * (45 - offset),
             )
 
 
@@ -67,7 +71,9 @@ def test_hf_index_without_snapshots_says_so(settings, db, make_repo):
     """Indexed repos but no counter history: no window can be complete."""
     from github_tool.models import HFRepo
 
-    db.upsert_hf_repo(HFRepo(repo_id="acme/nodata", kind="model", author="acme", likes=10))
+    db.upsert_hf_repo(
+        HFRepo(repo_id="acme/nodata", kind="model", author="acme", likes=10)
+    )
     client = TestClient(create_app(settings, db, client=None))
 
     page = client.get("/hf")
@@ -134,7 +140,9 @@ def test_hf_trends_refuses_an_unknown_sort(hf):
 
 def test_hf_export_matches_the_page_rows(hf):
     page = hf.get("/hf/trends?window=7d&counter=likes&limit=10")
-    payload = hf.get("/export.json?hf=1&view=trends&window=7d&counter=likes&limit=10").json()
+    payload = hf.get(
+        "/export.json?hf=1&view=trends&window=7d&counter=likes&limit=10"
+    ).json()
 
     assert page.status_code == 200
     names = [row["repo_id"] for row in payload["rows"]]
@@ -149,7 +157,9 @@ def test_hf_export_refuses_an_unknown_window_like_its_page(hf):
 
 
 def test_hf_export_carries_only_params_the_export_implements(hf):
-    page = hf.get("/hf/trends?window=7d&counter=likes&rates=1&complete=1&sort=most_gained&limit=10")
+    page = hf.get(
+        "/hf/trends?window=7d&counter=likes&rates=1&complete=1&sort=most_gained&limit=10"
+    )
     import re
 
     hrefs = [
@@ -158,9 +168,22 @@ def test_hf_export_carries_only_params_the_export_implements(hf):
     ]
     assert hrefs, "export buttons must stay linked"
     implemented = {
-        "hf", "view", "window", "counter", "sort", "kind", "pipeline_tag",
-        "library", "sdk", "min_likes", "min_gain", "max_value", "limit",
-        "rates", "complete", "keyword",
+        "hf",
+        "view",
+        "window",
+        "counter",
+        "sort",
+        "kind",
+        "pipeline_tag",
+        "library",
+        "sdk",
+        "min_likes",
+        "min_gain",
+        "max_value",
+        "limit",
+        "rates",
+        "complete",
+        "keyword",
     }
     for href in hrefs:
         params = [part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")]
@@ -193,7 +216,9 @@ def test_hf_boards_refuses_an_unknown_category(hf):
 
 def test_hf_boards_export_matches_the_page_rows(hf):
     hf.get("/hf/boards?periods=7d&categories=pipeline_tags&top=3")
-    payload = hf.get("/export.json?hf=1&view=boards&periods=7d&categories=pipeline_tags&top=3").json()
+    payload = hf.get(
+        "/export.json?hf=1&view=boards&periods=7d&categories=pipeline_tags&top=3"
+    ).json()
 
     rows = payload["rows"]
     assert rows

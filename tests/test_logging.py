@@ -16,7 +16,10 @@ def _clear_tool_handlers() -> None:
 
 
 def test_redact_removes_explicit_token():
-    assert tool_logging.redact("using token abc123def456 here", "abc123def456") == "using token *** here"
+    assert (
+        tool_logging.redact("using token abc123def456 here", "abc123def456")
+        == "using token *** here"
+    )
 
 
 def test_redact_removes_authorization_bearer_values():
@@ -53,7 +56,9 @@ def test_configure_logging_is_idempotent():
     try:
         tool_logging.configure_logging(level="DEBUG", token="tok-123")
         tool_logging.configure_logging(level="WARNING", token="tok-123")
-        handlers = [h for h in logging.getLogger().handlers if getattr(h, "_github_tool", False)]
+        handlers = [
+            h for h in logging.getLogger().handlers if getattr(h, "_github_tool", False)
+        ]
         assert len(handlers) == 1
         assert isinstance(handlers[0].filters[0], tool_logging.RedactFilter)
     finally:

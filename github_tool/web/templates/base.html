@@ -15,6 +15,7 @@
       <a href="/" class="{% if nav == 'home' %}active{% endif %}"{% if nav == 'home' %} aria-current="page"{% endif %}>Discover</a>
       <a href="/keywords" class="{% if nav == 'keywords' %}active{% endif %}"{% if nav == 'keywords' %} aria-current="page"{% endif %}>Keywords</a>
       <a href="/trends" class="{% if nav == 'trends' %}active{% endif %}"{% if nav == 'trends' %} aria-current="page"{% endif %}>Trends</a>
+      <a href="/watchlist" class="{% if nav == 'watchlist' %}active{% endif %}"{% if nav == 'watchlist' %} aria-current="page"{% endif %}>Watchlist</a>
       <a href="/leaderboards" class="{% if nav == 'leaderboards' %}active{% endif %}"{% if nav == 'leaderboards' %} aria-current="page"{% endif %}>Boards</a>
       <a href="/hf" class="{% if nav == 'hf' %}active{% endif %}"{% if nav == 'hf' %} aria-current="page"{% endif %}>HF</a>
       <a href="/views/languages" class="{% if nav == 'views' %}active{% endif %}"{% if nav == 'views' %} aria-current="page"{% endif %}>Views</a>
@@ -33,6 +34,7 @@
   <footer>
     <span>Local-first GitHub discovery. API-first, no bulk scraping.</span>
     <span>Star windows come from GitHub's star-history endpoint plus your own snapshots.</span>
+    <!-- view-cache-stamp -->
   </footer>
   <script>
     /* The one owner of every copy affordance: any element carrying

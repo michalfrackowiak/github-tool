@@ -35,8 +35,14 @@ def make_hf_repo(repo_id="acme/widget", kind="model", **kwargs) -> HFRepo:
 @pytest.mark.parametrize(
     "value,expected",
     [
-        ("https://github.com/Stability-AI/generative-models", "Stability-AI/generative-models"),
-        ("http://www.github.com/Stability-AI/generative-models/", "Stability-AI/generative-models"),
+        (
+            "https://github.com/Stability-AI/generative-models",
+            "Stability-AI/generative-models",
+        ),
+        (
+            "http://www.github.com/Stability-AI/generative-models/",
+            "Stability-AI/generative-models",
+        ),
         ("github.com/Stability-AI/generative-models", "Stability-AI/generative-models"),
         ("https://github.com/o/r.git", "o/r"),
         (
@@ -86,7 +92,9 @@ def test_an_html_anchor_is_a_match():
 
 
 def test_a_bare_url_is_a_match():
-    card = "# Demo\n\nImplementation: https://github.com/Stability-AI/generative-models\n"
+    card = (
+        "# Demo\n\nImplementation: https://github.com/Stability-AI/generative-models\n"
+    )
     assert parse_github_repo(card).source == "bare url"
 
 
@@ -152,8 +160,13 @@ def test_link_repo_from_card_stores_the_declared_repo(db):
 
     link = link_repo_from_card(db, Client(), repo)
     assert link.github_full_name == "Stability-AI/generative-models"
-    assert db.get_hf_repo(repo.repo_id).github_full_name == "Stability-AI/generative-models"
-    assert [r.repo_id for r in db.hf_repos_for_github("Stability-AI/generative-models")] == [repo.repo_id]
+    assert (
+        db.get_hf_repo(repo.repo_id).github_full_name
+        == "Stability-AI/generative-models"
+    )
+    assert [
+        r.repo_id for r in db.hf_repos_for_github("Stability-AI/generative-models")
+    ] == [repo.repo_id]
 
 
 def test_no_link_is_stored_when_the_card_names_none(db):
@@ -191,11 +204,14 @@ def test_a_name_similarity_is_never_promoted_to_a_link(db):
             stars=42000,
         )
     )
+
     class Client:
         def model_card(self, repo_id):
             return "# latent diffusion\nNo code link here.\n"
 
-    link = link_repo_from_card(db, Client(), db.get_hf_repo("generative-models/latent-diffusion"))
+    link = link_repo_from_card(
+        db, Client(), db.get_hf_repo("generative-models/latent-diffusion")
+    )
     assert link is None
     assert db.hf_repos_for_github("Stability-AI/generative-models") == []
     # ...and the reverse lookup finds nothing to show on the GitHub page.

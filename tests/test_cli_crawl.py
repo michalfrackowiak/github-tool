@@ -34,11 +34,24 @@ def test_crawl_dry_run_prints_the_steered_queries_and_makes_no_request(
         raise AssertionError("a dry run must not open an API client")
 
     monkeypatch.setattr("github_tool.cli._client", no_client)
-    code = main([
-        "crawl", "--profile", "ai", "--db", str(tmp_path / "dry.db"),
-        "--dry-run", "--order-by", "updated", "--pushed-after", "2026-09-01",
-        "--min-stars", "100", "--license", "mit",
-    ])
+    code = main(
+        [
+            "crawl",
+            "--profile",
+            "ai",
+            "--db",
+            str(tmp_path / "dry.db"),
+            "--dry-run",
+            "--order-by",
+            "updated",
+            "--pushed-after",
+            "2026-09-01",
+            "--min-stars",
+            "100",
+            "--license",
+            "mit",
+        ]
+    )
     out = capsys.readouterr().out
     assert code == 0
     assert "no count, search or readme request was made" in out.lower()
@@ -60,10 +73,21 @@ def test_crawl_plan_only_shows_the_steering_and_the_slice_cap(
         raise AssertionError("a plan-only run must not open an API client")
 
     monkeypatch.setattr("github_tool.cli._client", no_client)
-    code = main([
-        "crawl", "--profile", "ai", "--db", str(tmp_path / "plan.db"),
-        "--plan-only", "--max-stars", "20000", "--exclude-archived", "--slice-cap", "3",
-    ])
+    code = main(
+        [
+            "crawl",
+            "--profile",
+            "ai",
+            "--db",
+            str(tmp_path / "plan.db"),
+            "--plan-only",
+            "--max-stars",
+            "20000",
+            "--exclude-archived",
+            "--slice-cap",
+            "3",
+        ]
+    )
     out = capsys.readouterr().out
     assert code == 0
     assert "archived:false" in out
@@ -84,7 +108,9 @@ def test_crawl_rejects_an_unknown_order_by_with_the_valid_list(capsys):
 
 
 def test_crawl_rejects_a_ceiling_below_the_floor(capsys):
-    code = main(["crawl", "--profile", "ai", "--min-stars", "500", "--max-stars", "100"])
+    code = main(
+        ["crawl", "--profile", "ai", "--min-stars", "500", "--max-stars", "100"]
+    )
     assert code == 1
     assert "below" in capsys.readouterr().err
 
@@ -118,10 +144,20 @@ def test_preview_states_the_run_level_cut(tmp_path, capsys):
     must say that instead of describing the full 88-slice plan the run will not
     perform in one go.
     """
-    code = main([
-        "crawl", "--db", str(tmp_path / "cut.db"), "--profile", "ai",
-        "--dry-run", "--max-slices", "3", "--min-stars", "100",
-    ])
+    code = main(
+        [
+            "crawl",
+            "--db",
+            str(tmp_path / "cut.db"),
+            "--profile",
+            "ai",
+            "--dry-run",
+            "--max-slices",
+            "3",
+            "--min-stars",
+            "100",
+        ]
+    )
     out = capsys.readouterr().out
     assert code == 0
     assert "--max-slices 3" in out

@@ -28,14 +28,19 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from make_spotcheck import CAUTION_WORDS, fetch_repos, write_packet  # noqa: E402
 
-DEFAULT_DB = Path(os.environ.get("GITHUB_TOOL_DB") or Path.home() / ".github-tool" / "github-tool.db")
+DEFAULT_DB = Path(
+    os.environ.get("GITHUB_TOOL_DB") or Path.home() / ".github-tool" / "github-tool.db"
+)
+
 
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to cp1250
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
-    parser.add_argument("--limit", type=int, default=50, help="number of repos to sample")
+    parser.add_argument(
+        "--limit", type=int, default=50, help="number of repos to sample"
+    )
     parser.add_argument("--json", type=Path, help="also write the sample as JSON")
     parser.add_argument(
         "--markdown",

@@ -18,7 +18,14 @@ def _query(url: str) -> dict[str, list[str]]:
 
 
 def test_github_search_url_encodes_query_and_qualifiers():
-    url = links.github_search_url("topic:rag language:Python", "Python", "30d", sort="stars", order="desc", today=TODAY)
+    url = links.github_search_url(
+        "topic:rag language:Python",
+        "Python",
+        "30d",
+        sort="stars",
+        order="desc",
+        today=TODAY,
+    )
     parsed = urlparse(url)
     assert parsed.scheme == "https"
     assert parsed.netloc == "github.com"
@@ -80,7 +87,12 @@ def test_trending_url_unsupported_windows(window: str):
 
 @pytest.mark.parametrize(
     ("window", "period"),
-    [("today", "past_24_hours"), ("7d", "past_week"), ("30d", "past_month"), ("90d", "past_3_months")],
+    [
+        ("today", "past_24_hours"),
+        ("7d", "past_week"),
+        ("30d", "past_month"),
+        ("90d", "past_3_months"),
+    ],
 )
 def test_oss_insight_url_mapping(window: str, period: str):
     url = links.oss_insight_url(window=window)
@@ -150,13 +162,15 @@ def test_generate_links_for_term_falls_back_to_the_raw_text():
     assert "github-topic" not in {v.id for v in views}
     # A single word needs no quoting.
     single = next(
-        v for v in links.generate_links_for_term("kubernetes", today=TODAY)
+        v
+        for v in links.generate_links_for_term("kubernetes", today=TODAY)
         if v.id == "github-search"
     )
     assert "q=kubernetes" in single.url
     # A display name still resolves to the predefined keyword's query.
     by_name = next(
-        v for v in links.generate_links_for_term("Vector DB", today=TODAY)
+        v
+        for v in links.generate_links_for_term("Vector DB", today=TODAY)
         if v.id == "github-search"
     )
     assert "topic%3Avector-database" in by_name.url

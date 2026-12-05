@@ -92,6 +92,27 @@ keyword) and per period, all sliced from one candidate pool:
 
 ![Boards — top gainers per group](screenshots/06-leaderboards.png)
 
+## Watchlist — your repos, their star gains
+
+**Watchlist** (`/watchlist`) is your personal subset of the trend engine. Watch
+a repo from its detail page, from any Trends or Search row (the Watch button
+in the last column), or type its full name at the bottom of the watchlist
+page. The table shows every watched repo with its stars, your note, and the
+stars gained over the last 1, 7 and 30 days.
+
+**Digests** make consecutive views report only what is new. Press **Run digests now** (or run `github-tool watch digest`) and the gains you see next are
+stored as the baseline: the following digest counts only the stars gained
+since. **Reset baseline** forgets it, so the next digest reports the ordinary
+full 1/7/30-day windows again.
+
+The honesty rules are the trend engine's own: a repo whose stored star history
+does not cover a window shows the observed change across the days stored, a
+`stale` badge in the Data column, and asterisks on the window numbers — never
+a quiet zero. The CSV / Markdown / JSON buttons export exactly the rows the
+table renders, and `github-tool watch digest --json` prints those same rows
+from the terminal; `watch list`, `watch add owner/name --note …`, and
+`watch remove` manage the list without the browser.
+
 ## Views — three more ways to slice
 
 - **Languages** — a language × window matrix of the top mover per language:

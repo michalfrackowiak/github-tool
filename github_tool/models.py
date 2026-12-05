@@ -17,14 +17,18 @@ def parse_datetime(value: str | None) -> str | None:
         return value
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return (
+        dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
 
 
 def utc_today() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def format_signed(value: int | float | None, *, digits: int = 0, dash: str = "—") -> str:
+def format_signed(
+    value: int | float | None, *, digits: int = 0, dash: str = "—"
+) -> str:
     """Signed number with thousands separators, or ``dash`` when unknown.
 
     Shared by the CLI tables, the web templates, and the exports so "+1,234"
@@ -113,12 +117,16 @@ class Repo:
         language = node.get("primaryLanguage") or {}
         license_info = node.get("licenseInfo") or {}
         return cls(
-            id=int(node.get("databaseId") or 0) or _graphql_id_to_int(node.get("id", "")),
+            id=int(node.get("databaseId") or 0)
+            or _graphql_id_to_int(node.get("id", "")),
             full_name=node["nameWithOwner"],
             url=node.get("url") or f"https://github.com/{node['nameWithOwner']}",
             description=node.get("description"),
             language=language.get("name") if isinstance(language, dict) else None,
-            topics=[t["topic"]["name"] if isinstance(t, dict) else str(t) for t in (node.get("repositoryTopics", {}) or {}).get("nodes", [])],
+            topics=[
+                t["topic"]["name"] if isinstance(t, dict) else str(t)
+                for t in (node.get("repositoryTopics", {}) or {}).get("nodes", [])
+            ],
             created_at=parse_datetime(node.get("createdAt")),
             pushed_at=parse_datetime(node.get("pushedAt")),
             updated_at=parse_datetime(node.get("updatedAt")),
@@ -128,7 +136,9 @@ class Repo:
             forks=int(node.get("forkCount") or 0),
             license=license_info.get("spdxId") or license_info.get("name"),
             homepage=node.get("homepageUrl"),
-            default_branch=node.get("defaultBranchRef", {}).get("name") if node.get("defaultBranchRef") else None,
+            default_branch=node.get("defaultBranchRef", {}).get("name")
+            if node.get("defaultBranchRef")
+            else None,
         )
 
 
@@ -491,8 +501,13 @@ class TrendRow:
         # Offsets count backwards from today, so the older half is the larger
         # offsets; a day with no stored row is a zero-gain day, exactly as
         # ``star_series`` treats a gap.
-        older = [self.daily_gains.get(offset, 0) for offset in range(window - 1, split - 1, -1)]
-        recent = [self.daily_gains.get(offset, 0) for offset in range(split - 1, -1, -1)]
+        older = [
+            self.daily_gains.get(offset, 0)
+            for offset in range(window - 1, split - 1, -1)
+        ]
+        recent = [
+            self.daily_gains.get(offset, 0) for offset in range(split - 1, -1, -1)
+        ]
         if max(older) <= 0 or sum(recent) >= 0:
             return None
         return round(sum(older) / len(older) - sum(recent) / len(recent), 2)

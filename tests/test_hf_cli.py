@@ -37,7 +37,11 @@ def _seed(tmp_path, make_hf_repo=None) -> str:
         per_day = 20 if likes < 1000 else 5
         for offset in range(45):
             db.save_hf_daily(
-                repo_id, "model", "likes", today - timedelta(days=offset), per_day * (30 - offset)
+                repo_id,
+                "model",
+                "likes",
+                today - timedelta(days=offset),
+                per_day * (30 - offset),
             )
     return str(db_path)
 
@@ -45,12 +49,23 @@ def _seed(tmp_path, make_hf_repo=None) -> str:
 def test_hf_trends_table_ranks_by_the_window_gain(tmp_path, capsys):
     db_path = _seed(tmp_path)
 
-    assert main(
-        [
-            "hf-trends", "--db", db_path, "--counter", "likes",
-            "--window", "7d", "--limit", "5", "--rates",
-        ]
-    ) == 0
+    assert (
+        main(
+            [
+                "hf-trends",
+                "--db",
+                db_path,
+                "--counter",
+                "likes",
+                "--window",
+                "7d",
+                "--limit",
+                "5",
+                "--rates",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr().out
     assert "acme/small" in out and "acme/big" in out
     # 20/day for 7 days is a 140 gain; the big repo's 5/day is a 35 gain.
@@ -63,9 +78,23 @@ def test_hf_trends_table_ranks_by_the_window_gain(tmp_path, capsys):
 def test_hf_trends_json_matches_the_table_rows(tmp_path, capsys):
     db_path = _seed(tmp_path)
 
-    assert main(
-        ["hf-trends", "--db", db_path, "--counter", "likes", "--window", "7d", "--json", "--limit", "5"]
-    ) == 0
+    assert (
+        main(
+            [
+                "hf-trends",
+                "--db",
+                db_path,
+                "--counter",
+                "likes",
+                "--window",
+                "7d",
+                "--json",
+                "--limit",
+                "5",
+            ]
+        )
+        == 0
+    )
     payload = json.loads(capsys.readouterr().out)
     assert [row["repo_id"] for row in payload] == ["acme/small", "acme/big"]
     assert payload[0]["gain"] == 140
@@ -86,9 +115,22 @@ def test_hf_trends_refuses_an_unknown_window(tmp_path, capsys):
 def test_hf_trends_rates_flag_adds_the_reference_windows(tmp_path, capsys):
     db_path = _seed(tmp_path)
 
-    assert main(
-        ["hf-trends", "--db", db_path, "--counter", "likes", "--window", "7d", "--rates", "--json"]
-    ) == 0
+    assert (
+        main(
+            [
+                "hf-trends",
+                "--db",
+                db_path,
+                "--counter",
+                "likes",
+                "--window",
+                "7d",
+                "--rates",
+                "--json",
+            ]
+        )
+        == 0
+    )
     payload = json.loads(capsys.readouterr().out)
     assert payload[0]["per_day_1d"] == 20.0
     assert payload[0]["per_day_7d"] == 20.0
@@ -99,12 +141,24 @@ def test_hf_trends_rates_flag_adds_the_reference_windows(tmp_path, capsys):
 def test_hf_boards_group_by_category_and_period(tmp_path, capsys):
     db_path = _seed(tmp_path)
 
-    assert main(
-        [
-            "hf-boards", "--db", db_path, "--counter", "likes",
-            "--periods", "7d,30d", "--categories", "pipeline_tags", "--top", "3",
-        ]
-    ) == 0
+    assert (
+        main(
+            [
+                "hf-boards",
+                "--db",
+                db_path,
+                "--counter",
+                "likes",
+                "--periods",
+                "7d,30d",
+                "--categories",
+                "pipeline_tags",
+                "--top",
+                "3",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr().out
     assert "text-generation" in out
     assert "7 days" in out and "30 days" in out
@@ -115,9 +169,21 @@ def test_hf_boards_accept_the_same_window_spellings_as_leaderboards(tmp_path, ca
     db_path = _seed(tmp_path)
 
     # ``today`` is 1 day, ``7d`` is 7: the shared spelling, not a second vocabulary.
-    assert main(
-        ["hf-boards", "--db", db_path, "--periods", "today,7d", "--top", "2", "--json"]
-    ) == 0
+    assert (
+        main(
+            [
+                "hf-boards",
+                "--db",
+                db_path,
+                "--periods",
+                "today,7d",
+                "--top",
+                "2",
+                "--json",
+            ]
+        )
+        == 0
+    )
     payload = json.loads(capsys.readouterr().out)
     assert {row["period"] for row in payload} == {1, 7}
 
@@ -135,9 +201,23 @@ def test_hf_boards_rejects_an_unknown_category(tmp_path, capsys):
 def test_hf_boards_json_and_table_agree(tmp_path, capsys):
     db_path = _seed(tmp_path)
 
-    assert main(
-        ["hf-boards", "--db", db_path, "--counter", "likes", "--periods", "7d", "--json", "--top", "3"]
-    ) == 0
+    assert (
+        main(
+            [
+                "hf-boards",
+                "--db",
+                db_path,
+                "--counter",
+                "likes",
+                "--periods",
+                "7d",
+                "--json",
+                "--top",
+                "3",
+            ]
+        )
+        == 0
+    )
     rows = json.loads(capsys.readouterr().out)
     assert rows[0]["repo_id"] == "acme/small"
     assert rows[0]["category"] == "text-generation"
@@ -180,15 +260,29 @@ def test_hf_fetch_stores_the_listing(tmp_path, capsys, monkeypatch):
     def fake_list(self, kind, **kwargs):
         return HFListPage(
             items=[
-                HFRepo(repo_id=f"acme/{kind}-1", kind=kind, author="acme", likes=5, downloads=50),
-                HFRepo(repo_id=f"acme/{kind}-2", kind=kind, author="acme", likes=3, downloads=30),
+                HFRepo(
+                    repo_id=f"acme/{kind}-1",
+                    kind=kind,
+                    author="acme",
+                    likes=5,
+                    downloads=50,
+                ),
+                HFRepo(
+                    repo_id=f"acme/{kind}-2",
+                    kind=kind,
+                    author="acme",
+                    likes=3,
+                    downloads=30,
+                ),
             ],
             rate_limit=RateLimit(),
         )
 
     monkeypatch.setattr(HuggingFaceClient, "list", fake_list)
 
-    assert main(["hf-fetch", "--db", str(db_path), "--kind", "model", "--limit", "2"]) == 0
+    assert (
+        main(["hf-fetch", "--db", str(db_path), "--kind", "model", "--limit", "2"]) == 0
+    )
     payload = json.loads(capsys.readouterr().out)
     assert payload == {"kind": "model", "fetched": 2, "new": 2, "query": ""}
 
@@ -202,8 +296,14 @@ def test_every_hf_option_has_help_text():
     parser = build_parser()
     commands = next(a for a in parser._actions if a.dest == "command")
     for name in (
-        "hf-models", "hf-datasets", "hf-spaces", "hf-fetch",
-        "hf-snapshot", "hf-trends", "hf-boards", "hf-links",
+        "hf-models",
+        "hf-datasets",
+        "hf-spaces",
+        "hf-fetch",
+        "hf-snapshot",
+        "hf-trends",
+        "hf-boards",
+        "hf-links",
     ):
         sub = commands.choices[name]
         assert any(a.help for a in sub._actions), name

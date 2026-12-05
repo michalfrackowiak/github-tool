@@ -15,3 +15,6 @@ htmlcov/
 .coverage
 coverage.xml
 *.spec
+
+crawl-*.log
+crawl-*.err.log

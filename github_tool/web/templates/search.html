@@ -62,7 +62,7 @@
 <div class="table-scroll">
 <table>
   <thead>
-    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Stars</th><th scope="col">Forks</th><th scope="col">Language</th><th scope="col">License</th><th scope="col">Updated</th><th scope="col">Description</th></tr>
+    <tr><th scope="col">#</th><th scope="col">Repository</th><th scope="col">Stars</th><th scope="col">Forks</th><th scope="col">Language</th><th scope="col">License</th><th scope="col">Updated</th><th scope="col">Description</th><th scope="col"></th></tr>
   </thead>
   <tbody>
     {% for r in repos %}
@@ -75,6 +75,21 @@
       <td>{{ r.license or "—" }}</td>
       <td class="muted">{{ r.updated_at|shortdate }}</td>
       <td class="desc">{{ r.description or "" }}</td>
+      <td>
+        {% if r.id in watched %}
+        <form method="post" action="/unwatch" class="inline">
+          <input type="hidden" name="repo" value="{{ r.full_name }}">
+          <input type="hidden" name="back" value="/search">
+          <button class="button small" type="submit" title="Remove from the watchlist">Unwatch</button>
+        </form>
+        {% else %}
+        <form method="post" action="/watch" class="inline">
+          <input type="hidden" name="repo" value="{{ r.full_name }}">
+          <input type="hidden" name="back" value="/search">
+          <button class="button small" type="submit" title="Add to the watchlist; star gains show on /watchlist">Watch</button>
+        </form>
+        {% endif %}
+      </td>
     </tr>
     {% endfor %}
   </tbody>

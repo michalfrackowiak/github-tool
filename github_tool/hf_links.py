@@ -45,7 +45,9 @@ FRONT_MATTER_REPO_RE = re.compile(
 # another repository's assets, and a logo is not a declaration of where the code
 # lives. The negative lookbehind skips ``![...](...)``.
 MARKDOWN_LINK_RE = re.compile(r"(?<!\!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?[^)]*\)")
-HTML_ANCHOR_RE = re.compile(r"<a\b[^>]*\bhref\s*=\s*[\"']([^\"']+)[\"'][^>]*>", re.IGNORECASE)
+HTML_ANCHOR_RE = re.compile(
+    r"<a\b[^>]*\bhref\s*=\s*[\"']([^\"']+)[\"'][^>]*>", re.IGNORECASE
+)
 
 # Front matter delimiters, so a ``repo:`` key is only read from the card header.
 _FRONT_MATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
@@ -53,7 +55,15 @@ _FRONT_MATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
 # Paths that are not repositories, so a link to ``github.com/orgs/foo`` or a
 # bare ``github.com/foo`` is never mistaken for one.
 _NON_REPO_OWNERS = frozenset(
-    {"orgs", "organizations", "sponsors", "settings", "marketplace", "features", "topics"}
+    {
+        "orgs",
+        "organizations",
+        "sponsors",
+        "settings",
+        "marketplace",
+        "features",
+        "topics",
+    }
 )
 _BARE_OWNER_PATHS = frozenset({"blob", "tree", "raw", "commit", "releases", "issues"})
 
@@ -128,7 +138,9 @@ def parse_github_repo(card: str | None) -> CardLink | None:
         return None
     front_matter = _front_matter(card)
     if front_matter:
-        for key, value in re.findall(r"^\s*([A-Za-z_][\w-]*):\s*(.*?)\s*$", front_matter, re.M):
+        for key, value in re.findall(
+            r"^\s*([A-Za-z_][\w-]*):\s*(.*?)\s*$", front_matter, re.M
+        ):
             if key.lower() != "repo":
                 continue
             cleaned = value.strip().strip("'\"")
@@ -145,11 +157,15 @@ def parse_github_repo(card: str | None) -> CardLink | None:
             if pair:
                 return CardLink(
                     github_full_name=pair,
-                    source="markdown link" if pattern is MARKDOWN_LINK_RE else "html anchor",
+                    source="markdown link"
+                    if pattern is MARKDOWN_LINK_RE
+                    else "html anchor",
                 )
 
     for match in GITHUB_URL_RE.finditer(body):
-        pair = normalise_github_url(f"https://github.com/{match.group(1)}/{match.group(2)}")
+        pair = normalise_github_url(
+            f"https://github.com/{match.group(1)}/{match.group(2)}"
+        )
         if pair:
             return CardLink(github_full_name=pair, source="bare url")
     return None
@@ -168,7 +184,9 @@ def _bare_pair(value: str) -> str | None:
     return f"{owner}/{name}"
 
 
-def link_repo_from_card(db, client, repo, *, card_text: str | None = None) -> CardLink | None:
+def link_repo_from_card(
+    db, client, repo, *, card_text: str | None = None
+) -> CardLink | None:
     """Read the card for one indexed HF repo and store the link it declares.
 
     ``card_text`` lets a caller that already fetched the card avoid a second
@@ -205,7 +223,9 @@ def link_indexed_repos(
     if repo_ids is not None:
         repos = db.get_hf_repos(repo_ids, kind)
     else:
-        repos = db.list_hf_repos(kind=kind, limit=limit if limit is not None else 1_000_000)
+        repos = db.list_hf_repos(
+            kind=kind, limit=limit if limit is not None else 1_000_000
+        )
     if limit is not None and repo_ids is None:
         repos = repos[:limit]
     result = {"requested": len(repos), "linked": 0, "unlinked": 0, "errors": 0}

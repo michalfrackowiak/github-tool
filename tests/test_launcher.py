@@ -46,7 +46,9 @@ def test_load_gh_token_from_cli(monkeypatch, capsys):
         calls.append(args)
         assert kwargs["capture_output"] is True
         assert "shell" not in kwargs
-        return subprocess.CompletedProcess(args, 0, stdout="super-secret-token\n", stderr="")
+        return subprocess.CompletedProcess(
+            args, 0, stdout="super-secret-token\n", stderr=""
+        )
 
     monkeypatch.setattr(launcher.subprocess, "run", fake_run)
     assert launcher.load_gh_token() is True
@@ -61,7 +63,9 @@ def test_load_gh_token_skips_existing_env(monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
     def fail_run(*args, **kwargs):
-        raise AssertionError("gh should not be called when a token is already configured")
+        raise AssertionError(
+            "gh should not be called when a token is already configured"
+        )
 
     monkeypatch.setattr(launcher.subprocess, "run", fail_run)
     assert launcher.load_gh_token() is False

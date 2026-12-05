@@ -107,7 +107,9 @@ _NUMBER_UNIT_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(GiB|GB)\b", re.IGNOR
 _GPU_RE = re.compile(r"\b(?:gpu|cuda|nvidia)\b", re.IGNORECASE)
 _VRAM_RE = re.compile(r"\b(?:vram|video\s+memory|gpu\s+memory)\b", re.IGNORECASE)
 _RAM_RE = re.compile(r"\b(?:ram|system\s+memory|main\s+memory|memory)\b", re.IGNORECASE)
-_DISK_RE = re.compile(r"\b(?:disk|storage|hard\s+drive|hard\s+disk|ssd)\b", re.IGNORECASE)
+_DISK_RE = re.compile(
+    r"\b(?:disk|storage|hard\s+drive|hard\s+disk|ssd)\b", re.IGNORECASE
+)
 _HW_KEYWORD_RE = re.compile(
     r"\b(?:gpu|cuda|nvidia|vram|ram|memory|disk|storage|hard\s+drive|hard\s+disk|ssd)\b",
     re.IGNORECASE,
@@ -255,7 +257,9 @@ def _extract_commands(text: str) -> list[ExtractedCommand]:
             heading = _HEADING_RE.match(line)
             if heading:
                 heading_text = heading.group(2).lower()
-                install_section = any(word in heading_text for word in _INSTALL_SECTION_WORDS)
+                install_section = any(
+                    word in heading_text for word in _INSTALL_SECTION_WORDS
+                )
                 idx += 1
                 continue
 
@@ -284,7 +288,8 @@ def _extract_commands(text: str) -> list[ExtractedCommand]:
             while continues and j < len(lines):
                 cont_raw = lines[j].strip()
                 if (fence_marker and cont_raw.startswith(fence_marker)) or (
-                    not in_fence and (cont_raw.startswith("```") or cont_raw.startswith("~~~"))
+                    not in_fence
+                    and (cont_raw.startswith("```") or cont_raw.startswith("~~~"))
                 ):
                     break
                 cont = _clean_command_line(lines[j])
@@ -331,7 +336,9 @@ def _spans(pattern: re.Pattern[str], text: str) -> list[tuple[int, int]]:
 
 
 def _numbers(text: str) -> list[tuple[int, int, float]]:
-    return [(m.start(), m.end(), float(m.group(1))) for m in _NUMBER_UNIT_RE.finditer(text)]
+    return [
+        (m.start(), m.end(), float(m.group(1))) for m in _NUMBER_UNIT_RE.finditer(text)
+    ]
 
 
 def _distance(a: tuple[int, int], b: tuple[int, int]) -> int:
@@ -585,12 +592,19 @@ def parse_llm_payload(raw: str) -> dict[str, Any]:
         cmd = item.get("cmd")
         if not isinstance(cmd, str) or not cmd.strip():
             raise ValueError(f"install_commands[{i}].cmd must be a non-empty string")
-        source_line = _coerce_int(item.get("source_line"), f"install_commands[{i}].source_line")
+        source_line = _coerce_int(
+            item.get("source_line"), f"install_commands[{i}].source_line"
+        )
         if source_line < 1:
             raise ValueError(f"install_commands[{i}].source_line must be >= 1")
-        confidence = _coerce_confidence(item.get("confidence"), f"install_commands[{i}].confidence")
+        confidence = _coerce_confidence(
+            item.get("confidence"), f"install_commands[{i}].confidence"
+        )
         command_type = item.get("command_type")
-        if not isinstance(command_type, str) or command_type not in _COMMAND_TYPES_ALLOWED:
+        if (
+            not isinstance(command_type, str)
+            or command_type not in _COMMAND_TYPES_ALLOWED
+        ):
             raise ValueError(
                 f"install_commands[{i}].command_type must be one of install, run, build, clone"
             )
@@ -613,16 +627,24 @@ def parse_llm_payload(raw: str) -> dict[str, Any]:
         source_line = _coerce_int(item.get("source_line"), f"hardware[{i}].source_line")
         if source_line < 1:
             raise ValueError(f"hardware[{i}].source_line must be >= 1")
-        confidence = _coerce_confidence(item.get("confidence"), f"hardware[{i}].confidence")
+        confidence = _coerce_confidence(
+            item.get("confidence"), f"hardware[{i}].confidence"
+        )
         os_name = item.get("os")
         if os_name is not None and not isinstance(os_name, str):
             raise ValueError(f"hardware[{i}].os must be a string or null")
         hardware.append(
             {
                 "gpu": gpu,
-                "vram_gb": _coerce_optional_number(item.get("vram_gb"), f"hardware[{i}].vram_gb"),
-                "ram_gb": _coerce_optional_number(item.get("ram_gb"), f"hardware[{i}].ram_gb"),
-                "disk_gb": _coerce_optional_number(item.get("disk_gb"), f"hardware[{i}].disk_gb"),
+                "vram_gb": _coerce_optional_number(
+                    item.get("vram_gb"), f"hardware[{i}].vram_gb"
+                ),
+                "ram_gb": _coerce_optional_number(
+                    item.get("ram_gb"), f"hardware[{i}].ram_gb"
+                ),
+                "disk_gb": _coerce_optional_number(
+                    item.get("disk_gb"), f"hardware[{i}].disk_gb"
+                ),
                 "os": os_name,
                 "source_line": source_line,
                 "confidence": confidence,
@@ -806,7 +828,9 @@ def extract_for_repo(
 
     result.manifest = hints
 
-    db.replace_install_commands(repo_id, [command.as_dict() for command in result.commands])
+    db.replace_install_commands(
+        repo_id, [command.as_dict() for command in result.commands]
+    )
     db.replace_hw_requirements(repo_id, [req.as_dict() for req in result.hardware])
     db.mark_extracted(repo_id, result.readme_hash)
     return result
@@ -874,7 +898,9 @@ def _pyproject_deps(text: str) -> list[str]:
         r"\[tool\.poetry\.dependencies\](.*?)(?:^\[|\Z)", text, re.DOTALL | re.MULTILINE
     )
     if poetry_match:
-        for name in re.findall(r"^\s*([A-Za-z0-9_.-]+)\s*=", poetry_match.group(1), re.MULTILINE):
+        for name in re.findall(
+            r"^\s*([A-Za-z0-9_.-]+)\s*=", poetry_match.group(1), re.MULTILINE
+        ):
             if name.lower() != "python":
                 deps.append(name)
     return deps
@@ -935,7 +961,11 @@ def _is_pyproject(path: str) -> bool:
 
 def _is_dockerfile(path: str) -> bool:
     name = Path(path).name.lower()
-    return name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile")
+    return (
+        name == "dockerfile"
+        or name.startswith("dockerfile.")
+        or name.endswith(".dockerfile")
+    )
 
 
 def manifest_hints(files: Mapping[str, str]) -> dict[str, Any]:

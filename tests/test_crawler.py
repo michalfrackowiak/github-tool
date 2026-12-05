@@ -62,8 +62,13 @@ class FakeClient:
         self.graphql_pages: list[tuple[list[Repo], int, str | None]] = []
 
     def search_repositories(
-        self, query: str, *, sort: str | None = "stars", order: str = "desc",
-        per_page: int | None = None, page: int = 1,
+        self,
+        query: str,
+        *,
+        sort: str | None = "stars",
+        order: str = "desc",
+        per_page: int | None = None,
+        page: int = 1,
     ) -> SearchPage:
         self.search_calls.append((query, page))
         self.sort_calls.append((sort, order))
@@ -91,7 +96,11 @@ class FakeClient:
         return value  # type: ignore[return-value]
 
     def search_graphql(
-        self, query: str, *, per_page: int = 100, cursor: str | None = None,
+        self,
+        query: str,
+        *,
+        per_page: int = 100,
+        cursor: str | None = None,
     ) -> tuple[list[Repo], int, str | None]:
         idx = len(self.graphql_calls)
         self.graphql_calls.append((query, cursor))
@@ -271,7 +280,9 @@ def test_a_resumed_run_keeps_the_steering_it_started_with(db, settings, monkeypa
     assert len(client.count_calls) == calls_before_resume
     assert all("license:mit" in query for query, _page in client.search_calls)
     assert all("archived:false" in query for query, _page in client.search_calls)
-    assert all("license:apache-2.0" not in query for query, _page in client.search_calls)
+    assert all(
+        "license:apache-2.0" not in query for query, _page in client.search_calls
+    )
 
 
 def test_crawl_options_refuse_nonsense_steering():
@@ -330,7 +341,8 @@ def test_a_run_level_count_budget_bounds_the_planning_calls(monkeypatch, db, set
     profile = keywords.PROFILES["tiny"]
     projection = projected_count_calls(profile)
     queries = sum(
-        len(profile.languages) * len(keyword_variants(slug)) for slug in profile.keywords
+        len(profile.languages) * len(keyword_variants(slug))
+        for slug in profile.keywords
     )
     # The budget is respected: without it this same profile would spend
     # DEFAULT_COUNT_CALLS_PER_CELL calls per keyword x language x variant. The
@@ -368,9 +380,7 @@ def test_each_order_maps_to_one_rest_sort_pair():
 
 def test_rest_slice_order_steers_the_sort_parameter(db, settings):
     q = "topic:rag language:Python stars:>=20"
-    client = FakeClient(
-        search_results={(q, 1): [make_repo(1)]}, total_counts={q: 1}
-    )
+    client = FakeClient(search_results={(q, 1): [make_repo(1)]}, total_counts={q: 1})
     crawler = Crawler(settings, db, client)
 
     crawler.run(
@@ -392,13 +402,12 @@ def test_rest_slice_order_steers_the_sort_parameter(db, settings):
 def test_best_match_order_omits_the_sort_parameter(db, settings):
     q = "topic:rag language:Python stars:>=20"
     run_id = seed_run(db, [one_slice(q, "rag", total_count=1)])
-    client = FakeClient(
-        search_results={(q, 1): [make_repo(1)]}, total_counts={q: 1}
-    )
+    client = FakeClient(search_results={(q, 1): [make_repo(1)]}, total_counts={q: 1})
     crawler = Crawler(settings, db, client)
 
     crawler.run(
-        resume=run_id, fetch_readmes=False,
+        resume=run_id,
+        fetch_readmes=False,
         options=CrawlOptions(slice_order="best-match"),
     )
     # GitHub's own default: no sort parameter at all, which is a different
@@ -433,7 +442,9 @@ def test_graphql_discovery_has_no_sort_knob_and_ignores_the_order(db, settings):
     assert [q for q, _cursor in updated.graphql_calls] == [
         q for q, _cursor in stars.graphql_calls
     ]
-    assert [q for q, _cursor in best.graphql_calls] == [q for q, _cursor in stars.graphql_calls]
+    assert [q for q, _cursor in best.graphql_calls] == [
+        q for q, _cursor in stars.graphql_calls
+    ]
     assert updated.graphql_calls == stars.graphql_calls
 
 
@@ -646,7 +657,10 @@ def test_graphql_discovery_stores_repos_and_respects_cap(db, settings):
     client = FakeClient()
     client.graphql_pages = [
         (
-            [make_repo(page * 100 + i + 1, stars=page * 100 + i + 1) for i in range(100)],
+            [
+                make_repo(page * 100 + i + 1, stars=page * 100 + i + 1)
+                for i in range(100)
+            ],
             5000,
             f"cursor-{page}",
         )

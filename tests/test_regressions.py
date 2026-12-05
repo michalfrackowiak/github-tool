@@ -51,7 +51,14 @@ def test_resume_after_final_page_checkpoint_finalizes_slice(db, settings):
     run_id = db.start_run("smoke")
     db.add_slices(
         run_id,
-        [{"query": "rag", "keyword": "rag", "language": "Python", "estimated_count": 5}],
+        [
+            {
+                "query": "rag",
+                "keyword": "rag",
+                "language": "Python",
+                "estimated_count": 5,
+            }
+        ],
     )
     slice_id = db.pending_slices(run_id)[0]["id"]
     db.update_slice(slice_id, pages_done=10, status="running")
@@ -101,9 +108,7 @@ def test_search_filters_apply_to_local_results(settings, db, make_repo):
     app = create_app(settings, db, client=NoCallsClient())
     client = TestClient(app)
 
-    response = client.get(
-        "/search?keyword=rag&source=local&min_stars=100&license=MIT"
-    )
+    response = client.get("/search?keyword=rag&source=local&min_stars=100&license=MIT")
 
     assert response.status_code == 200
     assert "acme/mit" in response.text
@@ -111,7 +116,7 @@ def test_search_filters_apply_to_local_results(settings, db, make_repo):
 
 
 def test_csv_formula_cells_are_neutralized():
-    assert to_csv([{"full_name": "=cmd|calc"}]) == 'full_name\n\'=cmd|calc\n'
+    assert to_csv([{"full_name": "=cmd|calc"}]) == "full_name\n'=cmd|calc\n"
 
 
 def test_planner_count_budget_is_bounded():
@@ -253,7 +258,9 @@ def test_window_derived_metrics_follow_selected_window():
     assert row.relative_growth_for(7) == 53.85
     assert row.relative_growth_for(30) == pytest.approx(227.87)
     assert row.acceleration_for(7) == pytest.approx(round((700 / 7) / (1390 / 30), 3))
-    assert row.acceleration_for(30) == pytest.approx(round((1390 / 30) / (2000 / 90), 3))
+    assert row.acceleration_for(30) == pytest.approx(
+        round((1390 / 30) / (2000 / 90), 3)
+    )
     assert row.acceleration_for(365) is None
     # Per-day rates work on any window the row carries, hand-built included.
     assert row.velocity_for(1) == 100.0
@@ -264,7 +271,9 @@ def test_window_derived_metrics_follow_selected_window():
     exported = _trend_export_rows([row], window=30, rates=True)
     assert exported[0]["gain"] == 1390
     assert exported[0]["relative_growth"] == pytest.approx(227.87)
-    assert exported[0]["acceleration"] == pytest.approx(round((1390 / 30) / (2000 / 90), 3))
+    assert exported[0]["acceleration"] == pytest.approx(
+        round((1390 / 30) / (2000 / 90), 3)
+    )
     assert exported[0]["per_day_1d"] == 100.0
     assert exported[0]["per_day_30d"] == pytest.approx(round(1390 / 30, 2))
     # Without the flag the rate keys stay out of the export entirely.
@@ -312,12 +321,8 @@ def test_local_search_export_keeps_all_displayed_rows(db, settings, make_repo):
 
 def test_local_browse_honors_archived_and_fork_flags(db, settings, make_repo):
     db.upsert_repo(make_repo(930, "acme/normal", stars=200), keyword="rag")
-    db.upsert_repo(
-        make_repo(931, "acme/old", stars=150, archived=True), keyword="rag"
-    )
-    db.upsert_repo(
-        make_repo(932, "acme/forked", stars=120, fork=True), keyword="rag"
-    )
+    db.upsert_repo(make_repo(931, "acme/old", stars=150, archived=True), keyword="rag")
+    db.upsert_repo(make_repo(932, "acme/forked", stars=120, fork=True), keyword="rag")
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
     plain = client.get("/search?keyword=rag&source=local&language=Python").text
@@ -339,7 +344,9 @@ def test_every_cli_option_has_help_text():
     subparsers = next(a for a in parser._actions if a.dest == "command")
     for name, sub in subparsers.choices.items():
         for action in sub._actions:
-            assert action.help, f"{name}: {action.option_strings or action.dest} lacks help"
+            assert action.help, (
+                f"{name}: {action.option_strings or action.dest} lacks help"
+            )
 
 
 def test_incomplete_window_has_no_growth_or_acceleration(db, make_repo):
@@ -373,7 +380,9 @@ def test_incomplete_window_has_no_growth_or_acceleration(db, make_repo):
 def test_incomplete_windows_sort_below_complete_windows():
     def row(repo_id: int, gain30: int, complete30: bool) -> TrendRow:
         return TrendRow(
-            repo=Repo(repo_id, f"acme/r{repo_id}", "https://github.com/acme", stars=5000),
+            repo=Repo(
+                repo_id, f"acme/r{repo_id}", "https://github.com/acme", stars=5000
+            ),
             gains={1: 100, 7: 700, 30: gain30, 90: 9000, 365: 30000},
             relative_growth=14.0 if complete30 else None,
             acceleration=1.0 if complete30 else None,
@@ -433,9 +442,7 @@ def test_exports_honor_in_readme(db, settings, make_repo):
     assert "acme/readme-hit" in csv_body
     assert "acme/no-hit" not in csv_body
 
-    page = client.get(
-        "/search?keyword=rag&source=local&in_readme=1&min_stars=0"
-    ).text
+    page = client.get("/search?keyword=rag&source=local&in_readme=1&min_stars=0").text
     assert "acme/readme-hit" in page
     assert "acme/no-hit" not in page
 
@@ -477,18 +484,24 @@ def test_active_within_filters_stale_repos(db, make_repo, settings):
     today = utc_today()
     db.upsert_repo(
         make_repo(
-            950, "acme/fresh", stars=100,
+            950,
+            "acme/fresh",
+            stars=100,
             pushed_at=today.isoformat(),
         )
     )
     db.upsert_repo(
         make_repo(
-            951, "acme/stale", stars=100,
+            951,
+            "acme/stale",
+            stars=100,
             pushed_at=(today - timedelta(days=100)).isoformat(),
         )
     )
 
-    names = [r.repo.full_name for r in get_trending(db, min_stars=0, active_within_days=30)]
+    names = [
+        r.repo.full_name for r in get_trending(db, min_stars=0, active_within_days=30)
+    ]
     assert names == ["acme/fresh"]
 
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
@@ -505,7 +518,9 @@ def test_oss_insight_period_values_match_link_builder():
 
     parser = build_parser()
     commands = next(a for a in parser._actions if a.dest == "command")
-    period_action = next(a for a in commands.choices["hints"]._actions if a.dest == "period")
+    period_action = next(
+        a for a in commands.choices["hints"]._actions if a.dest == "period"
+    )
 
     # The CLI sends these values straight to the OSS Insight API; the link
     # builder uses the same set. Live API check: past_24h returns HTTP 400.
@@ -513,12 +528,16 @@ def test_oss_insight_period_values_match_link_builder():
 
 
 def test_readme_documents_keywords_command():
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(
+        encoding="utf-8"
+    )
     assert "`github-tool keywords`" in readme
 
 
 def test_readme_documents_leaderboards_and_the_prebuilt_exe():
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(
+        encoding="utf-8"
+    )
     # Both claims ship as code in this repo: the CLI subcommand and the
     # force-committed binary. A docs round that forgets either must fail here.
     assert "`github-tool leaderboards`" in readme
@@ -561,27 +580,48 @@ def test_get_trending_does_not_open_a_connection_per_repo(db, make_repo):
     # One connection for candidate selection plus one for the bulk windows.
     assert len(calls) <= 2
 
-def test_local_search_export_matches_page_rows_for_query_and_sort(db, settings, make_repo):
+
+def test_local_search_export_matches_page_rows_for_query_and_sort(
+    db, settings, make_repo
+):
     db.upsert_repo(
-        make_repo(970, "acme/vector-db", description="vector database", stars=100, forks=50)
+        make_repo(
+            970, "acme/vector-db", description="vector database", stars=100, forks=50
+        )
     )
     db.upsert_repo(
-        make_repo(971, "acme/vector-search", description="vector search engine", stars=200, forks=10)
+        make_repo(
+            971,
+            "acme/vector-search",
+            description="vector search engine",
+            stars=200,
+            forks=10,
+        )
     )
     db.upsert_repo(
-        make_repo(972, "acme/vector-cache", description="vector cache layer", stars=150, forks=30)
+        make_repo(
+            972,
+            "acme/vector-cache",
+            description="vector cache layer",
+            stars=150,
+            forks=30,
+        )
     )
     # Most stars and forks of the four, but no full-text hit: a filter the
     # export used to drop would let it leak into the CSV.
     db.upsert_repo(
-        make_repo(973, "acme/unrelated", description="plain http server", stars=500, forks=99)
+        make_repo(
+            973, "acme/unrelated", description="plain http server", stars=500, forks=99
+        )
     )
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
     page = client.get("/search?keyword=rag&source=local&q=vector&sort=forks&limit=50")
 
     assert page.status_code == 200
-    page_rows = re.findall(r'<a href="/repo/[^"]+"><strong>([^<]+)</strong></a>', page.text)
+    page_rows = re.findall(
+        r'<a href="/repo/[^"]+"><strong>([^<]+)</strong></a>', page.text
+    )
     assert page_rows == ["acme/vector-db", "acme/vector-cache", "acme/vector-search"]
 
     export_url = re.search(r'href="(/export\.csv\?[^"]+)"', page.text)
@@ -596,7 +636,9 @@ def test_local_search_export_matches_page_rows_for_query_and_sort(db, settings, 
     assert "acme/unrelated" not in export_body
 
 
-def test_search_export_links_only_carry_params_the_export_implements(db, settings, make_repo):
+def test_search_export_links_only_carry_params_the_export_implements(
+    db, settings, make_repo
+):
     db.upsert_repo(make_repo(980, "acme/vector-store", description="vector store"))
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
@@ -617,7 +659,10 @@ def test_search_export_links_only_carry_params_the_export_implements(db, setting
         assert client.get(href).status_code == 200
     assert "acme/vector-store" in client.get(hrefs[0]).text
 
-def test_trends_export_links_carry_only_params_the_export_implements(db, settings, make_repo):
+
+def test_trends_export_links_carry_only_params_the_export_implements(
+    db, settings, make_repo
+):
     """Filter parity for /trends: what the buttons carry, the export honors."""
     today = utc_today()
     db.upsert_repo(make_repo(990, "acme/complete-30", stars=1000, license="MIT"))
@@ -638,9 +683,21 @@ def test_trends_export_links_carry_only_params_the_export_implements(db, setting
     ]
     assert hrefs, "trend export buttons must stay linked"
     implemented = {
-        "trends", "window", "sort", "language", "min_stars", "license", "keyword",
-        "min_gain", "limit", "rates", "complete", "archived", "forks",
-        "max_fork_ratio", "active_within",
+        "trends",
+        "window",
+        "sort",
+        "language",
+        "min_stars",
+        "license",
+        "keyword",
+        "min_gain",
+        "limit",
+        "rates",
+        "complete",
+        "archived",
+        "forks",
+        "max_fork_ratio",
+        "active_within",
     }
     for href in hrefs:
         params = [part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")]
@@ -655,11 +712,17 @@ def test_trends_export_links_carry_only_params_the_export_implements(db, setting
     assert "acme/partial-30" not in csv_body
     # The rates the page shows are the columns the export returns.
     assert csv_body.splitlines()[0].split(",")[-5:] == [
-        "per_day_1d", "per_day_7d", "per_day_30d", "is_new", "license",
+        "per_day_1d",
+        "per_day_7d",
+        "per_day_30d",
+        "is_new",
+        "license",
     ]
 
 
-def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings, make_repo):
+def test_trends_complete_filter_does_not_reorder_the_remaining_rows(
+    db, settings, make_repo
+):
     """The incomplete-data-last invariant survives the complete=1 filter."""
     today = utc_today()
     strong = make_repo(992, "acme/strong", stars=1000)
@@ -667,10 +730,16 @@ def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings
     partial = make_repo(994, "acme/partial", stars=900)
     for repo in (strong, weak, partial):
         db.upsert_repo(repo)
-    db.save_star_days(strong.id, [StarDay(today - timedelta(days=o), 10) for o in range(30)])
-    db.save_star_days(weak.id, [StarDay(today - timedelta(days=o), 5) for o in range(30)])
+    db.save_star_days(
+        strong.id, [StarDay(today - timedelta(days=o), 10) for o in range(30)]
+    )
+    db.save_star_days(
+        weak.id, [StarDay(today - timedelta(days=o), 5) for o in range(30)]
+    )
     # The biggest observed gain of the three, but only 7 of the 30 days.
-    db.save_star_days(partial.id, [StarDay(today - timedelta(days=o), 60) for o in range(7)])
+    db.save_star_days(
+        partial.id, [StarDay(today - timedelta(days=o), 60) for o in range(7)]
+    )
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
     def names(query: str) -> list[str]:
@@ -683,7 +752,9 @@ def test_trends_complete_filter_does_not_reorder_the_remaining_rows(db, settings
     filtered = names("/trends?window=30d&min_stars=0&complete=1")
     assert filtered == ["acme/strong", "acme/weak"]
 
-    payload = client.get("/export.json?trends=1&window=30d&min_stars=0&complete=1").json()
+    payload = client.get(
+        "/export.json?trends=1&window=30d&min_stars=0&complete=1"
+    ).json()
     assert [row["full_name"] for row in payload["rows"]] == filtered
 
 
@@ -708,9 +779,15 @@ def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_r
     # CLI accepts an injected "today" today, so the only stable reference is the
     # same utc_today() both of them read.
     today = utc_today()
-    db.save_star_days(loser.id, [StarDay(today - timedelta(days=o), -30) for o in range(7)])
-    db.save_star_days(flat.id, [StarDay(today - timedelta(days=o), 0) for o in range(7)])
-    db.save_star_days(winner.id, [StarDay(today - timedelta(days=o), 40) for o in range(7)])
+    db.save_star_days(
+        loser.id, [StarDay(today - timedelta(days=o), -30) for o in range(7)]
+    )
+    db.save_star_days(
+        flat.id, [StarDay(today - timedelta(days=o), 0) for o in range(7)]
+    )
+    db.save_star_days(
+        winner.id, [StarDay(today - timedelta(days=o), 40) for o in range(7)]
+    )
     client = TestClient(create_app(settings, db, client=NoCallsClient()))
 
     page = client.get("/trends?window=7d&sort=decaying&min_stars=0&min_gain=0")
@@ -719,7 +796,9 @@ def test_decaying_only_ranks_repos_that_actually_lost_stars(db, settings, make_r
     assert "acme/flat" not in page.text
     assert "acme/winner" not in page.text
     # The page and its export agree on the same single row.
-    payload = client.get("/export.json?trends=1&window=7d&sort=decaying&min_stars=0").json()
+    payload = client.get(
+        "/export.json?trends=1&window=7d&sort=decaying&min_stars=0"
+    ).json()
     assert [row["full_name"] for row in payload["rows"]] == ["acme/loser"]
 
 
@@ -739,7 +818,9 @@ def test_view_exports_refuse_an_unknown_window_like_their_page(db, settings, mak
     assert client.get("/export.csv?view=compare&window=7d").status_code == 200
 
 
-def test_cli_and_web_trend_export_rows_agree_column_for_column(db, settings, make_repo, today):
+def test_cli_and_web_trend_export_rows_agree_column_for_column(
+    db, settings, make_repo, today
+):
     """The two _trend_export_rows copies cannot drift apart again."""
     from github_tool.cli import _trend_export_rows as cli_export_rows
     from github_tool.web.app import _trend_export_rows as web_export_rows
@@ -751,7 +832,9 @@ def test_cli_and_web_trend_export_rows_agree_column_for_column(db, settings, mak
     rows = get_trending(db, window=7, min_stars=0, today=today, limit=5)
 
     for rates in (False, True):
-        assert list(cli_export_rows(rows, 7, rates)[0]) == list(web_export_rows(rows, 7, rates)[0])
+        assert list(cli_export_rows(rows, 7, rates)[0]) == list(
+            web_export_rows(rows, 7, rates)[0]
+        )
         assert cli_export_rows(rows, 7, rates) == web_export_rows(rows, 7, rates)
 
 
@@ -759,7 +842,46 @@ def test_languages_command_tolerates_a_repeated_period(db, settings, capsys):
     """--periods 7d,7d must not crash the table printer with an IndexError."""
     from github_tool.cli import main
 
-    assert main(["languages", "--db", str(settings.db_path), "--periods", "7d,7d", "--top", "1"]) == 0
-    assert main(["languages", "--db", str(settings.db_path), "--periods", "7d,,30d", "--top", "1"]) == 0
+    assert (
+        main(
+            [
+                "languages",
+                "--db",
+                str(settings.db_path),
+                "--periods",
+                "7d,7d",
+                "--top",
+                "1",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "languages",
+                "--db",
+                str(settings.db_path),
+                "--periods",
+                "7d,,30d",
+                "--top",
+                "1",
+            ]
+        )
+        == 0
+    )
     # An unknown window is still refused with the valid list, never coerced.
-    assert main(["languages", "--db", str(settings.db_path), "--periods", "bogus", "--top", "1"]) == 1
+    assert (
+        main(
+            [
+                "languages",
+                "--db",
+                str(settings.db_path),
+                "--periods",
+                "bogus",
+                "--top",
+                "1",
+            ]
+        )
+        == 1
+    )

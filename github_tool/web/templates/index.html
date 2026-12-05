@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Discover · GitHub-Tool{% endblock %}
+{% block head %}
+<link rel="alternate" type="application/atom+xml" title="Trending repos" href="{{ feed_url }}">
+{% endblock %}
 {% block content %}
 <section class="hero">
   <h1>Find what's actually rising on GitHub.</h1>

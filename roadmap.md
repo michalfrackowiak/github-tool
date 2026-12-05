@@ -1,6 +1,6 @@
 # GitHub-Tool — Build Roadmap
 
-**Status:** Phases 0–17 implemented and validated on `main`. The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Nine independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 598 tests pass with no skips/xfails (90.29% coverage). **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
+**Status:** Phases 0–22 implemented and validated on `main` (18–21 in progress/uncommitted as of the 2026-12 maintenance pass). The read-only token is in place and authenticated; switching it to a fine-grained least-privilege token is an operator recommendation. An independent human spot-check of extraction is optional — an agent semantic review covered all 190 extracted commands. All non-operator/non-human checkboxes in Phases 0–13 are complete. Nine independent reviewer passes plus a maintainer self-review are recorded in `docs/review-fixes.md`; 598 tests pass with no skips/xfails (90.29% coverage). **Approach:** link-out views for instant answers first (Phases 0–1), then a local index and crawler for offline use and trend windows (Phases 2–7), with auto-saved searches and a web crawl trigger in Phase 11. Full background, architecture, and constraints: see `context.md`.
 
 | Phase | Focus | Estimate |
 |---|---|---|
@@ -250,3 +250,60 @@ Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtas
 - [x] 17.6 Six findings the Phase 17 review reproduced inside green code, fixed in the same round with a regression test each (details in `docs/ui-improvements-plan.md`): the local `/search` page ignoring `keyword` while its export applied it, the keyword boards claiming "no repos indexed" for a keyword whose repos merely fell below the star floor, `/trends` accepting an unknown keyword slug where `/search` refuses it, the CLI `leaderboards`/`languages` commands recommending a crawl for an index that already has repos, and the home page counting the discovery `hint` label as a keyword.
 
 **Done when:** both top-keyword windows and the free-text bar are reachable from the web UI and the CLI, the keyword page and its exports rank identical rows, no enum param is silently coerced, and the full pytest suite passes with `ruff check .` clean and coverage ≥ 85%.
+
+---
+
+# Phase 18–21 — Maintenance, upgrades, and new functionality (2026-12)
+
+**Status:** planned. Phases 0–17 are complete and validated. These phases keep the tool current, close the remaining operator items, and add the highest-value missing functionality. Each phase ends with the full pytest suite green, `ruff check .` clean, and coverage ≥ 85%.
+
+## Phase 18 — Dependency, tooling, and security upgrades (½–1 day)
+
+- [x] 18.1 Upgrade all runtime and dev dependencies to their latest compatible versions; record versions in `requirements.txt` / `pyproject.toml` and re-run the full suite.
+- [x] 18.2 Add `pip-audit` (via `Makefile` target and a pre-commit/dev extra) and fix or triage every reported vulnerability.
+- [x] 18.3 Add `ruff format` alongside `ruff check` in pre-commit and the Makefile; format the codebase once with no logic changes.
+- [x] 18.4 Add `mypy` (loose config) on `github_tool/config.py`, `models.py`, `trends.py`, `db.py`; fix surfaced type errors or add targeted ignores with reasons.
+- [x] 18.5 Refresh the Windows exe build (`scripts/build_exe.py`) and confirm the rebuilt `dist/github-tool-web.exe` launches and serves the UI.
+
+**Done when:** all dependencies are current, `pip-audit` reports no untriaged advisories, formatting/type checks are wired into the dev workflow, and the exe is rebuilt.
+
+## Phase 19 — Repo watchlist with star-change digests (2–3 days)
+
+- [x] 19.1 Schema: a `watchlist` table (repo_id unique, note, created_at) plus an additive migration, mirroring the saved-searches pattern — plus a `watchlist_state` key/value table for the digest baseline.
+- [x] 19.2 Engine `trends.watchlist_digest()`: for each watched repo, star gain per window (1/7/30d) since the previous digest, computed from existing snapshot/star_daily data; repos whose snapshots lag get an honest "stale data" flag, never a fabricated zero. `series_by_id` accepts injected series so tests pay nothing twice.
+- [x] 19.3 Web UI: watch/unwatch buttons on the repo page and rows of trends/search results, a `/watchlist` page listing watched repos with per-window gains and the digest state, and CSV/MD/JSON export through `view=watchlist` sharing the same parse and owner.
+- [x] 19.4 CLI `watch add/remove/list/digest`: `--json` digest output matches the web export rows exactly (pinned by a test, as in Phase 17).
+- [x] 19.5 Digest persistence: `watchlist_state` stores the last-digest baseline so consecutive digests report only new gains (a same-day re-digest honestly reports +0, complete); `digest --reset` re-baselines.
+- [x] 19.6 Docs (README CLI/view rows, user-guide section) and a Phase 19 section in `docs/live-validation.md` with measured timings.
+
+**Done when:** watching a repo from web or CLI, running `digest`, and exporting produce identical, honest numbers, and the suite stays green. — Met; 620 tests pass, ruff and mypy clean.
+
+## Phase 20 — RSS/Atom feeds for trends (1 day)
+
+- [x] 20.1 Atom feed generator over the trend rows: `/feeds/trends.xml` honoring the same keyword/language/window/sort params as `/trends`, with stable entry IDs (repo URL + window) and `updated` from snapshot data. — Built in `github_tool/feeds.py`: one `parse_trend_filters` helper shared by the page and the feed, so both call the same `get_trending` (no duplicated query logic); entry IDs are `urn:github-tool:trends:{window}:{repo URL}`; `updated` comes from the `latest_snapshot_by_id` out-param of the one bulk read the ranking already makes (the `daily_by_id` precedent), so two renders over unchanged data are byte-identical; `<link rel="self">` echoes the feed's own query; content type `application/atom+xml`.
+- [x] 20.2 Feed autodiscovery `<link rel="alternate">` on `/trends` and the home page; a "Feed" link in the page header. — Both reflect the current filters; the CLI's `--feed-url` output is pinned byte-equal to the page's link.
+- [x] 20.3 CLI `trends --feed-url` printing the feed URL for the current filters (no fetch, offline-safe). — Pure URL construction through the same `feeds.TrendFilters` vocabulary; returns before the database is opened (a test pins that the db file is never created).
+- [x] 20.4 Tests: well-formed XML, stable IDs across two renders with unchanged data, changed ordering when the window changes, and offline mode returning the feed from the index. — Plus refusal parity pinned: an unknown `window`/`sort`/`keyword` on the feed returns the same 400 body the page returns, never a silent coercion.
+
+**Done when:** a feed reader subscribed to `/feeds/trends.xml?window=7d` shows the weekly movers without visiting the UI. — Met; 629 tests pass, ruff and mypy clean, offline feed measured at ~105–213 ms on the seeded 500-repo index (`docs/live-validation.md`).
+
+## Phase 21 — Independent review passes (½ day per round)
+
+- [x] 21.1 One reviewer agent round over the Phase 18–20 diff: correctness, honesty of incomplete-data handling, export/view parity, and token hygiene. Findings fixed with a regression test each, recorded in `docs/review-fixes.md`. — Met: 10 findings (3 blocking, 7 recommended), all fixed with a regression test each; 637 tests pass, ruff and mypy clean.
+- [x] 21.2 Final maintainer pass: README/roadmap statuses updated, full suite + ruff + exe build verified, live-validation updated.
+
+---
+
+# Phase 22 — Instant navigation: materialized view cache, prewarm, ETags (2–3 days)
+
+**Measured baseline (live index, 36k repos, offline mode):** `/trends` 6.7–11.7 s, `/views/languages` 8.3–9.2 s, `/views/new` 7.4–15.5 s, `/leaderboards` 5.8–6.6 s, `/keywords` 6.9–7.7 s, `/views/compare` ~5 s, `/search` 0.5–1 s, exports ~1 s. Every click recomputes bulk trend windows from `star_daily`/`snapshots` from scratch. Pre-generated flat files were rejected: the views need queryable rows, not files — a cache table serves HTML, JSON, and exports from one owner.
+
+- [x] 22.1 Cache layer: a `view_cache` table (key TEXT PK, payload TEXT, computed_at, meta JSON) written by one cache module; engine-heavy views (`/trends`, `/leaderboards`, `/views/*`, `/keywords`, HF rankings) read-through on a cache hit and recompute on a miss; `X-Cache: hit/miss` header on every served view; pages show an honest "computed at" stamp with a Refresh (bypass) affordance.
+- [x] 22.2 Invalidation: crawl completion and `hf-snapshot` drop/refresh affected keys; a `cache-clear` CLI command; cache is versioned (schema/algorithm version in the key) so upgrades never serve stale math.
+- [x] 22.3 Prewarm thread: at server start and after every crawl completes, a daemon thread re-renders the hot set (home, trends for every predefined keyword × default windows × default sort, leaderboards, views, keywords hub, HF pages) and the matching exports; startup never blocks on the warmer.
+- [x] 22.4 HTTP freshness: strong ETag per rendered view (hash of payload) with 304 responses, plus `Cache-Control: private, max-age` tuned per view class.
+- [x] 22.5 Index audit: `EXPLAIN QUERY PLAN` the hot engine queries; add indexes only where a scan remains.
+- [x] 22.6 Benchmark script (`scripts/benchmark_views.py`) that prints the per-view table against a DB; before/after recorded in `docs/performance.md` with the live numbers; targets: repeat click ≤ 50 ms server-side, first-click-after-crawl served from prewarm cache for the hot set.
+- [x] 22.7 Regression tests: hit/miss/invalidation/version-bump, 304 round-trip, prewarm populates without blocking startup, exports share the cache, honesty stamp present on stale-while-revalidate pages.
+
+**Done when:** a second click on any hot view renders from cache in tens of milliseconds, a fresh crawl leaves the server serving instantly while refreshing in the background, the suite stays green.

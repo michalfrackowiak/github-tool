@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import os
+
+# Phase 22: apps built by the suite start cold — the view-cache prewarm is a
+# background thread keyed to real server startup, so tests opt out globally
+# and exercise viewcache.prewarm directly where the behavior is under test.
+os.environ.setdefault("GITHUB_TOOL_SKIP_PREWARM", "1")
+
 from datetime import date
 
 import pytest

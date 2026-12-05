@@ -89,7 +89,9 @@ def snapshot_hf_counters(
     if repo_ids is not None:
         repos = db.get_hf_repos(repo_ids, kind)
     else:
-        repos = db.list_hf_repos(kind=kind, limit=limit if limit is not None else 1_000_000)
+        repos = db.list_hf_repos(
+            kind=kind, limit=limit if limit is not None else 1_000_000
+        )
     if limit is not None and repo_ids is None:
         repos = repos[:limit]
 
@@ -134,9 +136,7 @@ def hf_gain(
     today = _today(today)
     repo = db.get_hf_repo(repo_id, kind)
     created = _parse_date(repo.created_at) if repo else None
-    windows = db.hf_windows(
-        repo_id, (counter,), (days,), today=today, created=created
-    )
+    windows = db.hf_windows(repo_id, (counter,), (days,), today=today, created=created)
     if counter not in windows:
         return 0, False
     return windows[counter][days]
@@ -157,7 +157,9 @@ def hf_counter_gains(
     today = _today(today)
     repo = db.get_hf_repo(repo_id)
     created = _parse_date(repo.created_at) if repo else None
-    return db.hf_windows(repo_id, tuple(counters), HF_WINDOWS, today=today, created=created)
+    return db.hf_windows(
+        repo_id, tuple(counters), HF_WINDOWS, today=today, created=created
+    )
 
 
 def hf_day_bounds(

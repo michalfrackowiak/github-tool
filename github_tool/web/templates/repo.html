@@ -21,6 +21,19 @@
         title="Copy the clone command to the clipboard" aria-label="Copy the clone command to the clipboard">Copy clone command</button>
       <button type="button" class="button small copy" data-copy="{{ repo.full_name }}"
         title="Copy the repository name to the clipboard" aria-label="Copy the repository name to the clipboard">Copy name</button>
+      {% if repo.id in watched %}
+      <form method="post" action="/unwatch" class="inline">
+        <input type="hidden" name="repo" value="{{ repo.full_name }}">
+        <input type="hidden" name="back" value="/repo/{{ repo.full_name }}">
+        <button type="submit" class="button small" title="Stop watching this repo">Unwatch</button>
+      </form>
+      {% else %}
+      <form method="post" action="/watch" class="inline">
+        <input type="hidden" name="repo" value="{{ repo.full_name }}">
+        <input type="hidden" name="back" value="/repo/{{ repo.full_name }}">
+        <button type="submit" class="button small" title="Add this repo to the watchlist; star gains show on /watchlist">☆ Watch</button>
+      </form>
+      {% endif %}
     </p>
   </div>
   <div class="spark">{{ series|sparkline }}</div>

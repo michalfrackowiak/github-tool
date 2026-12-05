@@ -95,10 +95,7 @@ def _candidates(
         wanted = license.strip().lower()
         repos = [r for r in repos if (r.license or "").strip().lower() == wanted]
     if max_fork_ratio is not None:
-        repos = [
-            r for r in repos
-            if r.forks / max(r.stars, 1) <= max_fork_ratio
-        ]
+        repos = [r for r in repos if r.forks / max(r.stars, 1) <= max_fork_ratio]
     return repos
 
 
@@ -121,12 +118,7 @@ def candidate_repos(
 
 
 def _ineligible(repo: Repo | None, min_stars: int) -> bool:
-    return (
-        repo is None
-        or repo.archived
-        or repo.fork
-        or repo.stars < min_stars
-    )
+    return repo is None or repo.archived or repo.fork or repo.stars < min_stars
 
 
 def backfill_star_history(
@@ -235,7 +227,9 @@ def _snapshot_repos(client, chunk: list[str]) -> list[Repo]:
             # Isolated the vanished repo itself: skip it rather than fail the run.
             return []
         middle = len(chunk) // 2
-        return _snapshot_repos(client, chunk[:middle]) + _snapshot_repos(client, chunk[middle:])
+        return _snapshot_repos(client, chunk[:middle]) + _snapshot_repos(
+            client, chunk[middle:]
+        )
 
 
 def star_gain(
@@ -259,7 +253,8 @@ def star_gain(
         first, _ = db.star_day_bounds(repo_id, days, today)
         start = today - timedelta(days=max(days - 1, 0))
         complete = first is not None and (
-            first <= start + timedelta(days=2) or (created is not None and created >= start)
+            first <= start + timedelta(days=2)
+            or (created is not None and created >= start)
         )
         if complete:
             return total, True
@@ -298,21 +293,18 @@ def compute_trend_row(
     gains: dict[int, int] = {}
     has_data: dict[int, bool] = {}
     windows = (
-        windows if windows is not None
+        windows
+        if windows is not None
         else db.trend_windows(repo.id, WINDOWS_DAYS, today, created)
     )
     for window in WINDOWS_DAYS:
         gains[window], has_data[window] = windows[window]
     daily_gains: dict[int, int] | None = None
     if daily is not None:
-        daily_gains = {
-            (today - point.day).days: point.gained for point in daily
-        }
+        daily_gains = {(today - point.day).days: point.gained for point in daily}
 
     if has_data[7]:
-        relative_growth = round(
-            gains[7] / max(repo.stars - gains[7], 1) * 100, 2
-        )
+        relative_growth = round(gains[7] / max(repo.stars - gains[7], 1) * 100, 2)
     else:
         relative_growth = None
 
@@ -473,9 +465,7 @@ def _language_percentiles(rows: list[TrendRow]) -> list[TrendRow]:
         pool = len(group)
         for rank, row in enumerate(group, start=1):
             row.language_percentile = (
-                100.0
-                if pool < 2
-                else round(100 * (pool - rank) / (pool - 1), 1)
+                100.0 if pool < 2 else round(100 * (pool - rank) / (pool - 1), 1)
             )
     return rows
 
@@ -494,6 +484,7 @@ def _trend_pool(
     max_fork_ratio: float | None = None,
     active_within_days: int | None = None,
     with_daily: bool = False,
+    latest_snapshot_by_id: dict[int, date] | None = None,
 ) -> list[TrendRow]:
     """One candidate pool, one bulk window read, one ``TrendRow`` per repo.
 
@@ -517,7 +508,8 @@ def _trend_pool(
     if active_within_days is not None:
         cutoff = today - timedelta(days=active_within_days)
         repos = [
-            r for r in repos
+            r
+            for r in repos
             if (pushed := _parse_date(r.pushed_at)) is not None and pushed >= cutoff
         ]
     daily_by_id: dict[int, list[StarDay]] | None = {} if with_daily else None
@@ -527,6 +519,7 @@ def _trend_pool(
         today,
         {r.id: _parse_date(r.created_at) for r in repos},
         daily_by_id=daily_by_id,
+        latest_snapshot_by_id=latest_snapshot_by_id,
     )
     return [
         compute_trend_row(
@@ -558,6 +551,7 @@ def get_trending(
     min_gain: int = 0,
     complete_only: bool = False,
     max_stars: int | None = None,
+    latest_snapshot_by_id: dict[int, date] | None = None,
 ) -> list[TrendRow]:
     """Rank candidate repos by recent star activity.
 
@@ -571,6 +565,11 @@ def get_trending(
     can outrank a 60,000-star repo growing 1%. It is a filter, applied to the
     pool, so it also narrows every other sort — unlike ``limit``, which must
     never pre-filter (see the note in ``_trend_pool`` callers).
+
+    ``latest_snapshot_by_id`` is an optional out-param (the ``daily_by_id``
+    precedent): the most recent snapshot day per ranked repo, filled from the
+    one bulk read this call already makes. The Atom feed uses it for its
+    ``updated`` timestamps so a second observation query is never needed.
     """
     if window not in WINDOWS_DAYS:
         raise ValueError(f"window must be one of {WINDOWS_DAYS}, got {window!r}")
@@ -601,6 +600,7 @@ def get_trending(
         max_fork_ratio=max_fork_ratio,
         active_within_days=active_within_days,
         with_daily=sort in _DAILY_SHAPE_SORTS,
+        latest_snapshot_by_id=latest_snapshot_by_id,
     )
     rows = _sorted_rows(rows, sort, window)
     if complete_only:
@@ -850,7 +850,8 @@ def keyword_rankings(
             # ``most_gained`` is the board's own ordering, so the top mover here
             # is the one the keyword board would show first.
             counted = [
-                row for row in _sorted_rows(group_rows, "most_gained", period)
+                row
+                for row in _sorted_rows(group_rows, "most_gained", period)
                 if row.gain(period) >= min_gain
             ]
             pool = len(group_rows)
@@ -863,9 +864,7 @@ def keyword_rankings(
                     # A predefined keyword shows its display name; an arbitrary
                     # label (a discovery ``hint``, say) shows itself.
                     "name": (
-                        KEYWORD_BY_SLUG[name].name
-                        if name in KEYWORD_BY_SLUG
-                        else name
+                        KEYWORD_BY_SLUG[name].name if name in KEYWORD_BY_SLUG else name
                     ),
                     "pool": pool,
                     "total_gain": total_gain,
@@ -1004,8 +1003,12 @@ def compare_window(
         active_within_days=active_within_days,
     )
     return {
-        "gainers": [r for r in _sorted_rows(rows, "most_gained", window) if r.gain(window) > 0][:top],
-        "decliners": [r for r in _sorted_rows(rows, "decaying", window) if r.gain(window) < 0][:top],
+        "gainers": [
+            r for r in _sorted_rows(rows, "most_gained", window) if r.gain(window) > 0
+        ][:top],
+        "decliners": [
+            r for r in _sorted_rows(rows, "decaying", window) if r.gain(window) < 0
+        ][:top],
     }
 
 
@@ -1159,3 +1162,150 @@ def star_series(
         series.append((current.isoformat(), max(0, value)))
         current += timedelta(days=1)
     return series
+
+
+# ------------------------------------------------- Phase 19: repo watchlist
+# The digest windows are the three short ones: the watchlist is a "what moved
+# since I last looked" surface, and 90/365-day windows would report mostly
+# gains older than the previous digest.
+WATCH_WINDOWS: tuple[int, ...] = (1, 7, 30)
+
+
+def _digest_gain(
+    daily: Sequence[tuple[date, int]],
+    snapshots: Sequence[tuple[date, int]],
+    since: date,
+    today: date,
+    created: date | None = None,
+) -> tuple[int, bool]:
+    """Gain over ``since < day <= today`` plus whether the range is covered.
+
+    The same honesty rules ``_windows_from_rows`` applies, clamped to a
+    digest baseline instead of a fixed window start: a daily series that
+    reaches both ends of the range is a complete gain, snapshot rows that
+    bracket both ends are a complete gain, and anything else is the observed
+    change across the days actually stored with ``complete=False`` — never a
+    fabricated zero presented as real data. A repo created inside the range
+    is exempt, exactly like there: its stored history covers its whole
+    lifetime, so there is no earlier data to be missing.
+    """
+    if since >= today:
+        # A digest re-run the same day has no time to report on: zero new
+        # gains is the true answer, not missing data, so the window counts
+        # as complete rather than flagging the repo stale.
+        return 0, True
+    created_exempt = created is not None and created >= since
+    in_window = [(d, g) for d, g in daily if since < d <= today]
+    if in_window:
+        complete = (
+            (min(d for d, _ in in_window) - since).days <= 2
+            and (today - max(d for d, _ in in_window)).days <= 2
+        ) or created_exempt
+        if complete:
+            return sum(g for _, g in in_window), True
+    latest = snapshots[-1] if snapshots and snapshots[-1][0] <= today else None
+    baseline = next(((d, s) for d, s in reversed(snapshots) if d <= since), None)
+    if latest is not None and baseline is not None:
+        bracketed = (today - latest[0]).days <= 2 and (since - baseline[0]).days <= 2
+        observed = latest[1] - baseline[1]
+        return observed, bracketed or created_exempt
+    if in_window:
+        return sum(g for _, g in in_window), created_exempt
+    return 0, created_exempt
+
+
+def watchlist_digest(
+    db,
+    *,
+    baseline: date | None = None,
+    today: date | None = None,
+    series_by_id: Mapping[
+        int, tuple[Sequence[tuple[date, int]], Sequence[tuple[date, int]]]
+    ]
+    | None = None,
+    created_by_id: Mapping[int, date | None] | None = None,
+) -> list[dict]:
+    """Per-window star gains for every watched repo, one row per repo.
+
+    The digest question is "what changed since I last looked", so each window
+    gain covers ``max(today - window, baseline)`` through today: with a stored
+    baseline the 7-day column reports only the *new* gain of the last 7 days,
+    and with no baseline it is the ordinary last-7-days gain. The baseline
+    itself comes from ``db.watchlist_state()`` unless passed explicitly.
+
+    Data sources and honesty rules are the existing ones, not new ones: the
+    same bulk shape ``bulk_trend_windows`` reads (per-day gains plus
+    snapshots), the same two-day bracketing ``db.snapshot_gain`` applies, and
+    the same incomplete-data rule the whole trend engine follows — a repo
+    whose stored data does not cover a window reports the observed change with
+    ``complete_<n>`` false and ``stale`` true, never a quiet zero.
+
+    ``series_by_id`` accepts the ``(daily, snapshots)`` pair per repo id, the
+    same injection ``keyword_rankings`` offers for its membership map: a test
+    or a caller that already holds the series pays nothing twice, and the
+    engine's math is pinned without a database. Repos absent from the mapping
+    read as stale with a zero gain, which is the honest description of "no
+    data", not a lie about the stars.
+
+    ``created_by_id`` carries each repo's creation day so ``_digest_gain`` can
+    grant the new-repo exemption ``_windows_from_rows`` grants: a repo whose
+    whole lifetime fits inside a window cannot have missing earlier data. The
+    digest's threshold is one day looser at the exact boundary — a repo
+    created on ``since`` itself qualifies, because the digest window is
+    ``(since, today]`` while the trend window starts a day later. It is read
+    from the bulk series call when that runs; an injected ``series_by_id`
+    pairs with an explicitly passed map.
+    """
+    today = _today(today)
+    if baseline is None:
+        stored = db.watchlist_state().get("baseline")
+        try:
+            baseline = date.fromisoformat(stored) if stored else None
+        except ValueError:
+            baseline = None
+
+    watched = db.list_watchlist()
+    if not watched:
+        return []
+
+    series = series_by_id
+    if series is None:
+        # The bulk read must reach two days past every window's start, because
+        # a snapshot that brackets a window may sit just before it (the same
+        # two-day tolerance ``db.snapshot_gain`` applies to both ends).
+        earliest = min(
+            today - timedelta(days=max(WATCH_WINDOWS)), baseline or today
+        ) - timedelta(days=2)
+        created_dates: dict[int, date | None] = {}
+        series = db.bulk_star_series(
+            [row["repo_id"] for row in watched],
+            since=earliest,
+            today=today,
+            created_by_id=created_dates,
+        )
+        created_by_id = created_dates if created_dates else created_by_id
+
+    rows: list[dict] = []
+    for entry in watched:
+        repo_id = entry["repo_id"]
+        daily, snapshots = series.get(repo_id, ((), ()))  # type: ignore[assignment]
+        row: dict = {
+            "full_name": entry["full_name"],
+            "url": entry["url"],
+            "language": entry["language"] or "",
+            "stars": entry["stars"],
+            "note": entry["note"] or "",
+            "stale": False,
+        }
+        repo_created = (created_by_id or {}).get(repo_id)
+        for window in WATCH_WINDOWS:
+            since = today - timedelta(days=window)
+            if baseline is not None and baseline > since:
+                since = baseline
+            gain, complete = _digest_gain(daily, snapshots, since, today, repo_created)
+            row[f"gain_{window}d"] = gain
+            row[f"complete_{window}d"] = complete
+            row["stale"] = row["stale"] or not complete
+        rows.append(row)
+    rows.sort(key=lambda row: (-row["gain_7d"], row["full_name"]))
+    return rows

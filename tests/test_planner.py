@@ -88,7 +88,9 @@ def test_over_cap_base_query_splits_by_stars_ranges():
 def test_open_ended_bucket_splits_by_created_date_and_overflows_only_at_leaf():
     def count_fn(query: str) -> int:
         if "created:" in query:
-            match = re.search(r"created:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})", query)
+            match = re.search(
+                r"created:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})", query
+            )
             if match:
                 start = date.fromisoformat(match.group(1))
                 end = date.fromisoformat(match.group(2))
@@ -181,10 +183,7 @@ def test_compose_query_emits_every_steering_qualifier_in_one_place():
         == "rag pushed:>=2026-09-01"
     )
     # A ceiling with no floor is the open-ended <= form.
-    assert (
-        compose_query("rag", None, (0, None), max_stars=20000)
-        == "rag stars:<=20000"
-    )
+    assert compose_query("rag", None, (0, None), max_stars=20000) == "rag stars:<=20000"
     assert compose_query("rag", None, (0, None), license="apache-2.0") == (
         "rag license:apache-2.0"
     )
@@ -192,15 +191,15 @@ def test_compose_query_emits_every_steering_qualifier_in_one_place():
         "rag archived:false"
     )
     # No steering means no new qualifier: the default query is unchanged.
-    assert compose_query("rag", "Python", (10, 49)) == "rag language:Python stars:10..49"
+    assert (
+        compose_query("rag", "Python", (10, 49)) == "rag language:Python stars:10..49"
+    )
 
 
 def test_ceiling_and_floor_fold_into_one_qualifier_each():
     # GitHub unions repeated qualifiers of the same kind instead of intersecting
     # them, so a ceiling beside a range must replace the clause, not add one.
-    query = compose_query(
-        "rag", None, (5000, 19999), min_stars=20, max_stars=20000
-    )
+    query = compose_query("rag", None, (5000, 19999), min_stars=20, max_stars=20000)
     assert query == "rag stars:5000..19999"
     assert query.count("stars:") == 1
 
@@ -210,7 +209,10 @@ def test_ceiling_and_floor_fold_into_one_qualifier_each():
 
     # The same rule for the recency floor: one created: clause per query.
     query = compose_query(
-        "rag", None, (0, None), (date(2026, 10, 1), date(2026, 11, 1)),
+        "rag",
+        None,
+        (0, None),
+        (date(2026, 10, 1), date(2026, 11, 1)),
         created_after=date(2026, 9, 1),
     )
     assert query == "rag created:2026-10-01..2026-11-01"
@@ -219,7 +221,10 @@ def test_ceiling_and_floor_fold_into_one_qualifier_each():
     # A slice range that predates the floor keeps the floor, so the query still
     # asks a question GitHub can answer instead of an inverted range.
     query = compose_query(
-        "rag", None, (0, None), (date(2010, 1, 1), date(2010, 6, 1)),
+        "rag",
+        None,
+        (0, None),
+        (date(2010, 1, 1), date(2010, 6, 1)),
         created_after=date(2026, 9, 1),
     )
     assert query == "rag created:>=2026-09-01"
@@ -343,13 +348,21 @@ def test_an_inverted_star_range_is_refused_rather_than_composed():
 def test_a_ceiling_below_the_floor_is_refused():
     with pytest.raises(ValueError):
         plan_slices(
-            "rag", "Python", lambda query: 5,
-            today=date(2026, 11, 24), min_stars=100, max_stars=50,
+            "rag",
+            "Python",
+            lambda query: 5,
+            today=date(2026, 11, 24),
+            min_stars=100,
+            max_stars=50,
         )
     with pytest.raises(ValueError):
         plan_keyword(
-            "rag", "Python", lambda query: 5,
-            today=date(2026, 11, 24), min_stars=100, max_stars=50,
+            "rag",
+            "Python",
+            lambda query: 5,
+            today=date(2026, 11, 24),
+            min_stars=100,
+            max_stars=50,
         )
 
 
@@ -377,7 +390,9 @@ def test_dry_planning_needs_no_count_function():
 
 def test_compose_query_formats_stars_and_dates():
     assert compose_query("rag", None, (0, None)) == "rag"
-    assert compose_query("rag", "Python", (10, 49)) == "rag language:Python stars:10..49"
+    assert (
+        compose_query("rag", "Python", (10, 49)) == "rag language:Python stars:10..49"
+    )
     assert compose_query("rag", None, (100000, None)) == "rag stars:>=100000"
     assert compose_query("rag", None, (0, 4999), min_stars=10) == "rag stars:10..4999"
     assert (
@@ -435,8 +450,11 @@ def test_last_allowed_count_is_not_mislabelled_as_overflow():
 
 def test_max_slices_emits_one_explicit_truncation_marker():
     slices = plan_slices(
-        "rag", "Python", lambda _q: 5000,
-        today=date(2026, 11, 24), max_slices=2,
+        "rag",
+        "Python",
+        lambda _q: 5000,
+        today=date(2026, 11, 24),
+        max_slices=2,
     )
     markers = [sl for sl in slices if sl.truncated]
     assert len(markers) == 1
@@ -462,7 +480,7 @@ def _bucketed_counts(base: str, ceiling: int) -> "object":
             return 5000
         if "stars:" in query:
             return 5
-        return 10 ** 9
+        return 10**9
 
     return count
 
@@ -547,8 +565,13 @@ def test_license_keys_are_only_values_github_search_accepts():
     from github_tool.crawler import LICENSE_KEYS
 
     rejected = {
-        "apache-1.1", "cdla-permissive-2.0", "cdla-sharing-1.0", "mpl-1.1",
-        "noassertion", "python-2.0", "zpl-2.1",
+        "apache-1.1",
+        "cdla-permissive-2.0",
+        "cdla-sharing-1.0",
+        "mpl-1.1",
+        "noassertion",
+        "python-2.0",
+        "zpl-2.1",
     }
     assert rejected.isdisjoint(LICENSE_KEYS)
     assert len(LICENSE_KEYS) == len(set(LICENSE_KEYS))

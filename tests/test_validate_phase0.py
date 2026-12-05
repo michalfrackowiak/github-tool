@@ -104,12 +104,16 @@ def test_check_star_history_tolerates_malformed_and_unexpected_shapes():
             "legacy dict",
             lambda: httpx.Response(
                 200,
-                json={"Count": 1, "value": [{"week": "2026-W47", "total": 9, "days": [1, 2]}]},
+                json={
+                    "Count": 1,
+                    "value": [{"week": "2026-W47", "total": 9, "days": [1, 2]}],
+                },
             ),
         ),
     ]
 
     for name, factory in cases:
+
         def handler(request: httpx.Request, factory=factory) -> httpx.Response:
             return factory()
 

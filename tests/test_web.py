@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 import html
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
 
 import pytest
 from fastapi.testclient import TestClient
@@ -190,11 +191,15 @@ def test_trends_page_shows_gain_and_new_badge(web, db, make_repo):
 def test_trends_page_accepts_hot_new_keyword_min_gain_and_limit(web, db, make_repo):
     today = _today()
     created = (today - timedelta(days=10)).isoformat() + "T00:00:00Z"
-    db.upsert_repo(make_repo(211, "acme/hot", stars=100, created_at=created), keyword="rag")
+    db.upsert_repo(
+        make_repo(211, "acme/hot", stars=100, created_at=created), keyword="rag"
+    )
     db.save_star_days(211, [StarDay(today, 10), StarDay(today - timedelta(days=1), 5)])
 
     client = web(client=FakeClient())
-    response = client.get("/trends?window=7d&sort=hot_new&keyword=rag&min_gain=0&limit=10")
+    response = client.get(
+        "/trends?window=7d&sort=hot_new&keyword=rag&min_gain=0&limit=10"
+    )
     assert response.status_code == 200
     assert "acme/hot" in response.text
     assert "hot_new" in response.text
@@ -313,11 +318,7 @@ def test_trends_page_without_rates_hides_the_rate_columns(web, db, make_repo):
 
 
 def test_repo_page_sanitises_readme_and_extracts_install_command(web, db, make_repo):
-    readme = (
-        "# Demo\n\n"
-        "<script>alert(1)</script>\n\n"
-        "```bash\npip install demo\n```\n"
-    )
+    readme = "# Demo\n\n<script>alert(1)</script>\n\n```bash\npip install demo\n```\n"
     db.upsert_repo(
         make_repo(
             204,
@@ -367,7 +368,9 @@ def test_saved_search_post_get_and_delete(web, db):
     assert listing.status_code == 200
     assert "myragsearch" in listing.text
 
-    deleted = client.post("/saved/delete", data={"name": "myragsearch"}, follow_redirects=False)
+    deleted = client.post(
+        "/saved/delete", data={"name": "myragsearch"}, follow_redirects=False
+    )
     assert deleted.status_code == 303
     assert "myragsearch" not in client.get("/saved").text
 
@@ -379,14 +382,20 @@ def test_export_csv_and_markdown(web, db, make_repo):
     csv_response = client.get("/export.csv")
     assert csv_response.status_code == 200
     assert csv_response.headers["content-type"].startswith("text/csv")
-    assert "attachment; filename=github-tool.csv" in csv_response.headers["content-disposition"]
+    assert (
+        "attachment; filename=github-tool.csv"
+        in csv_response.headers["content-disposition"]
+    )
     assert "full_name" in csv_response.text
     assert "acme/exportable" in csv_response.text
 
     md_response = client.get("/export.md")
     assert md_response.status_code == 200
     assert md_response.headers["content-type"].startswith("text/markdown")
-    assert "attachment; filename=github-tool.md" in md_response.headers["content-disposition"]
+    assert (
+        "attachment; filename=github-tool.md"
+        in md_response.headers["content-disposition"]
+    )
     assert "acme/exportable" in md_response.text
 
 
@@ -459,7 +468,11 @@ def test_search_sort_forks_orders_results_by_forks(web, db, make_repo):
 
 
 def test_api_search_multi_language_shows_per_language_breakdown(web, db, make_repo):
-    client = web(client=FakeClient(repos=[make_repo(212, "acme/multi", language="Python", stars=30)]))
+    client = web(
+        client=FakeClient(
+            repos=[make_repo(212, "acme/multi", language="Python", stars=30)]
+        )
+    )
 
     response = client.get("/search?keyword=rag&source=api&language=Python&language=Go")
 
@@ -717,7 +730,9 @@ def test_failed_api_search_still_creates_history(web, db):
     assert entries[0]["params"]["keyword"] == "rag"
 
 
-def test_history_write_failure_does_not_hide_search_results(web, db, make_repo, monkeypatch):
+def test_history_write_failure_does_not_hide_search_results(
+    web, db, make_repo, monkeypatch
+):
     db.upsert_repo(
         make_repo(210, "acme/history-failure", description="rag", language="Python"),
         keyword="rag",
@@ -741,7 +756,10 @@ def test_crawl_form_validates_and_caps_numeric_options(web, db):
 
     assert client.post("/crawl", data={"profile": "not-a-profile"}).status_code == 400
     assert client.post("/crawl", data={"profile": "default"}).status_code == 400
-    assert client.post("/crawl", data={"profile": "ai", "max_slices": "abc"}).status_code == 400
+    assert (
+        client.post("/crawl", data={"profile": "ai", "max_slices": "abc"}).status_code
+        == 400
+    )
 
     response = client.post(
         "/crawl",
@@ -761,26 +779,40 @@ def test_crawl_form_refuses_a_nonsensical_steering_request(web, db):
     client.app.state.crawl_runner = lambda job_id, params: None
 
     # A ceiling below the floor matches nothing; GitHub would happily answer 0.
-    assert client.post(
-        "/crawl", data={"profile": "ai", "min_stars": "500", "max_stars": "100"}
-    ).status_code == 400
+    assert (
+        client.post(
+            "/crawl", data={"profile": "ai", "min_stars": "500", "max_stars": "100"}
+        ).status_code
+        == 400
+    )
     # A malformed date, an unknown license key and an unknown order are refused
     # with the same 400 rather than being silently dropped from the query.
-    assert client.post(
-        "/crawl", data={"profile": "ai", "pushed_after": "last tuesday"}
-    ).status_code == 400
-    assert client.post(
-        "/crawl", data={"profile": "ai", "created_after": "2026-13-01"}
-    ).status_code == 400
-    assert client.post(
-        "/crawl", data={"profile": "ai", "license": "mits"}
-    ).status_code == 400
-    assert client.post(
-        "/crawl", data={"profile": "ai", "slice_order": "sideways"}
-    ).status_code == 400
-    assert client.post(
-        "/crawl", data={"profile": "ai", "max_stars": "-5"}
-    ).status_code == 400
+    assert (
+        client.post(
+            "/crawl", data={"profile": "ai", "pushed_after": "last tuesday"}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/crawl", data={"profile": "ai", "created_after": "2026-13-01"}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post("/crawl", data={"profile": "ai", "license": "mits"}).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/crawl", data={"profile": "ai", "slice_order": "sideways"}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post("/crawl", data={"profile": "ai", "max_stars": "-5"}).status_code
+        == 400
+    )
     assert db.active_crawl_job() is None
     assert "stars" in ", ".join(SLICE_ORDERS)
 
@@ -795,9 +827,12 @@ def test_crawl_form_refuses_a_future_recency_floor(web, db):
     client = web(client=FakeClient())
     client.app.state.crawl_runner = lambda job_id, params: None
 
-    assert client.post(
-        "/crawl", data={"profile": "ai", "pushed_after": "2099-01-01"}
-    ).status_code == 400
+    assert (
+        client.post(
+            "/crawl", data={"profile": "ai", "pushed_after": "2099-01-01"}
+        ).status_code
+        == 400
+    )
     assert db.active_crawl_job() is None
 
 
@@ -810,12 +845,14 @@ def test_crawl_form_refuses_a_non_numeric_star_field(web, db):
     client = web(client=FakeClient())
     client.app.state.crawl_runner = lambda job_id, params: None
 
-    assert client.post(
-        "/crawl", data={"profile": "ai", "min_stars": "abc"}
-    ).status_code == 400
-    assert client.post(
-        "/crawl", data={"profile": "ai", "max_stars": "lots"}
-    ).status_code == 400
+    assert (
+        client.post("/crawl", data={"profile": "ai", "min_stars": "abc"}).status_code
+        == 400
+    )
+    assert (
+        client.post("/crawl", data={"profile": "ai", "max_stars": "lots"}).status_code
+        == 400
+    )
     assert db.active_crawl_job() is None
 
 
@@ -834,15 +871,21 @@ def test_crawl_form_round_trips_every_steering_field(web, db):
             from github_tool.crawler import CrawlSummary
 
             return CrawlSummary(
-                run_id="steer-run", profile="ai", status="completed",
-                slices_total=1, slices_done=1,
+                run_id="steer-run",
+                profile="ai",
+                status="completed",
+                slices_total=1,
+                slices_done=1,
             )
 
     client = web(client=FakeClient())
     client.app.state.crawl_runner = lambda job_id, params: __import__(
         "github_tool.web.app", fromlist=["run_crawl_job"]
     ).run_crawl_job(
-        client.app.state.settings, job_id, params, db,
+        client.app.state.settings,
+        job_id,
+        params,
+        db,
         crawler_factory=SteeringCrawler,
         client_factory=lambda settings, database: FakeClient(),
     )
@@ -882,18 +925,27 @@ def test_crawl_form_round_trips_every_steering_field(web, db):
     options = seen["options"]
     assert isinstance(options, CrawlOptions)
     assert options == CrawlOptions(
-        min_stars=250, max_stars=9000, created_after=date(2026, 1, 5),
-        pushed_after=date(2026, 9, 1), license="mit", exclude_archived=True,
-        slice_order="updated", in_readme=True, include_forks=True,
+        min_stars=250,
+        max_stars=9000,
+        created_after=date(2026, 1, 5),
+        pushed_after=date(2026, 9, 1),
+        license="mit",
+        exclude_archived=True,
+        slice_order="updated",
+        in_readme=True,
+        include_forks=True,
         max_pages_per_slice=2,
     )
     # The page bound is still passed as its own argument (documented override).
     assert seen["max_pages_per_slice"] == 2
     assert seen["profile"] == "ai"
     # An older job row without the new fields still rebuilds.
-    assert CrawlRequest.from_dict(
-        {"profile": "ai", "max_slices": 1, "max_pages_per_slice": 1}
-    ).slice_order == "stars"
+    assert (
+        CrawlRequest.from_dict(
+            {"profile": "ai", "max_slices": 1, "max_pages_per_slice": 1}
+        ).slice_order
+        == "stars"
+    )
 
 
 def test_crawl_page_offers_the_steering_controls(web):
@@ -901,8 +953,12 @@ def test_crawl_page_offers_the_steering_controls(web):
     page = client.get("/crawl")
     assert page.status_code == 200
     for control in (
-        'name="min_stars"', 'name="max_stars"', 'name="created_after"',
-        'name="pushed_after"', 'name="license"', 'name="exclude_archived"',
+        'name="min_stars"',
+        'name="max_stars"',
+        'name="created_after"',
+        'name="pushed_after"',
+        'name="license"',
+        'name="exclude_archived"',
         'name="slice_order"',
     ):
         assert control in page.text
@@ -994,7 +1050,11 @@ def test_saved_page_escapes_param_values(web):
     client = web(client=FakeClient())
     client.post(
         "/saved",
-        data={"name": "evil params", "keyword": "rag", "q": "<script>alert(1)</script>"},
+        data={
+            "name": "evil params",
+            "keyword": "rag",
+            "q": "<script>alert(1)</script>",
+        },
         follow_redirects=False,
     )
 
@@ -1022,7 +1082,10 @@ def test_crawl_page_drops_refresh_affordance_when_finished(web, db):
     client = web(client=FakeClient())
     assert db.claim_crawl_job("finished-job", "ai", {"profile": "ai"}) is not None
     db.update_crawl_job(
-        "finished-job", status="completed", phase="done", finished_at="2026-11-29T12:00:00Z"
+        "finished-job",
+        status="completed",
+        phase="done",
+        finished_at="2026-11-29T12:00:00Z",
     )
 
     page = client.get("/crawl?job=finished-job").text
@@ -1068,7 +1131,9 @@ def test_trends_sort_options_explain_their_ranking(web):
     ):
         assert f'value="{value}"' in response.text
     assert "Ranks by absolute star gain in the selected window" in response.text
-    assert "Repos created in the last 90 days, ranked by relative growth" in response.text
+    assert (
+        "Repos created in the last 90 days, ranked by relative growth" in response.text
+    )
     assert "Ranks by total stars, ignoring the selected window" in response.text
 
 
@@ -1079,7 +1144,10 @@ def test_trends_table_scrolls_horizontally_on_small_screens(web, db, make_repo):
     response = client.get("/trends?window=7d&min_stars=0")
 
     assert '<div class="table-scroll">' in response.text
-    assert response.text.index('<div class="table-scroll">') < response.text.index("<table>")
+    assert response.text.index('<div class="table-scroll">') < response.text.index(
+        "<table>"
+    )
+
 
 def test_local_search_reports_indexed_matches_not_per_language(web, db, make_repo):
     db.upsert_repo(make_repo(910, "acme/index-a", language="Python"), keyword="rag")
@@ -1118,7 +1186,9 @@ def test_local_search_page_and_export_agree_on_the_keyword_filter(web, db, make_
 
 
 def test_api_single_language_search_reports_total_matches(web, db, make_repo):
-    repos = [make_repo(920 + i, f"acme/api-count-{i}", stars=300 - i * 10) for i in range(3)]
+    repos = [
+        make_repo(920 + i, f"acme/api-count-{i}", stars=300 - i * 10) for i in range(3)
+    ]
 
     class PagedClient(FakeClient):
         def search_repositories(self, query, **kwargs):
@@ -1127,7 +1197,9 @@ def test_api_single_language_search_reports_total_matches(web, db, make_repo):
             return SearchPage(
                 items=list(self.repos[:per_page]),
                 total_count=len(self.repos),
-                rate_limit=RateLimit(limit=30, remaining=29, reset=0, resource="search"),
+                rate_limit=RateLimit(
+                    limit=30, remaining=29, reset=0, resource="search"
+                ),
             )
 
     client = web(client=PagedClient(repos=repos))
@@ -1303,15 +1375,23 @@ def test_topbar_marks_the_current_page_for_assistive_tech(web):
 
 def test_pages_have_skip_link_landmark_and_scoped_headers(web, db, make_repo):
     readme = "## Install\n\n```bash\npip install demo\n```\n"
-    db.upsert_repo(make_repo(231, "acme/scoped", stars=100, readme_text=readme), keyword="rag")
+    db.upsert_repo(
+        make_repo(231, "acme/scoped", stars=100, readme_text=readme), keyword="rag"
+    )
     client = web(client=FakeClient())
 
     page = client.get("/").text
     # The skip link comes first in the body and points at the main landmark.
-    assert page.split("<body>", 1)[1].lstrip().startswith('<a class="skip" href="#main">')
-    assert "<main id=\"main\">" in page
+    assert (
+        page.split("<body>", 1)[1].lstrip().startswith('<a class="skip" href="#main">')
+    )
+    assert '<main id="main">' in page
 
-    for path in ("/trends?window=7d&min_stars=0", "/search?keyword=rag&source=local", "/repo/acme/scoped"):
+    for path in (
+        "/trends?window=7d&min_stars=0",
+        "/search?keyword=rag&source=local",
+        "/repo/acme/scoped",
+    ):
         body = client.get(path).text
         assert '<th scope="col">' in body, path
         assert "<th>" not in body, path
@@ -1320,9 +1400,11 @@ def test_pages_have_skip_link_landmark_and_scoped_headers(web, db, make_repo):
 def test_crawl_countdown_is_announced(web):
     client = web(client=FakeClient())
     client.app.state.crawl_runner = lambda job_id, params: None
-    job_id = client.post(
-        "/crawl", data={"profile": "ai"}, follow_redirects=False
-    ).headers["location"].split("job=")[1]
+    job_id = (
+        client.post("/crawl", data={"profile": "ai"}, follow_redirects=False)
+        .headers["location"]
+        .split("job=")[1]
+    )
 
     page = client.get(f"/crawl?job={job_id}").text
 
@@ -1331,7 +1413,11 @@ def test_crawl_countdown_is_announced(web):
 
 def test_style_css_wraps_long_values_and_supports_keyboard_skip():
     css = (
-        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "static" / "style.css"
+        Path(__file__).resolve().parents[1]
+        / "github_tool"
+        / "web"
+        / "static"
+        / "style.css"
     ).read_text(encoding="utf-8")
 
     assert ".mono, .param, td code { overflow-wrap: anywhere; }" in css
@@ -1353,7 +1439,9 @@ def test_saved_page_renders_history_timestamps_relatively(web, db):
     ]
     with db.connect() as conn:
         for row_id, stamp in zip((1, 2, 3), stamps):
-            conn.execute("UPDATE search_history SET created_at=? WHERE id=?", (stamp, row_id))
+            conn.execute(
+                "UPDATE search_history SET created_at=? WHERE id=?", (stamp, row_id)
+            )
 
     page = web(client=FakeClient()).get("/saved").text
 
@@ -1374,8 +1462,10 @@ def test_relativetime_filter_survives_missing_and_odd_values():
     assert _relative_time("not-a-timestamp") == "not-a-timestamp"
 
     def stamp(offset: timedelta) -> str:
-        return (datetime.now(timezone.utc) - offset).isoformat(timespec="seconds").replace(
-            "+00:00", "Z"
+        return (
+            (datetime.now(timezone.utc) - offset)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
         )
 
     assert _relative_time(stamp(timedelta(minutes=5))) == "5 minutes ago"
@@ -1385,8 +1475,10 @@ def test_relativetime_filter_survives_missing_and_odd_values():
     assert _relative_time("2020-01-01T00:00:00Z") == "2020-01-01"
     # Clock skew shows the date rather than a nonsense "in -N hours".
     future = (
-        datetime.now(timezone.utc) + timedelta(days=2)
-    ).isoformat(timespec="seconds").replace("+00:00", "Z")
+        (datetime.now(timezone.utc) + timedelta(days=2))
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
     assert _relative_time(future) == future[:10]
 
 
@@ -1427,7 +1519,9 @@ def test_saved_trends_replay_link_says_what_it_drops(web):
     )
 
     page = client.get("/saved").text
-    match = re.search(r'<a class="button small" href="(/trends\?[^"]+)"\s+title="([^"]+)"', page)
+    match = re.search(
+        r'<a class="button small" href="(/trends\?[^"]+)"\s+title="([^"]+)"', page
+    )
     assert match is not None, "the Trends replay link must explain itself"
     title = match.group(2)
     for dropped in ("q", "keyword", "source"):
@@ -1452,7 +1546,9 @@ def test_search_page_says_the_search_was_recorded(web, db, make_repo):
 
 def test_history_hint_is_omitted_when_the_write_fails(web, db, make_repo, monkeypatch):
     db.upsert_repo(
-        make_repo(233, "acme/recorded", description="rag", language="Python", stars=100),
+        make_repo(
+            233, "acme/recorded", description="rag", language="Python", stars=100
+        ),
         keyword="rag",
     )
 
@@ -1555,7 +1651,11 @@ def test_crawl_page_reports_what_a_finished_job_produced(web, db, make_repo):
     assert "index now holds 3 repos" in text
     assert "see what's rising" in text
     # Counts come first, the index size last, then the jump to the ranking.
-    assert text.index("23 new repos") < text.index("index now holds") < text.index("see what's rising")
+    assert (
+        text.index("23 new repos")
+        < text.index("index now holds")
+        < text.index("see what's rising")
+    )
     # The jump keeps the ranking it is talking about.
     assert 'href="/trends?window=today&sort=hot_new&limit=25"' in page
     assert client.get("/trends?window=today&sort=hot_new&limit=25").status_code == 200
@@ -1564,9 +1664,11 @@ def test_crawl_page_reports_what_a_finished_job_produced(web, db, make_repo):
 def test_crawl_page_omits_the_outcome_sentence_while_a_job_runs(web, db):
     client = web(client=FakeClient())
     client.app.state.crawl_runner = lambda job_id, params: None
-    job_id = client.post(
-        "/crawl", data={"profile": "ai"}, follow_redirects=False
-    ).headers["location"].split("job=")[1]
+    job_id = (
+        client.post("/crawl", data={"profile": "ai"}, follow_redirects=False)
+        .headers["location"]
+        .split("job=")[1]
+    )
 
     page = client.get(f"/crawl?job={job_id}").text
 
@@ -1603,9 +1705,7 @@ def test_repo_page_copies_the_clone_line_and_the_repository_name(web, db, make_r
 
 def test_repo_page_install_rows_carry_copy_buttons(web, db, make_repo):
     readme = (
-        "# Demo\n\n"
-        "```bash\npip install demo\n```\n"
-        "```bash\ndocker run acme/demo\n```\n"
+        "# Demo\n\n```bash\npip install demo\n```\n```bash\ndocker run acme/demo\n```\n"
     )
     db.upsert_repo(
         make_repo(
@@ -1655,7 +1755,11 @@ def test_copy_helper_is_registered_once_and_degraded_in_the_markup():
 
 def test_copy_state_is_styled_in_css():
     css = (
-        Path(__file__).resolve().parents[1] / "github_tool" / "web" / "static" / "style.css"
+        Path(__file__).resolve().parents[1]
+        / "github_tool"
+        / "web"
+        / "static"
+        / "style.css"
     ).read_text(encoding="utf-8")
 
     assert ".copy[data-copied]" in css
@@ -1779,7 +1883,9 @@ def test_leaderboards_language_boards_have_no_language_column(web, db, make_repo
     assert '<th scope="col">Language</th>' not in response.text
 
 
-def test_leaderboards_empty_keyword_board_is_listed_rather_than_hidden(web, db, make_repo):
+def test_leaderboards_empty_keyword_board_is_listed_rather_than_hidden(
+    web, db, make_repo
+):
     # The keyword is in the index, but its only repo is below min_stars.
     db.upsert_repo(make_repo(243, "acme/tiny", stars=10), keyword="rag")
     client = web(client=FakeClient())
@@ -1796,7 +1902,9 @@ def test_leaderboards_empty_keyword_board_is_listed_rather_than_hidden(web, db, 
     assert "No repos indexed for this category" not in text
 
 
-def test_empty_keyword_board_distinguishes_no_index_from_filtered_out(web, db, make_repo):
+def test_empty_keyword_board_distinguishes_no_index_from_filtered_out(
+    web, db, make_repo
+):
     """An empty board says which truth it is: nothing indexed, or filtered out."""
     # The keyword is in the index, but its only repo sits below the star floor.
     db.upsert_repo(make_repo(951, "acme/tiny", stars=10), keyword="rag")
@@ -1860,10 +1968,7 @@ def test_leaderboards_export_matches_the_page_rows(web, db, make_repo):
     export_url = html.unescape(
         re.search(r'href="(/export\.json\?[^"]+)"', page.text).group(1)
     )
-    hrefs = [
-        href
-        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
-    ]
+    hrefs = [href for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)]
     assert hrefs, "leaderboard export buttons must stay linked"
 
     payload = client.get(export_url).json()
@@ -2043,8 +2148,13 @@ def test_trends_quick_picks_set_keyword_language_and_window(web, db, make_repo):
         "This month",
     }
     assert picks["AI · Python · 7d"] == "/trends?keyword=llm&language=Python&window=7d"
-    assert picks["Systems · Rust · 30d"] == "/trends?keyword=db&language=Rust&window=30d"
-    assert picks["Web · TypeScript · 30d"] == "/trends?keyword=api&language=TypeScript&window=30d"
+    assert (
+        picks["Systems · Rust · 30d"] == "/trends?keyword=db&language=Rust&window=30d"
+    )
+    assert (
+        picks["Web · TypeScript · 30d"]
+        == "/trends?keyword=api&language=TypeScript&window=30d"
+    )
     # The default page's own window is the active shortcut.
     assert 'aria-current="true">This week<' in page.text
 
@@ -2065,7 +2175,11 @@ def test_trends_quick_picks_set_keyword_language_and_window(web, db, make_repo):
     assert '<option value="Python" selected>' in applied.text
     assert '<option value="7d" selected>' in applied.text
     assert 'aria-current="true">AI · Python · 7d<' in applied.text
-    for label in ("Systems · Rust · 30d", "Web · TypeScript · 30d", "All · All · today"):
+    for label in (
+        "Systems · Rust · 30d",
+        "Web · TypeScript · 30d",
+        "All · All · today",
+    ):
         assert client.get(picks[label]).status_code == 200
 
 
@@ -2083,7 +2197,9 @@ def test_trends_window_shortcuts_keep_the_other_filters(web, db, make_repo):
         )
     }
     shortcuts = {
-        label: url for label, url in links.items() if label in {"Today", "This week", "This month"}
+        label: url
+        for label, url in links.items()
+        if label in {"Today", "This week", "This month"}
     }
     assert set(shortcuts) == {"Today", "This week", "This month"}
     assert 'aria-current="true">This week<' in page.text
@@ -2112,7 +2228,9 @@ def _seed_phase14(db, make_repo):
     rust = make_repo(1002, "acme/rust", stars=2_000, language="Rust")
     loser = make_repo(1003, "acme/loser", stars=1_000, language="Python")
     newborn = make_repo(
-        1004, "acme/newborn", stars=900,
+        1004,
+        "acme/newborn",
+        stars=900,
         created_at=(today - timedelta(days=3)).isoformat(),
     )
     for repo in (python_top, python_second, rust, loser, newborn):
@@ -2205,8 +2323,12 @@ def test_trends_cooling_sort_needs_a_reversal_inside_the_window(web, db, make_re
     steady = make_repo(1011, "acme/steady", stars=2000)
     for repo in (cooled, steady):
         db.upsert_repo(repo)
-    db.save_star_days(1010, [StarDay(today - timedelta(days=o), 40) for o in (3, 4, 5, 6)])
-    db.save_star_days(1010, [StarDay(today - timedelta(days=o), -10) for o in (0, 1, 2)])
+    db.save_star_days(
+        1010, [StarDay(today - timedelta(days=o), 40) for o in (3, 4, 5, 6)]
+    )
+    db.save_star_days(
+        1010, [StarDay(today - timedelta(days=o), -10) for o in (0, 1, 2)]
+    )
     db.save_star_days(1011, [StarDay(today - timedelta(days=o), 10) for o in range(7)])
 
     client = web(client=FakeClient())
@@ -2224,7 +2346,10 @@ def test_trends_page_shows_the_language_percentile_column(web, db, make_repo):
     response = client.get("/trends?window=7d&min_stars=0")
 
     assert response.status_code == 200
-    assert '<th scope="col" title="Percentile of this repo inside its own language for the applied sort, 100 = top">Lang. %</th>' in response.text
+    assert (
+        '<th scope="col" title="Percentile of this repo inside its own language for the applied sort, 100 = top">Lang. %</th>'
+        in response.text
+    )
     # Ranked by gain: py-top, py-second, rust, newborn (the loser is below the
     # default min-gain floor, so it is not on this page). Python holds three of
     # the four, so the second Python repo sits mid-group, not last.
@@ -2251,17 +2376,20 @@ def test_trends_export_carries_the_language_percentile(web, db, make_repo):
     payload = client.get(export_url).json()
     # Same positions the page shows, in the page's own order.
     assert [row["language_percentile"] for row in payload["rows"]] == [
-        100.0, 50.0, 100.0, 0.0,
+        100.0,
+        50.0,
+        100.0,
+        0.0,
     ]
     assert [row["full_name"] for row in payload["rows"]] == [
-        "acme/py-top", "acme/py-second", "acme/rust", "acme/newborn",
+        "acme/py-top",
+        "acme/py-second",
+        "acme/rust",
+        "acme/newborn",
     ]
 
     csv_body = client.get(
-        next(
-            href
-            for href in re.findall(r'href="(/export\.csv\?[^"]+)"', page.text)
-        )
+        next(href for href in re.findall(r'href="(/export\.csv\?[^"]+)"', page.text))
     ).text
     assert csv_body.splitlines()[0].split(",").index("language_percentile") == 10
     # A hand-built row with no measured position exports an empty cell, not 0.
@@ -2282,7 +2410,9 @@ def test_views_languages_matrix_pivots_one_row_per_language(web, db, make_repo):
     assert "Today" in text and "Last 7 days" in text
     # Python's top mover is the 33% grower, not the biggest repo in the group.
     row = next(
-        r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if "acme/py-top" in r
+        r
+        for r in re.findall(r"<tr>.*?</tr>", response.text, re.S)
+        if "acme/py-top" in r
     )
     assert "+100" in _plain_text(row)
     # The row shows the language's own pool, so a board is not read as a whole.
@@ -2388,7 +2518,14 @@ def test_views_exports_match_their_pages(web, db, make_repo):
     rows = client.get(export_url).json()["rows"]
     assert rows
     assert set(rows[0]) == {
-        "language", "window", "rank", "full_name", "url", "stars", "gain", "complete",
+        "language",
+        "window",
+        "rank",
+        "full_name",
+        "url",
+        "stars",
+        "gain",
+        "complete",
     }
     assert [row["full_name"] for row in rows] == ["acme/py-top", "acme/rust"]
     assert rows[0]["language"] == "Python" and rows[0]["window"] == 7
@@ -2400,7 +2537,15 @@ def test_views_exports_match_their_pages(web, db, make_repo):
     assert [row["side"] for row in rows][0] == "gainers"
     assert {row["side"] for row in rows} == {"gainers", "decliners"}
     assert set(rows[0]) == {
-        "side", "window", "rank", "full_name", "url", "language", "stars", "gain", "complete",
+        "side",
+        "window",
+        "rank",
+        "full_name",
+        "url",
+        "language",
+        "stars",
+        "gain",
+        "complete",
     }
 
     new_page = client.get("/views/new?window=30d&min_stars=0").text
@@ -2409,7 +2554,14 @@ def test_views_exports_match_their_pages(web, db, make_repo):
     rows = client.get(url).json()["rows"]
     assert [row["full_name"] for row in rows] == ["acme/newborn"]
     assert set(rows[0]) == {
-        "rank", "full_name", "url", "language", "stars", "forks", "created_at", "license",
+        "rank",
+        "full_name",
+        "url",
+        "language",
+        "stars",
+        "forks",
+        "created_at",
+        "license",
     }
     # The page and the file show the same day, not two spellings of one date.
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", rows[0]["created_at"])
@@ -2420,7 +2572,16 @@ def test_views_exports_match_their_pages(web, db, make_repo):
         re.search(r'href="(/export\.csv\?[^"]+)"', new_page).group(1)
     ).text
     assert csv_body.splitlines()[0] == ",".join(
-        ["rank", "full_name", "url", "language", "stars", "forks", "created_at", "license"]
+        [
+            "rank",
+            "full_name",
+            "url",
+            "language",
+            "stars",
+            "forks",
+            "created_at",
+            "license",
+        ]
     )
     assert "acme/newborn" in csv_body
     md_body = client.get(
@@ -2453,7 +2614,9 @@ def test_views_empty_states_recommend_a_crawl_and_backfill(web, db):
     client = web(client=FakeClient())
 
     assert "No languages match" in _plain_text(client.get("/views/languages").text)
-    assert "python -m github_tool backfill" in _plain_text(client.get("/views/languages").text)
+    assert "python -m github_tool backfill" in _plain_text(
+        client.get("/views/languages").text
+    )
     assert "No repo moved in this direction" in _plain_text(
         client.get("/views/compare").text
     )
@@ -2465,9 +2628,38 @@ def test_views_carry_only_params_their_exports_implement(web, db, make_repo):
     client = web(client=FakeClient())
 
     implemented = {
-        "languages": {"periods", "top", "min_stars", "min_gain", "license", "archived", "forks", "max_fork_ratio", "active_within"},
-        "compare": {"window", "top", "min_stars", "max_stars", "keyword", "license", "archived", "forks", "max_fork_ratio", "active_within"},
-        "new": {"window", "limit", "min_stars", "language", "license", "archived", "forks"},
+        "languages": {
+            "periods",
+            "top",
+            "min_stars",
+            "min_gain",
+            "license",
+            "archived",
+            "forks",
+            "max_fork_ratio",
+            "active_within",
+        },
+        "compare": {
+            "window",
+            "top",
+            "min_stars",
+            "max_stars",
+            "keyword",
+            "license",
+            "archived",
+            "forks",
+            "max_fork_ratio",
+            "active_within",
+        },
+        "new": {
+            "window",
+            "limit",
+            "min_stars",
+            "language",
+            "license",
+            "archived",
+            "forks",
+        },
     }
     for view, expected in implemented.items():
         path = f"/views/{view}"
@@ -2479,9 +2671,12 @@ def test_views_carry_only_params_their_exports_implement(web, db, make_repo):
         ]
         assert hrefs, f"{path} export buttons must stay linked"
         for href in hrefs:
-            params = {part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")}
+            params = {
+                part.split("=", 1)[0] for part in href.split("?", 1)[1].split("&")
+            }
             assert params <= expected | {"view"}, (path, href)
             assert client.get(href).status_code == 200
+
 
 # ---------------------------------------------------------------------------
 # Phase 17: the keyword hub (/keywords), its exports, and the typed /links term.
@@ -2540,24 +2735,66 @@ def test_keywords_page_ranks_keywords_by_gain_for_each_period(web, db, make_repo
     month = _keyword_section(response.text, "Top keywords — last 30 days")
     text = _plain_text(response.text)
     # Sections in the requested order, 7d before 30d.
-    assert text.index("Top keywords — last 7 days") < text.index("Top keywords — last 30 days")
+    assert text.index("Top keywords — last 7 days") < text.index(
+        "Top keywords — last 30 days"
+    )
 
     # The two windows honestly disagree about which keyword moved most: llm
     # takes the week (+49 against +21), rag takes the month (+90 against +75).
     # A predefined keyword cell carries its trend filter and its index link.
     assert _keyword_row(week, "LLM") == [
-        "1", "LLM", "index", "2", "+49", "+24.5", "2", "0", "2/2", "acme/llm-fast", "+35",
+        "1",
+        "LLM",
+        "index",
+        "2",
+        "+49",
+        "+24.5",
+        "2",
+        "0",
+        "2/2",
+        "acme/llm-fast",
+        "+35",
     ]
     assert _keyword_row(week, "RAG") == [
-        "2", "RAG", "index", "1", "+21", "+21.0", "1", "0", "1/1", "acme/fast", "+21",
+        "2",
+        "RAG",
+        "index",
+        "1",
+        "+21",
+        "+21.0",
+        "1",
+        "0",
+        "1/1",
+        "acme/fast",
+        "+21",
     ]
     assert _keyword_row(month, "RAG") == [
-        "1", "RAG", "index", "1", "+90", "+90.0", "1", "0", "1/1", "acme/fast", "+90",
+        "1",
+        "RAG",
+        "index",
+        "1",
+        "+90",
+        "+90.0",
+        "1",
+        "0",
+        "1/1",
+        "acme/fast",
+        "+90",
     ]
     # llm-slow and llm-fast cover the week but not the month, so neither of the
     # pool's two windows is complete: counted, never laundered.
     assert _keyword_row(month, "LLM") == [
-        "2", "LLM", "index", "2", "+75", "+37.5", "2", "0", "0/2", "acme/llm-slow", "+40",
+        "2",
+        "LLM",
+        "index",
+        "2",
+        "+75",
+        "+37.5",
+        "2",
+        "0",
+        "0/2",
+        "acme/llm-slow",
+        "+40",
     ]
     # A predefined keyword links to its trend filter and its local index search.
     assert "/trends?keyword=llm&window=7d" in week
@@ -2583,10 +2820,16 @@ def test_keywords_page_empty_states_name_the_real_reason(web, db, make_repo):
 
     # Repos indexed, but nothing crawled under a keyword: the crawl advice is
     # for the labels, not for the index, and saying "raise the star floor"
-    # would name a filter the reader never applied.
+    # would name a filter the reader never applied. Phase 22 caches this page,
+    # so the re-observation goes through ?refresh=1 (the same bypass the
+    # Refresh link offers) instead of expecting the cache to notice a write
+    # its invalidation rules cannot see (a direct db write, not a crawl).
     db.upsert_repo(make_repo(1715, "acme/plain", stars=400))
-    labelled = _plain_text(client.get("/keywords").text)
-    assert "1 repo is indexed, but no repo in the index has been crawled under a keyword" in labelled
+    labelled = _plain_text(client.get("/keywords?refresh=1").text)
+    assert (
+        "1 repo is indexed, but no repo in the index has been crawled under a keyword"
+        in labelled
+    )
     assert "Nothing has been crawled yet" not in labelled
 
 
@@ -2621,10 +2864,29 @@ def test_keywords_page_lists_a_keyword_with_no_repos_with_zeros(web, db, make_re
     assert "MCP" in text
     assert text.index("RAG") < text.index("MCP")
     assert _keyword_row(week, "MCP") == [
-        "2", "MCP", "index", "0", "+0", "+0.0", "0", "0", "0/0", "—",
+        "2",
+        "MCP",
+        "index",
+        "0",
+        "+0",
+        "+0.0",
+        "0",
+        "0",
+        "0/0",
+        "—",
     ]
     assert _keyword_row(week, "RAG") == [
-        "1", "RAG", "index", "1", "+35", "+35.0", "1", "0", "1/1", "acme/rising", "+35",
+        "1",
+        "RAG",
+        "index",
+        "1",
+        "+35",
+        "+35.0",
+        "1",
+        "0",
+        "1/1",
+        "acme/rising",
+        "+35",
     ]
 
 
@@ -2642,9 +2904,7 @@ def test_keywords_export_matches_the_page_rows(web, db, make_repo):
         re.search(r'href="(/export\.json\?[^"]+)"', page.text).group(1)
     )
     assert "view=keywords" in export_url
-    hrefs = [
-        href for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)
-    ]
+    hrefs = [href for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', page.text)]
     assert hrefs, "keyword export buttons must stay linked"
 
     payload = client.get(export_url).json()
@@ -2656,12 +2916,18 @@ def test_keywords_export_matches_the_page_rows(web, db, make_repo):
     # The same rows in the same order the page renders: period, then rank. The
     # period is the day count the page labels with, like every other view export.
     assert [(row["period"], row["keyword"]) for row in rows] == [
-        (7, "llm"), (7, "rag"), (30, "rag"), (30, "llm"),
+        (7, "llm"),
+        (7, "rag"),
+        (30, "rag"),
+        (30, "llm"),
     ]
     assert {row["period"] for row in rows} == {7, 30}
 
     # Row for row against what the page shows, cell by cell.
-    for key, label in (("7d", "Top keywords — last 7 days"), ("30d", "Top keywords — last 30 days")):
+    for key, label in (
+        ("7d", "Top keywords — last 7 days"),
+        ("30d", "Top keywords — last 30 days"),
+    ):
         section = _keyword_section(page.text, label)
         period_rows = [row for row in rows if row["period"] == WINDOW_DAYS[key]]
         assert period_rows
@@ -2670,11 +2936,14 @@ def test_keywords_export_matches_the_page_rows(web, db, make_repo):
             # A predefined keyword cell carries its index link; a label the map
             # does not declare (a discovery hint, say) carries neither link.
             keyword_cell = (
-                [row["name"], "index"] if row["keyword"] in KEYWORD_BY_SLUG else [row["name"]]
+                [row["name"], "index"]
+                if row["keyword"] in KEYWORD_BY_SLUG
+                else [row["name"]]
             )
             best_mover = (
                 [row["best_repo"], format_signed(row["best_gain"])]
-                if row["best_repo"] else ["—"]
+                if row["best_repo"]
+                else ["—"]
             )
             assert cells == (
                 [str(rank)]
@@ -2702,8 +2971,15 @@ def test_keywords_export_refuses_an_unknown_period(web, db):
     """An unknown period is refused with the valid list, on the page and its export."""
     client = web(client=FakeClient())
 
-    for path in ("/keywords", "/export.csv?view=keywords", "/export.md?view=keywords", "/export.json?view=keywords"):
-        response = client.get(f"{path}&periods=60d" if "?" in path else f"{path}?periods=60d")
+    for path in (
+        "/keywords",
+        "/export.csv?view=keywords",
+        "/export.md?view=keywords",
+        "/export.json?view=keywords",
+    ):
+        response = client.get(
+            f"{path}&periods=60d" if "?" in path else f"{path}?periods=60d"
+        )
         assert response.status_code == 400
         text = _plain_text(response.text)
         assert "Unknown view period" in text
@@ -2712,7 +2988,11 @@ def test_keywords_export_refuses_an_unknown_period(web, db):
             assert key in text
 
     # A valid selection still renders, whether repeated or comma-separated.
-    for query in ("?periods=today&periods=90d", "?periods=today,90d", "?periods=7d,30d"):
+    for query in (
+        "?periods=today&periods=90d",
+        "?periods=today,90d",
+        "?periods=7d,30d",
+    ):
         assert client.get(f"/keywords{query}").status_code == 200
 
 
@@ -2744,12 +3024,16 @@ def test_keywords_page_resolves_a_typed_predefined_keyword(web, db):
     assert "the exact phrase you typed" not in _plain_text(page.text)
 
 
-def test_keywords_page_grid_links_every_predefined_keyword_with_its_indexed_count(web, db, make_repo):
+def test_keywords_page_grid_links_every_predefined_keyword_with_its_indexed_count(
+    web, db, make_repo
+):
     """Every predefined keyword is reachable, with the count the index holds."""
     from github_tool.keywords import KEYWORD_BY_SLUG
 
     for repo_id in (1720, 1721):
-        db.upsert_repo(make_repo(repo_id, f"acme/grid{repo_id}", stars=100), keyword="rag")
+        db.upsert_repo(
+            make_repo(repo_id, f"acme/grid{repo_id}", stars=100), keyword="rag"
+        )
     client = web(client=FakeClient())
 
     page = client.get("/keywords")
@@ -2770,12 +3054,21 @@ def test_keywords_page_carries_only_params_its_export_implements(web, db, make_r
     client = web(client=FakeClient())
 
     implemented = {
-        "periods", "top", "min_stars", "min_gain", "license",
-        "archived", "forks", "max_fork_ratio", "active_within",
+        "periods",
+        "top",
+        "min_stars",
+        "min_gain",
+        "license",
+        "archived",
+        "forks",
+        "max_fork_ratio",
+        "active_within",
     }
     hrefs = [
         html.unescape(href)
-        for href in re.findall(r'href="(/export\.[a-z]+\?[^"]+)"', client.get("/keywords").text)
+        for href in re.findall(
+            r'href="(/export\.[a-z]+\?[^"]+)"', client.get("/keywords").text
+        )
     ]
     assert hrefs, "keyword export buttons must stay linked"
     for href in hrefs:
@@ -2845,3 +3138,462 @@ def test_links_page_accepts_a_typed_term(web):
     assert resolved.status_code == 200
     assert "github.com/topics/vector-database" in resolved.text
     assert "No predefined keyword matches" not in _plain_text(resolved.text)
+
+
+# ------------------------------------------------------ Phase 19: watchlist
+def _seed_watch_web(settings, make_repo):
+    """One watched repo with full history and one unwatched neighbour."""
+    from github_tool.db import Database
+    from github_tool.models import StarDay, utc_today
+
+    database = Database(settings.db_path)
+    database.initialize()
+    today = utc_today()
+    database.upsert_repo(make_repo(2200, "acme/watched", stars=200, topics=["rag"]))
+    database.upsert_repo(make_repo(2201, "acme/other", stars=50, topics=["rag"]))
+    database.set_keywords(2200, ["rag"])
+    database.set_keywords(2201, ["rag"])
+    database.add_watch(2200, note="rising")
+    database.save_star_days(
+        2200, [StarDay(today - timedelta(days=o), 4) for o in range(30)]
+    )
+    return database
+
+
+def test_watch_and_unwatch_roundtrip_from_repo_and_trends(settings, make_repo):
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+
+    # The repo is already watched: the detail page offers Unwatch first.
+    repo_page = client.get("/repo/acme/watched")
+    assert repo_page.status_code == 200
+    assert 'action="/unwatch"' in repo_page.text
+
+    # Unwatching from the repo page bounces back to that page.
+    followed = client.post(
+        "/unwatch",
+        data={"repo": "acme/watched", "back": "/repo/acme/watched"},
+        follow_redirects=True,
+    )
+    assert followed.status_code == 200
+    assert 'action="/watch"' in followed.text
+
+    # The trends rows offer the watch button once the repo is unwatched.
+    trends_page = client.get("/trends?min_stars=0")
+    assert trends_page.status_code == 200
+    row = _trend_row_text(trends_page.text, "acme/watched")
+    assert "Watch" in row and "Unwatch" not in row
+
+    client.post("/watch", data={"repo": "acme/watched", "back": "/trends"})
+    assert 'action="/unwatch"' in client.get("/repo/acme/watched").text
+    assert "acme/watched" in client.get("/watchlist").text
+
+
+def test_search_rows_carry_watch_buttons(settings, make_repo):
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+    page = client.get("/search?keyword=rag&source=local")
+    assert page.status_code == 200
+    assert 'action="/watch"' in page.text
+    watched_row = [
+        row
+        for row in re.findall(r"<tr>.*?</tr>", page.text, re.S)
+        if "acme/watched" in row
+    ][0]
+    assert "Unwatch" in watched_row
+
+
+def test_watchlist_page_renders_gains_and_state(settings, make_repo):
+    database = _seed_watch_web(settings, make_repo)
+    # A second watched repo with no stored history at all: honestly stale.
+    database.add_watch(2201)
+    client = TestClient(create_app(settings, database, client=None))
+
+    page = client.get("/watchlist")
+    assert page.status_code == 200
+    assert "acme/watched" in page.text
+    assert "28" in page.text and "120" in page.text  # the 7d and 30d gains
+
+    # Per-row badges, not a page-wide flag: the fully covered repo reads
+    # complete, the history-less one reads stale.
+    rows = {
+        name: row
+        for row in re.findall(r"<tr>.*?</tr>", page.text, re.S)
+        for name in ("acme/watched", "acme/other")
+        if name in row
+    }
+    assert ">complete</span>" in rows["acme/watched"]
+    assert ">stale</span>" in rows["acme/other"]
+
+    # A digest run re-baselines: the state line shows today's baseline.
+    client.post("/watchlist/digest")
+    after = client.get("/watchlist").text
+    assert "Digest baseline:" in after
+
+    client.post("/watchlist/reset")
+    assert "No digest baseline" in client.get("/watchlist").text
+
+
+def test_run_digest_renders_the_gains_it_measured(settings, make_repo):
+    """The digest button shows the rows it computed, not an all-zeros table.
+
+    The CLI prints the digest rows *before* it records the new baseline; the
+    button must do the same, since the re-baseline makes the next render's
+    windows empty.
+    """
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+
+    response = client.post("/watchlist/digest")
+
+    assert response.status_code == 200
+    # The 1/7/30-day gains measured against the previous (empty) baseline.
+    assert "acme/watched" in response.text
+    assert "4" in response.text and "28" in response.text and "120" in response.text
+    assert "Digest ran at" in response.text
+    # The baseline was still recorded for the *next* run.
+    assert "Digest baseline:" in client.get("/watchlist").text
+
+
+def test_watch_unknown_repo_surfaces_the_local_index_error(settings, make_repo):
+    """Watching a name the index never fetched is an error, not a no-op."""
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+
+    response = client.post(
+        "/watch",
+        data={"repo": "acme/ghost", "back": "/watchlist"},
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert "acme/ghost" in response.text
+    assert "not in the local index" in response.text
+    assert database.watched_ids() == {2200}  # the seeded watch is untouched
+
+
+def test_watch_buttons_never_follow_an_offsite_back_link(settings, make_repo):
+    """``back`` may only redirect within this app: no open redirect."""
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+    for back in (
+        "https://evil.example",
+        "//evil.example",
+        "http://evil.example",
+        # Browsers normalize ``\`` to ``/`` in http(s) URLs, so ``/\host``
+        # resolves as the protocol-relative ``//host`` — the same bypass,
+        # spelled with a backslash.
+        "\\evil.example",
+        "/\\evil.example",
+    ):
+        response = client.post(
+            "/watch",
+            data={"repo": "acme/watched", "back": back},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303, back
+        assert response.headers["location"] == "/watchlist", back
+        response = client.post(
+            "/unwatch",
+            data={"repo": "acme/watched", "back": back},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303, back
+        assert response.headers["location"] == "/watchlist", back
+
+
+def test_watchlist_export_rows_match_the_page(settings, make_repo):
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+
+    payload = client.get("/export.json?view=watchlist").json()
+    assert payload["title"] == "Watchlist digest"
+    rows = payload["rows"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["full_name"] == "acme/watched"
+    assert row["note"] == "rising"
+    assert row["gain_1d"] == 4 and row["gain_7d"] == 28
+    assert row["gain_30d"] == 120 and row["complete_30d"] is True
+    assert row["stale"] is False
+
+    csv_rows = list(
+        csv.DictReader(io.StringIO(client.get("/export.csv?view=watchlist").text))
+    )
+    assert list(csv_rows[0].keys()) == [
+        "full_name",
+        "url",
+        "language",
+        "stars",
+        "note",
+        "gain_1d",
+        "gain_7d",
+        "gain_30d",
+        "complete_1d",
+        "complete_7d",
+        "complete_30d",
+        "stale",
+    ]
+    assert csv_rows[0]["full_name"] == "acme/watched"
+    assert "Watchlist digest" in client.get("/export.md?view=watchlist").text
+
+
+def test_watchlist_export_refuses_an_unparseable_baseline(settings, make_repo):
+    database = _seed_watch_web(settings, make_repo)
+    client = TestClient(create_app(settings, database, client=None))
+    response = client.get("/export.json?view=watchlist&baseline=yesterday")
+    assert response.status_code == 400
+    assert "baseline" in response.text
+    # The page refuses the same value the same way.
+    page = client.get("/watchlist?baseline=yesterday")
+    assert page.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Phase 20 — Atom feeds for trends
+# ---------------------------------------------------------------------------
+
+
+def _seed_feed_repos(db, make_repo) -> None:
+    """Two repos whose ordering differs between the 1d and 30d windows.
+
+    ``feed-early`` gained steadily a week+ ago (visible only in the 30-day
+    window); ``feed-late`` gained everything today (visible in both, first
+    only in the 1-day window). The feed must show that ordering change.
+    """
+    today = _today()
+    db.upsert_repo(make_repo(301, "acme/feed-early", stars=160))
+    db.save_star_days(
+        301,
+        [StarDay(today - timedelta(days=d), 20) for d in (8, 9, 10)],
+    )
+    db.upsert_repo(make_repo(302, "acme/feed-late", stars=140))
+    db.save_star_days(302, [StarDay(today, 40)])
+    # Snapshot rows give the feed its `updated` timestamps.
+    db.save_snapshot(301, 160, 5, today - timedelta(days=2))
+    db.save_snapshot(302, 140, 5, today - timedelta(days=1))
+
+
+ATOM_NS = "http://www.w3.org/2005/Atom"
+
+
+def _feed_entries(xml: str) -> tuple[object, list[str]]:
+    root = ET.fromstring(xml)
+    assert root.tag == f"{{{ATOM_NS}}}feed"
+    return root, [
+        e.text for e in root.findall(f"{{{ATOM_NS}}}entry/{{{ATOM_NS}}}title")
+    ]
+
+
+def test_trends_feed_is_wellformed_atom(web, db, make_repo):
+    _seed_feed_repos(db, make_repo)
+    client = web(client=FakeClient())
+
+    response = client.get("/feeds/trends.xml?window=7d")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/atom+xml")
+    root, titles = _feed_entries(response.text)
+    updated = root.find(f"{{{ATOM_NS}}}updated")
+    assert updated is not None and updated.text
+    # <link rel="self"> echoes the feed's own query, so a reader re-requests
+    # the ranking it subscribed to.
+    self_link = next(
+        link for link in root.findall(f"{{{ATOM_NS}}}link") if link.get("rel") == "self"
+    )
+    assert self_link.get("href") == (
+        "/feeds/trends.xml?window=7d&sort=most_gained&min_stars=50&limit=100"
+    )
+    # Stable entry IDs: percent-encoded repo HTML URL + window key (RFC 8141
+    # keeps "/" out of a URN's namespace-specific string).
+    ids = [e.text for e in root.findall(f"{{{ATOM_NS}}}entry/{{{ATOM_NS}}}id")]
+    assert ids == [
+        "urn:github-tool:trends:7d:https:%2F%2Fgithub.com%2Facme%2Ffeed-late",
+        "urn:github-tool:trends:7d:https:%2F%2Fgithub.com%2Facme%2Ffeed-early",
+    ]
+    assert all("/" not in entry_id for entry_id in ids)
+    assert set(titles) == {"acme/feed-early", "acme/feed-late"}
+    # RFC 4287 §4.1.1: the feed names its generator as author.
+    assert root.find(f"{{{ATOM_NS}}}author/{{{ATOM_NS}}}name").text == "GitHub-Tool"
+
+
+def test_trends_feed_is_stable_across_identical_renders(web, db, make_repo):
+    _seed_feed_repos(db, make_repo)
+    client = web(client=FakeClient())
+
+    first = client.get("/feeds/trends.xml?window=7d")
+    second = client.get("/feeds/trends.xml?window=7d")
+
+    assert first.status_code == second.status_code == 200
+    # No render-time timestamps: two renders over unchanged data are
+    # byte-identical, so a reader is never told "updated" without a change.
+    assert first.text == second.text
+    # The entry's updated comes from the snapshot data, not the wall clock.
+    root, _ = _feed_entries(first.text)
+    entry_days = [
+        e.find(f"{{{ATOM_NS}}}updated").text
+        for e in root.findall(f"{{{ATOM_NS}}}entry")
+    ]
+    assert entry_days == [
+        (_today() - timedelta(days=1)).isoformat(),
+        (_today() - timedelta(days=2)).isoformat(),
+    ]
+
+
+def test_trends_feed_entry_ids_are_rfc8141_urns():
+    """The URL portion of the URN is percent-encoded: no raw ``/``."""
+    from github_tool.feeds import trend_entry_id
+
+    entry_id = trend_entry_id("7d", "https://github.com/acme/repo")
+
+    assert "/" not in entry_id
+    assert entry_id == "urn:github-tool:trends:7d:https:%2F%2Fgithub.com%2Facme%2Frepo"
+
+
+def test_trends_feed_updated_without_snapshots_comes_from_stored_data(make_repo):
+    """No snapshot map: ``updated`` falls back to the rows' pushed_at, never
+    the wall clock, so a render the next day is byte-identical."""
+    from github_tool.feeds import TrendFilters, trends_feed_xml
+    from github_tool.models import TrendRow
+
+    repo = make_repo(303, "acme/no-snaps", pushed_at="2026-06-15T10:00:00Z")
+    row = TrendRow(
+        repo=repo, gains={7: 10}, relative_growth=10.0, acceleration=None, is_new=False
+    )
+    filters = TrendFilters(window_key="7d", window=7, sort="most_gained")
+
+    xml = trends_feed_xml(
+        [row],
+        filters=filters,
+        self_url="/feeds/trends.xml?window=7d",
+        latest_snapshot_by_id={},
+    )
+    next_day = trends_feed_xml(
+        [row],
+        filters=filters,
+        self_url="/feeds/trends.xml?window=7d",
+        latest_snapshot_by_id={},
+    )
+
+    assert xml == next_day  # a simulated day change moves nothing
+    root = ET.fromstring(xml)
+    updated = root.find(f"{{{ATOM_NS}}}updated")
+    assert updated is not None and updated.text == "2026-06-15"
+
+    # Nothing stored at all — no rows, no snapshots — and the element is
+    # omitted rather than invented from the clock.
+    empty = trends_feed_xml(
+        [],
+        filters=filters,
+        self_url="/feeds/trends.xml?window=7d",
+        latest_snapshot_by_id={},
+    )
+    assert ET.fromstring(empty).find(f"{{{ATOM_NS}}}updated") is None
+
+
+def test_trends_feed_refuses_engine_errors_like_the_page(
+    web, db, make_repo, monkeypatch
+):
+    """A get_trending ValueError gets the same error body the page gets."""
+    import github_tool.trends as trends_module
+
+    def boom(*args, **kwargs):
+        raise ValueError("no usable window data")
+
+    monkeypatch.setattr(trends_module, "get_trending", boom)
+    _seed_feed_repos(db, make_repo)
+    client = web(client=FakeClient())
+
+    feed = client.get("/feeds/trends.xml?window=7d")
+    page = client.get("/trends?window=7d")
+
+    assert feed.status_code == 400
+    assert "no usable window data" in feed.text
+    # The same sentence the page surfaces for the same refusal.
+    assert "no usable window data" in page.text
+
+
+def test_trends_feed_ordering_follows_the_window(web, db, make_repo):
+    _seed_feed_repos(db, make_repo)
+    client = web(client=FakeClient())
+
+    daily, _ = _feed_entries(client.get("/feeds/trends.xml?window=today").text)
+    monthly, _ = _feed_entries(client.get("/feeds/trends.xml?window=30d").text)
+
+    def _names(root):
+        return [e.text for e in root.findall(f"{{{ATOM_NS}}}entry/{{{ATOM_NS}}}title")]
+
+    # 1d: only today's gainer leads. 30d: the older, larger mover is first.
+    assert _names(daily) == ["acme/feed-late", "acme/feed-early"]
+    assert _names(monthly) == ["acme/feed-early", "acme/feed-late"]
+
+
+def test_trends_feed_serves_from_the_local_index_offline(web, db, make_repo):
+    _seed_feed_repos(db, make_repo)
+    client = web(offline=True, client=ExplodingClient())
+
+    response = client.get("/feeds/trends.xml?window=7d&min_stars=0")
+
+    assert response.status_code == 200
+    _, titles = _feed_entries(response.text)
+    assert "acme/feed-late" in titles
+
+
+def test_trends_feed_refuses_unknown_params_like_the_page(web, db, make_repo):
+    _seed_feed_repos(db, make_repo)
+    client = web(client=FakeClient())
+    for bad in (
+        ("window", "60d"),
+        ("sort", "bogus"),
+        ("keyword", "not-a-keyword"),
+    ):
+        feed = client.get(f"/feeds/trends.xml?{bad[0]}={bad[1]}")
+        page = client.get(f"/trends?{bad[0]}={bad[1]}")
+        assert feed.status_code == 400, bad
+        assert page.status_code == 400, bad
+        # The same sentence, so the feed never silently coerces what the page
+        # refuses.
+        assert feed.text == page.text
+        assert bad[1] in feed.text
+
+
+def test_trends_page_has_feed_autodiscovery_and_header_link(web, db, make_repo):
+    _seed_feed_repos(db, make_repo)
+    client = web(client=FakeClient())
+
+    page = client.get("/trends?window=30d&keyword=rag&language=Python&sort=hot_new")
+
+    assert page.status_code == 200
+    match = re.search(
+        r'<link rel="alternate" type="application/atom\+xml"[^>]*href="([^"]+)"',
+        page.text,
+    )
+    assert match is not None, "the trends page must advertise its feed"
+    feed_href = html.unescape(match.group(1))
+    assert "window=30d" in feed_href
+    assert "keyword=rag" in feed_href
+    assert "language=Python" in feed_href
+    assert "sort=hot_new" in feed_href
+    # And a visible header link pointing at the same URL.
+    assert re.search(
+        r'<a class="button small" href="[^"]*feeds/trends\.xml[^"]*"[^>]*>Feed</a>',
+        page.text,
+    )
+
+
+def test_home_page_has_feed_autodiscovery(web):
+    client = web(client=FakeClient())
+
+    page = client.get("/")
+
+    assert page.status_code == 200
+    match = re.search(
+        r'<link rel="alternate" type="application/atom\+xml"[^>]*href="([^"]+)"',
+        page.text,
+    )
+    assert match is not None
+    feed_href = html.unescape(match.group(1))
+    assert feed_href.startswith("/feeds/trends.xml?")
+    assert "keyword=rag" in feed_href
+    assert "language=Python" in feed_href
+    assert "window=30d" in feed_href

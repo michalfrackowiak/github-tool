@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import logging
 from datetime import date, timedelta
 import json
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from .models import HFDay, HFRepo, Repo, StarDay, utc_today
+from .models import HFDay, HFRepo, Repo, StarDay, parse_datetime, utc_today
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_date(value: str | None) -> date | None:
+    """Parse an ISO timestamp (or date) to a date, returning None safely."""
+    if not value:
+        return None
+    normalised = parse_datetime(value)
+    if not normalised:
+        return None
+    try:
+        return date.fromisoformat(normalised[:10])
+    except ValueError:
+        return None
 
 
 SCHEMA_VERSION = 3
@@ -159,11 +175,52 @@ CREATE TABLE IF NOT EXISTS crawl_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_crawl_jobs_status ON crawl_jobs(status);
 
+-- --------------------------------------------------------- Phase 19: watchlist
+-- One row per watched repo. ``repo_id`` is UNIQUE (not a composite key): a
+-- repo is watched once, whatever it was crawled under. The FK keeps a deleted
+-- repo from leaving an orphaned watch behind, mirroring repo_keywords.
+CREATE TABLE IF NOT EXISTS watchlist (
+    repo_id INTEGER NOT NULL UNIQUE REFERENCES repos(id) ON DELETE CASCADE,
+    note TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- Last-digest state for the watchlist: the baseline date consecutive digests
+-- report gains since, plus when the last digest ran. A deliberate key/value
+-- row (not columns on watchlist): the state is global, and a repo-less table
+-- keeps the watchlist itself one-row-per-repo.
+CREATE TABLE IF NOT EXISTS watchlist_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS http_cache (
     url TEXT PRIMARY KEY,
     etag TEXT,
     body TEXT NOT NULL,
     fetched_at TEXT NOT NULL
+);
+
+-- Phase 22: materialized web views. The payload is the fully rendered
+-- response body (see github_tool/viewcache.py, the one owner of this table);
+-- ``meta`` JSON carries the view class and URL so ``cache-clear --view`` and
+-- the crawl-completion invalidation can drop a class without a second table.
+CREATE TABLE IF NOT EXISTS view_cache (
+    key TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    meta TEXT NOT NULL DEFAULT '{}'
+);
+
+-- Phase 22: one monotone counter bumped by every data write (repos, star
+-- days, snapshots, HF rows), insert or in-place update. The view cache's
+-- freshness check reads this single row instead of scanning the big tables,
+-- so an update-shaped write (a backfill, a same-day re-crawl) invalidates
+-- cached views exactly like an insert does.
+CREATE TABLE IF NOT EXISTS data_version (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    n INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS install_commands (
@@ -277,7 +334,9 @@ CREATE INDEX IF NOT EXISTS idx_hf_daily_series ON hf_daily(repo_id, counter, day
 def _iso_now() -> str:
     from datetime import datetime, timezone
 
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
 
 
 def _windows_from_rows(
@@ -353,7 +412,9 @@ def _hf_windows_from_rows(
         bracketed = bool(at_or_before)
         if bracketed:
             baseline_day, baseline_value = at_or_before[-1]
-            bracketed = (since - baseline_day).days <= 2 and (today - latest_day).days <= 2
+            bracketed = (since - baseline_day).days <= 2 and (
+                today - latest_day
+            ).days <= 2
         in_window = [(d, v) for d, v in daily if since < d <= today]
         if bracketed:
             total = latest_value - baseline_value  # type: ignore[possibly-undefined]
@@ -417,7 +478,9 @@ class Database:
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
         """Additive migrations for databases created by older builds."""
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(repos)").fetchall()}
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(repos)").fetchall()
+        }
         additions = {
             "description": "TEXT",
             "topics": "TEXT NOT NULL DEFAULT '[]'",
@@ -433,7 +496,9 @@ class Database:
         for name, ddl in additions.items():
             if name not in columns:
                 conn.execute(f"ALTER TABLE repos ADD COLUMN {name} {ddl}")
-        slice_columns = {row[1] for row in conn.execute("PRAGMA table_info(crawl_slices)").fetchall()}
+        slice_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(crawl_slices)").fetchall()
+        }
         slice_additions = {
             "estimated_count": "INTEGER",
             "overflow": "INTEGER NOT NULL DEFAULT 0",
@@ -445,7 +510,9 @@ class Database:
         # Phase 16: additive only, same rule. A database written by a build that
         # already had the HF tables gains any column added since; one written
         # before them gets the whole set created by ``SCHEMA`` above.
-        hf_repo_columns = {row[1] for row in conn.execute("PRAGMA table_info(hf_repos)").fetchall()}
+        hf_repo_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(hf_repos)").fetchall()
+        }
         hf_repo_additions = {
             "author": "TEXT",
             "sdk": "TEXT",
@@ -464,21 +531,45 @@ class Database:
     def upsert_repo(self, repo: Repo, keyword: str | None = None) -> bool:
         with self.connect() as conn:
             inserted = self._upsert_repo(conn, repo, keyword)
+            self._bump_data_version(conn)
         return inserted
 
+    def data_version(self) -> int:
+        """The current write-generation counter (0 before any write)."""
+        try:
+            with self.connect() as conn:
+                row = conn.execute("SELECT n FROM data_version WHERE id=1").fetchone()
+                return int(row[0]) if row else 0
+        except Exception:  # noqa: BLE001 - a failed read must never fail a view
+            logger.exception("data_version read failed")
+            return -1
+
     @staticmethod
-    def _upsert_repo(conn: sqlite3.Connection, repo: Repo, keyword: str | None = None) -> bool:
+    def _bump_data_version(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "INSERT INTO data_version(id, n) VALUES(1, 1) "
+            "ON CONFLICT(id) DO UPDATE SET n = n + 1"
+        )
+
+    @staticmethod
+    def _upsert_repo(
+        conn: sqlite3.Connection, repo: Repo, keyword: str | None = None
+    ) -> bool:
         # GitHub reuses names after renames. Free a name held by a different
         # numeric id so the current owner wins without aborting the crawl.
         stale = conn.execute(
-            "SELECT id FROM repos WHERE full_name=? AND id<>?", (repo.full_name, repo.id)
+            "SELECT id FROM repos WHERE full_name=? AND id<>?",
+            (repo.full_name, repo.id),
         ).fetchall()
         for row in stale:
             conn.execute(
                 "UPDATE repos SET full_name=? WHERE id=?",
                 (f"{repo.full_name}#{row['id']}", row["id"]),
             )
-        existed = conn.execute("SELECT 1 FROM repos WHERE id = ?", (repo.id,)).fetchone() is not None
+        existed = (
+            conn.execute("SELECT 1 FROM repos WHERE id = ?", (repo.id,)).fetchone()
+            is not None
+        )
         conn.execute(
             """
             INSERT INTO repos (id, full_name, url, description, language, topics,
@@ -541,7 +632,7 @@ class Database:
         return not existed
 
     @staticmethod
-    def _row_to_repo(row: sqlite3.Row) -> Repo:
+    def _row_to_repo(row: sqlite3.Row | dict[str, Any]) -> Repo:
         try:
             topics = json.loads(row["topics"] or "[]")
         except (json.JSONDecodeError, TypeError):
@@ -572,9 +663,13 @@ class Database:
     def get_repo(self, repo_id_or_name: int | str) -> Repo | None:
         with self.connect() as conn:
             if isinstance(repo_id_or_name, int) or str(repo_id_or_name).isdigit():
-                row = conn.execute("SELECT * FROM repos WHERE id = ?", (int(repo_id_or_name),)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM repos WHERE id = ?", (int(repo_id_or_name),)
+                ).fetchone()
             else:
-                row = conn.execute("SELECT * FROM repos WHERE full_name = ?", (str(repo_id_or_name),)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM repos WHERE full_name = ?", (str(repo_id_or_name),)
+                ).fetchone()
         return self._row_to_repo(row) if row else None
 
     def list_repos(
@@ -612,7 +707,10 @@ class Database:
         sql = f"SELECT {select} FROM repos WHERE {' AND '.join(clauses)} ORDER BY stars DESC LIMIT ?"
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [self._row_to_repo(r if with_readme else self._as_summary_row(r)) for r in rows]
+        return [
+            self._row_to_repo(r if with_readme else self._as_summary_row(r))
+            for r in rows
+        ]
 
     @staticmethod
     def _as_summary_row(row: Any) -> dict[str, Any]:
@@ -732,7 +830,9 @@ class Database:
             for start in range(0, len(ids), 500):
                 chunk = ids[start : start + 500]
                 marks = ",".join("?" for _ in chunk)
-                for row in conn.execute(f"SELECT * FROM repos WHERE id IN ({marks})", chunk):
+                for row in conn.execute(
+                    f"SELECT * FROM repos WHERE id IN ({marks})", chunk
+                ):
                     repo = self._row_to_repo(row)
                     found[repo.id] = repo
         return [found[i] for i in ids if i in found]
@@ -774,9 +874,13 @@ class Database:
         )
         params.insert(0, match)
         with self.connect() as conn:
-            return int(conn.execute(f"{sql} AND {' AND '.join(clauses)}", params).fetchone()[0])
+            return int(
+                conn.execute(f"{sql} AND {' AND '.join(clauses)}", params).fetchone()[0]
+            )
 
-    def update_readme(self, repo_id: int, text: str | None, etag: str | None, readme_hash: str | None) -> None:
+    def update_readme(
+        self, repo_id: int, text: str | None, etag: str | None, readme_hash: str | None
+    ) -> None:
         with self.connect() as conn:
             conn.execute(
                 "UPDATE repos SET readme_text=?, readme_etag=?, readme_hash=?, fetched_at=? WHERE id=?",
@@ -785,7 +889,9 @@ class Database:
 
     def readme_etag(self, repo_id: int) -> str | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT readme_etag FROM repos WHERE id=?", (repo_id,)).fetchone()
+            row = conn.execute(
+                "SELECT readme_etag FROM repos WHERE id=?", (repo_id,)
+            ).fetchone()
         return row["readme_etag"] if row else None
 
     def set_keywords(self, repo_id: int, keywords: Iterable[str]) -> None:
@@ -805,13 +911,20 @@ class Database:
         """
         with self.connect() as conn:
             inserted = self._upsert_hf_repo(conn, repo, keyword)
+            self._bump_data_version(conn)
         return inserted
 
     @staticmethod
-    def _upsert_hf_repo(conn: sqlite3.Connection, repo: HFRepo, keyword: str | None = None) -> bool:
-        existed = conn.execute(
-            "SELECT 1 FROM hf_repos WHERE repo_id=? AND kind=?", (repo.repo_id, repo.kind)
-        ).fetchone() is not None
+    def _upsert_hf_repo(
+        conn: sqlite3.Connection, repo: HFRepo, keyword: str | None = None
+    ) -> bool:
+        existed = (
+            conn.execute(
+                "SELECT 1 FROM hf_repos WHERE repo_id=? AND kind=?",
+                (repo.repo_id, repo.kind),
+            ).fetchone()
+            is not None
+        )
         conn.execute(
             """
             INSERT INTO hf_repos (repo_id, kind, author, likes, downloads, trending_score,
@@ -843,9 +956,9 @@ class Database:
                 "author": repo.author,
                 "likes": repo.likes,
                 # 0 when the Hub reports no download count for the kind (a space):
-            # the column is NOT NULL, and the per-kind column sets and the HF
-            # daily series both omit it rather than show a fabricated 0.
-            "downloads": repo.downloads or 0,
+                # the column is NOT NULL, and the per-kind column sets and the HF
+                # daily series both omit it rather than show a fabricated 0.
+                "downloads": repo.downloads or 0,
                 "trending_score": repo.trending_score,
                 "pipeline_tag": repo.pipeline_tag,
                 "library_name": repo.library_name,
@@ -905,7 +1018,9 @@ class Database:
             row = conn.execute(sql, params).fetchone()
         return self._row_to_hf_repo(row) if row else None
 
-    def get_hf_repos(self, repo_ids: Sequence[str], kind: str | None = None) -> list[HFRepo]:
+    def get_hf_repos(
+        self, repo_ids: Sequence[str], kind: str | None = None
+    ) -> list[HFRepo]:
         """Every indexed row for these ids, in the requested order.
 
         Ids are looked up in batches so a long explicit list stays one statement
@@ -1024,16 +1139,13 @@ class Database:
         """Every (repo, keyword) pair in one query, keyed by (repo_id, kind)."""
         members: dict[tuple[str, str], list[str]] = {}
         with self.connect() as conn:
-            for row in conn.execute("SELECT repo_id, kind, keyword FROM hf_repo_keywords"):
+            for row in conn.execute(
+                "SELECT repo_id, kind, keyword FROM hf_repo_keywords"
+            ):
                 members.setdefault((str(row["repo_id"]), str(row["kind"])), []).append(
                     row["keyword"]
                 )
         return members
-
-    @staticmethod
-    def _fts_query(query: str) -> str:
-        terms = [t for t in query.replace('"', " ").split() if t]
-        return " ".join(f'"{t.replace(chr(34), chr(34) * 2)}"' for t in terms)
 
     def search_hf_fts(self, query: str, limit: int = 50) -> list[HFRepo]:
         """Indexed HF repos whose id, description, or tags match every term."""
@@ -1053,7 +1165,9 @@ class Database:
             ).fetchall()
         return [self._row_to_hf_repo(row) for row in rows]
 
-    def link_hf_repo_github(self, repo_id: str, github_full_name: str, kind: str | None = None) -> bool:
+    def link_hf_repo_github(
+        self, repo_id: str, github_full_name: str, kind: str | None = None
+    ) -> bool:
         """Record the explicit GitHub link for an HF repo.
 
         The caller extracted ``github_full_name`` from a model card, so this is a
@@ -1092,6 +1206,7 @@ class Database:
         """Store (or overwrite) one counter observation for one day."""
         with self.connect() as conn:
             self._save_hf_daily(conn, repo_id, kind, counter, day, value)
+            self._bump_data_version(conn)
 
     def _save_hf_daily(
         self,
@@ -1121,6 +1236,7 @@ class Database:
         with self.connect() as conn:
             for counter, value in counters.items():
                 self._save_hf_daily(conn, repo_id, kind, counter, day, int(value))
+            self._bump_data_version(conn)
 
     def hf_daily_rows(
         self,
@@ -1138,7 +1254,9 @@ class Database:
                 "WHERE repo_id=? AND counter=? AND day>=? AND day<=? ORDER BY day",
                 (repo_id, counter, since.isoformat(), today.isoformat()),
             ).fetchall()
-        return [HFDay(date.fromisoformat(row["day"]), int(row["value"])) for row in rows]
+        return [
+            HFDay(date.fromisoformat(row["day"]), int(row["value"])) for row in rows
+        ]
 
     def hf_daily_day_span(self, today: date | None = None) -> list[date]:
         """Every day any counter was snapshotted, oldest first.
@@ -1155,7 +1273,9 @@ class Database:
             ).fetchall()
         return [date.fromisoformat(row["day"]) for row in rows]
 
-    def hf_daily_day_count(self, repo_id: str, counter: str, days: int, today: date | None = None) -> int:
+    def hf_daily_day_count(
+        self, repo_id: str, counter: str, days: int, today: date | None = None
+    ) -> int:
         """How many of the window's days are actually stored.
 
         Shown on the detail page next to the history, so a partial window is
@@ -1186,12 +1306,16 @@ class Database:
         window can hold, which is the same exemption ``trends.star_gain`` grants.
         """
         today = today or utc_today()
-        wanted_counters = [counters] if isinstance(counters, str) else [str(c) for c in counters]
+        wanted_counters = (
+            [counters] if isinstance(counters, str) else [str(c) for c in counters]
+        )
         wanted_windows = list(dict.fromkeys(int(w) for w in windows))
         if not wanted_counters or not wanted_windows:
             return {}
         earliest = today - timedelta(days=max(max(wanted_windows) - 1, 0) + 2)
-        series: dict[str, list[tuple[date, int]]] = {counter: [] for counter in wanted_counters}
+        series: dict[str, list[tuple[date, int]]] = {
+            counter: [] for counter in wanted_counters
+        }
         with self.connect() as conn:
             marks = ",".join("?" for _ in wanted_counters)
             for row in conn.execute(
@@ -1204,7 +1328,9 @@ class Database:
                     (date.fromisoformat(row["day"]), int(row["value"]))
                 )
         return {
-            counter: _hf_windows_from_rows(series[counter], wanted_windows, today, created)
+            counter: _hf_windows_from_rows(
+                series[counter], wanted_windows, today, created
+            )
             for counter in wanted_counters
         }
 
@@ -1231,8 +1357,10 @@ class Database:
         if not ids or not wanted_counters or not wanted_windows:
             return {}
         # Two days of slack beyond the longest window: the newest row *before* a window
-# opens is its baseline, so the read has to reach that far back.
-        earliest = (today - timedelta(days=max(max(wanted_windows) - 1, 0) + 2)).isoformat()
+        # opens is its baseline, so the read has to reach that far back.
+        earliest = (
+            today - timedelta(days=max(max(wanted_windows) - 1, 0) + 2)
+        ).isoformat()
         through = today.isoformat()
         daily: dict[tuple[str, str], list[tuple[date, int]]] = {
             (repo_id, counter): [] for repo_id in ids for counter in wanted_counters
@@ -1251,7 +1379,9 @@ class Database:
                 ):
                     key = (str(row["repo_id"]), str(row["counter"]))
                     if key in daily:
-                        daily[key].append((date.fromisoformat(row["day"]), int(row["value"])))
+                        daily[key].append(
+                            (date.fromisoformat(row["day"]), int(row["value"]))
+                        )
         return {
             repo_id: {
                 counter: _hf_windows_from_rows(
@@ -1276,8 +1406,11 @@ class Database:
                 "ON CONFLICT(repo_id, day) DO UPDATE SET stars_gained=excluded.stars_gained",
                 rows,
             )
+            self._bump_data_version(conn)
 
-    def get_star_days(self, repo_id: int, since: date | None = None, until: date | None = None) -> list[StarDay]:
+    def get_star_days(
+        self, repo_id: int, since: date | None = None, until: date | None = None
+    ) -> list[StarDay]:
         clauses = ["repo_id = ?"]
         params: list[Any] = [repo_id]
         if since:
@@ -1291,9 +1424,13 @@ class Database:
                 f"SELECT day, stars_gained FROM star_daily WHERE {' AND '.join(clauses)} ORDER BY day",
                 params,
             ).fetchall()
-        return [StarDay(date.fromisoformat(r["day"]), int(r["stars_gained"])) for r in rows]
+        return [
+            StarDay(date.fromisoformat(r["day"]), int(r["stars_gained"])) for r in rows
+        ]
 
-    def sum_star_days(self, repo_id: int, days: int, today: date | None = None) -> tuple[int, int]:
+    def sum_star_days(
+        self, repo_id: int, days: int, today: date | None = None
+    ) -> tuple[int, int]:
         """Return (number of daily rows, sum) for the inclusive window."""
         today = today or utc_today()
         since = today - timedelta(days=max(days - 1, 0))
@@ -1329,8 +1466,12 @@ class Database:
                 (repo_id, today.isoformat()),
             ).fetchall()
 
-        daily = [(date.fromisoformat(r["day"]), int(r["stars_gained"])) for r in daily_rows]
-        snapshots = [(date.fromisoformat(r["day"]), int(r["stars"])) for r in snapshot_rows]
+        daily = [
+            (date.fromisoformat(r["day"]), int(r["stars_gained"])) for r in daily_rows
+        ]
+        snapshots = [
+            (date.fromisoformat(r["day"]), int(r["stars"])) for r in snapshot_rows
+        ]
         return _windows_from_rows(daily, snapshots, windows, today, created)
 
     def bulk_trend_windows(
@@ -1340,6 +1481,7 @@ class Database:
         today: date | None = None,
         created_by_id: Mapping[int, date | None] | None = None,
         daily_by_id: dict[int, list[StarDay]] | None = None,
+        latest_snapshot_by_id: dict[int, date] | None = None,
     ) -> dict[int, dict[int, tuple[int, bool]]]:
         """Window gains for many repos using a single connection.
 
@@ -1352,6 +1494,12 @@ class Database:
         already makes, so per-day data still costs one connection per request.
         Repos with no daily rows are left out of it rather than mapped to an
         empty list.
+
+        ``latest_snapshot_by_id`` is the same kind of out-param for the Atom
+        feed's ``updated`` timestamps: the most recent snapshot day per repo,
+        read from the snapshot rows this method already fetches (no lower
+        bound, so it is the latest observation, not a windowed one). Repos
+        with no snapshots are left out rather than mapped to a guessed day.
         """
         today = today or utc_today()
         ids = list(dict.fromkeys(repo_ids))
@@ -1390,12 +1538,75 @@ class Database:
                     if rows
                 }
             )
+        if latest_snapshot_by_id is not None:
+            latest_snapshot_by_id.update(
+                {rid: snaps[-1][0] for rid, snaps in snaps_by_id.items() if snaps}
+            )
         return {
             rid: _windows_from_rows(
-                daily_rows[rid], snaps_by_id[rid], windows, today, created_by_id.get(rid)
+                daily_rows[rid],
+                snaps_by_id[rid],
+                windows,
+                today,
+                created_by_id.get(rid),
             )
             for rid in ids
         }
+
+    def bulk_star_series(
+        self,
+        repo_ids: Sequence[int],
+        *,
+        since: date,
+        today: date,
+        created_by_id: dict[int, date | None] | None = None,
+    ) -> dict[int, tuple[list[tuple[date, int]], list[tuple[date, int]]]]:
+        """Raw per-day and snapshot series for many repos, one connection.
+
+        The bulk shape ``watchlist_digest`` computes digest windows from: one
+        batched read of ``star_daily`` gains and ``snapshots`` counters, the
+        same batching ``bulk_trend_windows`` uses so SQLite's variable limit
+        is never approached. Window math stays in the engine, which keeps the
+        honesty rules in one place and lets tests inject series directly.
+
+        ``created_by_id`` is the same kind of out-param ``daily_by_id`` is for
+        ``bulk_trend_windows``: each repo's creation day, read from the rows
+        this method already touches, so the engine can exempt a repo whose
+        whole lifetime fits inside a window without a second query.
+        """
+        ids = list(dict.fromkeys(repo_ids))
+        daily: dict[int, list[tuple[date, int]]] = {rid: [] for rid in ids}
+        snaps: dict[int, list[tuple[date, int]]] = {rid: [] for rid in ids}
+        if not ids:
+            return {}
+        with self.connect() as conn:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                if created_by_id is not None:
+                    for row in conn.execute(
+                        f"SELECT id, created_at FROM repos WHERE id IN ({marks})",
+                        chunk,
+                    ):
+                        parsed = _parse_date(row["created_at"])
+                        created_by_id[row["id"]] = parsed
+                for row in conn.execute(
+                    f"SELECT repo_id, day, stars_gained FROM star_daily "
+                    f"WHERE repo_id IN ({marks}) AND day>=? AND day<=? ORDER BY repo_id, day",
+                    (*chunk, since.isoformat(), today.isoformat()),
+                ):
+                    daily[row["repo_id"]].append(
+                        (date.fromisoformat(row["day"]), int(row["stars_gained"]))
+                    )
+                for row in conn.execute(
+                    f"SELECT repo_id, day, stars FROM snapshots "
+                    f"WHERE repo_id IN ({marks}) AND day>=? AND day<=? ORDER BY repo_id, day",
+                    (*chunk, since.isoformat(), today.isoformat()),
+                ):
+                    snaps[row["repo_id"]].append(
+                        (date.fromisoformat(row["day"]), int(row["stars"]))
+                    )
+        return {rid: (daily[rid], snaps[rid]) for rid in ids}
 
     def star_day_bounds(
         self, repo_id: int, days: int, today: date | None = None
@@ -1413,7 +1624,9 @@ class Database:
             return None, None
         return date.fromisoformat(row["lo"]), date.fromisoformat(row["hi"])
 
-    def save_snapshot(self, repo_id: int, stars: int, forks: int = 0, day: date | None = None) -> None:
+    def save_snapshot(
+        self, repo_id: int, stars: int, forks: int = 0, day: date | None = None
+    ) -> None:
         day = day or utc_today()
         with self.connect() as conn:
             conn.execute(
@@ -1421,8 +1634,11 @@ class Database:
                 "ON CONFLICT(repo_id, day) DO UPDATE SET stars=excluded.stars, forks=excluded.forks",
                 (repo_id, day.isoformat(), stars, forks),
             )
+            self._bump_data_version(conn)
 
-    def snapshot_gain(self, repo_id: int, days: int, today: date | None = None) -> int | None:
+    def snapshot_gain(
+        self, repo_id: int, days: int, today: date | None = None
+    ) -> int | None:
         today = today or utc_today()
         since = today - timedelta(days=days)
         with self.connect() as conn:
@@ -1447,9 +1663,15 @@ class Database:
 
     def snapshot_count(self, repo_id: int) -> int:
         with self.connect() as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM snapshots WHERE repo_id=?", (repo_id,)).fetchone()[0])
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM snapshots WHERE repo_id=?", (repo_id,)
+                ).fetchone()[0]
+            )
 
-    def get_snapshots(self, repo_id: int, since: date | None = None, until: date | None = None) -> list[dict[str, Any]]:
+    def get_snapshots(
+        self, repo_id: int, since: date | None = None, until: date | None = None
+    ) -> list[dict[str, Any]]:
         clauses = ["repo_id = ?"]
         params: list[Any] = [repo_id]
         if since:
@@ -1479,12 +1701,16 @@ class Database:
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM crawl_runs WHERE id=?", (run_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM crawl_runs WHERE id=?", (run_id,)
+            ).fetchone()
         return dict(row) if row else None
 
     def latest_run(self) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM crawl_runs ORDER BY started_at DESC LIMIT 1").fetchone()
+            row = conn.execute(
+                "SELECT * FROM crawl_runs ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
         return dict(row) if row else None
 
     def latest_run_since(self, started_at: str) -> dict[str, Any] | None:
@@ -1505,7 +1731,10 @@ class Database:
             return
         assignments = ", ".join(f"{k}=?" for k in updates)
         with self.connect() as conn:
-            conn.execute(f"UPDATE crawl_runs SET {assignments} WHERE id=?", (*updates.values(), run_id))
+            conn.execute(
+                f"UPDATE crawl_runs SET {assignments} WHERE id=?",
+                (*updates.values(), run_id),
+            )
 
     def add_slices(self, run_id: str, slices: list[dict[str, Any]]) -> None:
         with self.connect() as conn:
@@ -1550,12 +1779,16 @@ class Database:
             return
         assignments = ", ".join(f"{k}=?" for k in updates)
         with self.connect() as conn:
-            conn.execute(f"UPDATE crawl_slices SET {assignments} WHERE id=?", (*updates.values(), slice_id))
+            conn.execute(
+                f"UPDATE crawl_slices SET {assignments} WHERE id=?",
+                (*updates.values(), slice_id),
+            )
 
     def slice_counts(self, run_id: str) -> dict[str, int]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT status, COUNT(*) n FROM crawl_slices WHERE run_id=? GROUP BY status", (run_id,)
+                "SELECT status, COUNT(*) n FROM crawl_slices WHERE run_id=? GROUP BY status",
+                (run_id,),
             ).fetchall()
         return {r["status"]: int(r["n"]) for r in rows}
 
@@ -1573,7 +1806,12 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM saved_searches ORDER BY name").fetchall()
         return [
-            {"id": r["id"], "name": r["name"], "params": json.loads(r["params"]), "created_at": r["created_at"]}
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "params": json.loads(r["params"]),
+                "created_at": r["created_at"],
+            }
             for r in rows
         ]
 
@@ -1581,6 +1819,132 @@ class Database:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM saved_searches WHERE name=?", (name,))
             return cur.rowcount > 0
+
+    # -------------------------------------------------------------- watchlist
+    def add_watch(self, repo_id: int, note: str | None = None) -> bool:
+        """Watch a repo; return False when it was already watched.
+
+        Re-watching updates the note only when a new one is given: a re-watch
+        without a note keeps the existing one (``COALESCE``), so a plain
+        re-watch can never erase what was written before. Either way the
+        original ``created_at`` survives, so "watched since" stays true.
+        """
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT 1 FROM watchlist WHERE repo_id=?", (repo_id,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO watchlist(repo_id, note, created_at) VALUES(?, ?, ?)",
+                    (repo_id, note, _iso_now()),
+                )
+                return True
+            conn.execute(
+                "UPDATE watchlist SET note=COALESCE(?, note) WHERE repo_id=?",
+                (note, repo_id),
+            )
+            return False
+
+    def remove_watch(self, repo_id_or_name: int | str) -> bool:
+        """Unwatch by numeric id or full name; return whether a row went away."""
+        with self.connect() as conn:
+            if isinstance(repo_id_or_name, str) and not repo_id_or_name.isdigit():
+                cur = conn.execute(
+                    "DELETE FROM watchlist WHERE repo_id IN "
+                    "(SELECT id FROM repos WHERE full_name=?)",
+                    (repo_id_or_name,),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM watchlist WHERE repo_id=?",
+                    (int(repo_id_or_name),),
+                )
+            return cur.rowcount > 0
+
+    def list_watchlist(self) -> list[dict[str, Any]]:
+        """Watched repos with their summary columns, oldest watch first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT w.repo_id, w.note, w.created_at, "
+                "repos.full_name, repos.url, repos.language, repos.stars "
+                "FROM watchlist w JOIN repos ON repos.id = w.repo_id "
+                "ORDER BY w.created_at, repos.full_name"
+            ).fetchall()
+        return [
+            {
+                "repo_id": r["repo_id"],
+                "full_name": r["full_name"],
+                "url": r["url"],
+                "language": r["language"],
+                "stars": int(r["stars"]),
+                "note": r["note"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def watched_ids(self) -> set[int]:
+        with self.connect() as conn:
+            return {
+                int(r["repo_id"])
+                for r in conn.execute("SELECT repo_id FROM watchlist").fetchall()
+            }
+
+    def is_watched(self, repo_id: int) -> bool:
+        with self.connect() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM watchlist WHERE repo_id=?", (repo_id,)
+                ).fetchone()
+                is not None
+            )
+
+    def watchlist_state(self) -> dict[str, str | None]:
+        """Last-digest state: the gains baseline and when a digest last ran."""
+        with self.connect() as conn:
+            rows = {
+                r["key"]: r["value"]
+                for r in conn.execute("SELECT key, value FROM watchlist_state")
+            }
+        return {
+            "baseline": rows.get("baseline"),
+            "last_digest": rows.get("last_digest"),
+        }
+
+    def set_watchlist_state(
+        self, *, baseline: date | None, last_digest: str | None = None
+    ) -> None:
+        """Persist the digest baseline (and optionally the last-run stamp)."""
+        with self.connect() as conn:
+            for key, value in (
+                ("baseline", baseline.isoformat() if baseline else None),
+                ("last_digest", last_digest),
+            ):
+                if value is None:
+                    conn.execute("DELETE FROM watchlist_state WHERE key=?", (key,))
+                else:
+                    conn.execute(
+                        "INSERT INTO watchlist_state(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, value),
+                    )
+
+    def record_digest(self, baseline: date) -> None:
+        """Advance the digest baseline to ``baseline`` and stamp the run.
+
+        This is what makes consecutive digests report only new gains: the
+        next digest's windows are clamped at the date stored here.
+        """
+        with self.connect() as conn:
+            for key, value in (
+                ("baseline", baseline.isoformat()),
+                ("last_digest", _iso_now()),
+            ):
+                conn.execute(
+                    "INSERT INTO watchlist_state(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
 
     # --------------------------------------------------------- search history
     def record_search(
@@ -1591,14 +1955,20 @@ class Database:
             cur = conn.execute(
                 "INSERT INTO search_history(params, source, result_count, created_at) "
                 "VALUES(?, ?, ?, ?)",
-                (json.dumps(params, sort_keys=True), source, int(result_count), _iso_now()),
+                (
+                    json.dumps(params, sort_keys=True),
+                    source,
+                    int(result_count),
+                    _iso_now(),
+                ),
             )
             return int(cur.lastrowid or 0)
 
     def list_search_history(self, limit: int = 20) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM search_history ORDER BY id DESC LIMIT ?", (max(1, int(limit)),)
+                "SELECT * FROM search_history ORDER BY id DESC LIMIT ?",
+                (max(1, int(limit)),),
             ).fetchall()
         return [
             {
@@ -1651,7 +2021,9 @@ class Database:
 
     def get_crawl_job(self, job_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM crawl_jobs WHERE id=?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM crawl_jobs WHERE id=?", (job_id,)
+            ).fetchone()
         return self._crawl_job_row(row) if row is not None else None
 
     def active_crawl_job(self) -> dict[str, Any] | None:
@@ -1670,8 +2042,13 @@ class Database:
         from datetime import datetime, timedelta, timezone
 
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(seconds=max(0, int(max_age_seconds)))
-        ).isoformat(timespec="seconds").replace("+00:00", "Z")
+            (
+                datetime.now(timezone.utc)
+                - timedelta(seconds=max(0, int(max_age_seconds)))
+            )
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
         error = f"Interrupted by a server restart or stale worker (idle > {max_age_seconds}s)."
         now = _iso_now()
         cur = conn.execute(
@@ -1700,7 +2077,10 @@ class Database:
             updates["summary"] = json.dumps(updates["summary"], sort_keys=True)
         assignments = ", ".join(f"{k}=?" for k in updates)
         with self.connect() as conn:
-            conn.execute(f"UPDATE crawl_jobs SET {assignments} WHERE id=?", (*updates.values(), job_id))
+            conn.execute(
+                f"UPDATE crawl_jobs SET {assignments} WHERE id=?",
+                (*updates.values(), job_id),
+            )
 
     @staticmethod
     def _crawl_job_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -1722,7 +2102,9 @@ class Database:
     # ---------------------------------------------------------------- http cache
     def get_http_cache(self, url: str) -> tuple[str | None, str] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT etag, body FROM http_cache WHERE url=?", (url,)).fetchone()
+            row = conn.execute(
+                "SELECT etag, body FROM http_cache WHERE url=?", (url,)
+            ).fetchone()
         return (row["etag"], row["body"]) if row else None
 
     def put_http_cache(self, url: str, etag: str | None, body: str) -> None:
@@ -1734,7 +2116,9 @@ class Database:
             )
 
     # --------------------------------------------------------------- extraction
-    def replace_install_commands(self, repo_id: int, commands: Iterable[dict[str, Any]]) -> None:
+    def replace_install_commands(
+        self, repo_id: int, commands: Iterable[dict[str, Any]]
+    ) -> None:
         now = _iso_now()
         with self.connect() as conn:
             conn.execute("DELETE FROM install_commands WHERE repo_id=?", (repo_id,))
@@ -1742,12 +2126,21 @@ class Database:
                 "INSERT OR IGNORE INTO install_commands(repo_id, cmd, source_line, confidence, command_type, seen_at) "
                 "VALUES(?, ?, ?, ?, ?, ?)",
                 [
-                    (repo_id, c["cmd"], c["source_line"], c["confidence"], c.get("command_type", "install"), now)
+                    (
+                        repo_id,
+                        c["cmd"],
+                        c["source_line"],
+                        c["confidence"],
+                        c.get("command_type", "install"),
+                        now,
+                    )
                     for c in commands
                 ],
             )
 
-    def replace_hw_requirements(self, repo_id: int, reqs: Iterable[dict[str, Any]]) -> None:
+    def replace_hw_requirements(
+        self, repo_id: int, reqs: Iterable[dict[str, Any]]
+    ) -> None:
         now = _iso_now()
         with self.connect() as conn:
             conn.execute("DELETE FROM hw_requirements WHERE repo_id=?", (repo_id,))
@@ -1773,14 +2166,16 @@ class Database:
     def get_install_commands(self, repo_id: int) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM install_commands WHERE repo_id=? ORDER BY source_line", (repo_id,)
+                "SELECT * FROM install_commands WHERE repo_id=? ORDER BY source_line",
+                (repo_id,),
             ).fetchall()
         return [dict(r) for r in rows]
 
     def get_hw_requirements(self, repo_id: int) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM hw_requirements WHERE repo_id=? ORDER BY source_line", (repo_id,)
+                "SELECT * FROM hw_requirements WHERE repo_id=? ORDER BY source_line",
+                (repo_id,),
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -1883,6 +2278,8 @@ class Database:
             for start in range(0, len(ids), 500):
                 chunk = ids[start : start + 500]
                 marks = ",".join("?" for _ in chunk)
-                for row in conn.execute(f"SELECT * FROM repos WHERE id IN ({marks})", chunk):
+                for row in conn.execute(
+                    f"SELECT * FROM repos WHERE id IN ({marks})", chunk
+                ):
                     by_id[int(row["id"])] = row
         return [self._export_row(by_id[i]) for i in ids if i in by_id]

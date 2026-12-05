@@ -117,7 +117,11 @@ class GitHubClient:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def _headers(self, accept: str = "application/vnd.github+json", extra: dict[str, str] | None = None) -> dict[str, str]:
+    def _headers(
+        self,
+        accept: str = "application/vnd.github+json",
+        extra: dict[str, str] | None = None,
+    ) -> dict[str, str]:
         headers = {
             "Accept": accept,
             "X-GitHub-Api-Version": self.settings.api_version,
@@ -168,7 +172,7 @@ class GitHubClient:
                         f"GitHub request failed after {attempt} attempts: {exc}",
                         url=str(url),
                     ) from exc
-                self._sleep(min(2.0 ** attempt, 30.0))
+                self._sleep(min(2.0**attempt, 30.0))
                 continue
             rl = self._track_rate_limit(response)
             if response.status_code == 304 and allow_304:
@@ -197,11 +201,11 @@ class GitHubClient:
                             url=str(response.request.url),
                         )
                 else:
-                    wait = 2.0 ** attempt
+                    wait = 2.0**attempt
                 self._sleep(min(wait, max_wait))
                 continue
             if response.status_code >= 500:
-                self._sleep(min(2.0 ** attempt, 30.0))
+                self._sleep(min(2.0**attempt, 30.0))
                 continue
             raise GitHubError(
                 f"GitHub request failed with {response.status_code}: {response.text[:300]}",
@@ -218,11 +222,15 @@ class GitHubClient:
         cache_key = url
         if params:
             cache_key = f"{url}?{urlencode(sorted(params.items()))}"
-        cached = self.cache.get_http_cache(cache_key) if self.cache is not None else None
+        cached = (
+            self.cache.get_http_cache(cache_key) if self.cache is not None else None
+        )
         headers = self._headers(accept)
         if cached and cached[0]:
             headers["If-None-Match"] = cached[0]
-        response = self._raw_request("GET", url, params=params, headers=headers, allow_304=bool(cached))
+        response = self._raw_request(
+            "GET", url, params=params, headers=headers, allow_304=bool(cached)
+        )
         rl = RateLimit.from_headers(response.headers)
         if response.status_code == 304 and cached:
             return json.loads(cached[1]), cached[0], True, rl
@@ -337,7 +345,9 @@ class GitHubClient:
         return [
             str(entry["name"])
             for entry in entries
-            if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name")
+            if isinstance(entry, dict)
+            and entry.get("type") == "file"
+            and entry.get("name")
         ]
 
     # ----------------------------------------------------------- star history
@@ -389,7 +399,9 @@ class GitHubClient:
         return [StarDay(day=d, gained=by_day[d]) for d in sorted(by_day)]
 
     # ---------------------------------------------------------------- graphql
-    def graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    def graphql(
+        self, query: str, variables: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         response = self._raw_request(
             "POST",
             self.settings.graphql_url,
@@ -414,7 +426,7 @@ class GitHubClient:
                 variables[f"n{idx}"] = name
                 var_defs.append(f"$o{idx}: String!, $n{idx}: String!")
                 fields.append(
-                    f'r{idx}: repository(owner: $o{idx}, name: $n{idx}) {{ '
+                    f"r{idx}: repository(owner: $o{idx}, name: $n{idx}) {{ "
                     "databaseId nameWithOwner url stargazerCount forkCount "
                     "description primaryLanguage { name } createdAt pushedAt updatedAt "
                     "isArchived isFork licenseInfo { spdxId name } homepageUrl "
@@ -448,21 +460,23 @@ class GitHubClient:
           }
         }
         """
-        data = self.graphql(gql, {"q": query, "n": min(per_page, 100), "cursor": cursor})
+        data = self.graphql(
+            gql, {"q": query, "n": min(per_page, 100), "cursor": cursor}
+        )
         search = data.get("search") or {}
         nodes = search.get("nodes") or []
         repos = [Repo.from_graphql(n) for n in nodes if n]
         page_info = search.get("pageInfo") or {}
-        next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
+        next_cursor = (
+            page_info.get("endCursor") if page_info.get("hasNextPage") else None
+        )
         return repos, int(search.get("repositoryCount") or 0), next_cursor
 
     # ---------------------------------------------------- GitHub Trending hints
     @staticmethod
     def parse_trending_html(html: str) -> list[str]:
         """Extract ``owner/repo`` links from a GitHub Trending HTML page."""
-        pattern = re.compile(
-            r'<h2 class="h3 lh-condensed">\s*<a\b[^>]*href="/([^"]+)"'
-        )
+        pattern = re.compile(r'<h2 class="h3 lh-condensed">\s*<a\b[^>]*href="/([^"]+)"')
         names: list[str] = []
         seen: set[str] = set()
         for match in pattern.finditer(html or ""):
@@ -501,7 +515,9 @@ class GitHubClient:
         return self.parse_trending_html(response.text)
 
     # ------------------------------------------------------- OSS Insight hints
-    def oss_insight_trends(self, period: str = "past_week", language: str | None = None) -> OssInsightResult:
+    def oss_insight_trends(
+        self, period: str = "past_week", language: str | None = None
+    ) -> OssInsightResult:
         if self.settings.offline:
             raise OfflineError("Offline mode is enabled")
         params = {"period": period}
@@ -513,7 +529,10 @@ class GitHubClient:
             headers={"User-Agent": self.settings.user_agent},
         )
         if response.status_code != 200:
-            raise GitHubError(f"OSS Insight returned {response.status_code}", status=response.status_code)
+            raise GitHubError(
+                f"OSS Insight returned {response.status_code}",
+                status=response.status_code,
+            )
         payload = response.json()
         quality = payload.get("data_quality") or {}
         data = payload.get("data") or {}

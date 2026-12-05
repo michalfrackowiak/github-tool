@@ -29,14 +29,17 @@ def make_hf_repo(repo_id="acme/widget", kind="model", **kwargs) -> HFRepo:
 def test_schema_version_is_three_and_hf_tables_exist(db):
     with db.connect() as conn:
         tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         version = conn.execute(
             "SELECT value FROM schema_meta WHERE key='version'"
         ).fetchone()[0]
         triggers = {
             row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            )
         }
     assert SCHEMA_VERSION == 3
     assert int(version) == 3
@@ -61,10 +64,13 @@ def test_initialize_upgrades_a_v2_database_to_the_hf_tables(tmp_path):
     database.initialize()
     with database.connect() as conn:
         tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         version = int(
-            conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()[0]
+            conn.execute(
+                "SELECT value FROM schema_meta WHERE key='version'"
+            ).fetchone()[0]
         )
         user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     assert {"hf_repos", "hf_repo_keywords", "hf_daily", "hf_fts"} <= tables
@@ -119,26 +125,45 @@ def test_list_hf_repos_filters_by_kind_and_popularity(db):
 
     rows = db.list_hf_repos(limit=10)
     assert [r.repo_id for r in rows] == ["acme/c", "acme/b", "acme/a"]
-    assert [r.repo_id for r in db.list_hf_repos(kind="model", limit=10)] == ["acme/b", "acme/a"]
+    assert [r.repo_id for r in db.list_hf_repos(kind="model", limit=10)] == [
+        "acme/b",
+        "acme/a",
+    ]
     assert [r.repo_id for r in db.list_hf_repos(kind="space", limit=10)] == ["acme/c"]
-    assert [r.repo_id for r in db.list_hf_repos(min_likes=400, limit=10)] == ["acme/c", "acme/b"]
+    assert [r.repo_id for r in db.list_hf_repos(min_likes=400, limit=10)] == [
+        "acme/c",
+        "acme/b",
+    ]
 
 
 def test_list_hf_repos_filters_by_pipeline_tag_library_and_gated(db):
     db.upsert_hf_repo(make_hf_repo("acme/a", pipeline_tag="text-generation"))
-    db.upsert_hf_repo(make_hf_repo("acme/b", pipeline_tag="text2text-generation", library_name="peft"))
     db.upsert_hf_repo(
-        make_hf_repo("acme/c", gated="auto", pipeline_tag="text-classification", library_name=None)
+        make_hf_repo("acme/b", pipeline_tag="text2text-generation", library_name="peft")
+    )
+    db.upsert_hf_repo(
+        make_hf_repo(
+            "acme/c",
+            gated="auto",
+            pipeline_tag="text-classification",
+            library_name=None,
+        )
     )
 
-    assert [r.repo_id for r in db.list_hf_repos(pipeline_tag="text2text-generation")] == ["acme/b"]
-    assert [r.repo_id for r in db.list_hf_repos(library_name="transformers")] == ["acme/a"]
+    assert [
+        r.repo_id for r in db.list_hf_repos(pipeline_tag="text2text-generation")
+    ] == ["acme/b"]
+    assert [r.repo_id for r in db.list_hf_repos(library_name="transformers")] == [
+        "acme/a"
+    ]
     assert [r.repo_id for r in db.list_hf_repos(gated_only=True)] == ["acme/c"]
 
 
 def test_hf_fts_matches_repo_id_description_and_tags(db):
     db.upsert_hf_repo(
-        make_hf_repo("acme/widget", description="retrieval augmented demo", tags=["customcode"])
+        make_hf_repo(
+            "acme/widget", description="retrieval augmented demo", tags=["customcode"]
+        )
     )
     db.upsert_hf_repo(make_hf_repo("acme/other", description="unrelated"))
 
@@ -177,7 +202,9 @@ def test_save_hf_daily_is_idempotent_and_overwrites_the_day(db):
 def test_hf_daily_rows_are_ordered_and_bounded_by_the_window(db, today):
     db.upsert_hf_repo(make_hf_repo())
     for offset, value in ((30, 10), (7, 60), (1, 90), (0, 100)):
-        db.save_hf_daily("acme/widget", "model", "likes", today - timedelta(days=offset), value)
+        db.save_hf_daily(
+            "acme/widget", "model", "likes", today - timedelta(days=offset), value
+        )
     # One row per repo per day per counter: another counter is its own series.
     db.save_hf_daily("acme/widget", "model", "downloads", today, 5000)
 
@@ -195,9 +222,19 @@ def test_bulk_hf_windows_covers_every_counter_from_one_pass(db, today):
     db.upsert_hf_repo(make_hf_repo("acme/a"))
     db.upsert_hf_repo(make_hf_repo("acme/b"))
     for offset in range(8):
-        db.save_hf_daily("acme/a", "model", "likes", today - timedelta(days=offset), 50 + (7 - offset))
         db.save_hf_daily(
-            "acme/a", "model", "downloads", today - timedelta(days=offset), 1000 + 10 * (7 - offset)
+            "acme/a",
+            "model",
+            "likes",
+            today - timedelta(days=offset),
+            50 + (7 - offset),
+        )
+        db.save_hf_daily(
+            "acme/a",
+            "model",
+            "downloads",
+            today - timedelta(days=offset),
+            1000 + 10 * (7 - offset),
         )
         db.save_hf_daily("acme/b", "model", "likes", today - timedelta(days=offset), 5)
 
@@ -221,10 +258,14 @@ def test_bulk_hf_windows_matches_the_single_repo_read(db, today):
     """The bulk read is the one-pass path a page uses; it must not disagree."""
     db.upsert_hf_repo(make_hf_repo("acme/solo"))
     for offset, value in ((7, 10), (6, 12), (0, 40)):
-        db.save_hf_daily("acme/solo", "model", "likes", today - timedelta(days=offset), value)
+        db.save_hf_daily(
+            "acme/solo", "model", "likes", today - timedelta(days=offset), value
+        )
 
     single = db.hf_windows("acme/solo", "likes", (1, 7), today=today)
-    bulk = db.bulk_hf_windows(["acme/solo"], counters=("likes",), windows=(1, 7), today=today)
+    bulk = db.bulk_hf_windows(
+        ["acme/solo"], counters=("likes",), windows=(1, 7), today=today
+    )
     assert single == bulk["acme/solo"]
     # A baseline from seven days ago brackets the window; a one-day window has no
     # recent baseline, so it reports the observed change instead of a guess.
@@ -237,15 +278,25 @@ def test_partial_hf_history_is_not_a_complete_window(db, today):
     db.upsert_hf_repo(make_hf_repo("acme/partial"))
     # Only three of the seven days: a real gain, but not a seven-day window.
     for offset, value in ((2, 100), (1, 130), (0, 160)):
-        db.save_hf_daily("acme/partial", "model", "likes", today - timedelta(days=offset), value)
+        db.save_hf_daily(
+            "acme/partial", "model", "likes", today - timedelta(days=offset), value
+        )
 
-    assert db.hf_windows("acme/partial", "likes", (7,), today=today)["likes"][7] == (60, False)
-    assert db.hf_windows("acme/partial", "likes", (1,), today=today)["likes"][1] == (30, True)
+    assert db.hf_windows("acme/partial", "likes", (7,), today=today)["likes"][7] == (
+        60,
+        False,
+    )
+    assert db.hf_windows("acme/partial", "likes", (1,), today=today)["likes"][1] == (
+        30,
+        True,
+    )
 
 
 def test_hf_windows_credits_a_repo_created_inside_the_window(db, today):
     """A repo born inside the window has all the history the window can hold."""
-    db.upsert_hf_repo(make_hf_repo("acme/baby", created_at=today.isoformat() + "T00:00:00Z"))
+    db.upsert_hf_repo(
+        make_hf_repo("acme/baby", created_at=today.isoformat() + "T00:00:00Z")
+    )
     db.save_hf_daily("acme/baby", "model", "likes", today, 12)
     db.save_hf_daily("acme/baby", "model", "likes", today - timedelta(days=1), 4)
 
@@ -262,18 +313,23 @@ def test_hf_windows_credits_a_repo_created_inside_the_window(db, today):
 def test_hf_daily_day_count_reports_stored_coverage(db, today):
     db.upsert_hf_repo(make_hf_repo("acme/count"))
     for offset in range(3):
-        db.save_hf_daily("acme/count", "model", "likes", today - timedelta(days=offset), 10)
+        db.save_hf_daily(
+            "acme/count", "model", "likes", today - timedelta(days=offset), 10
+        )
     assert db.hf_daily_day_count("acme/count", "likes", 7, today=today) == 3
 
 
 # -------------------------------------------------------------- cross-source link
-def test_hf_repo_remembers_the_explicit_github_link (db):
+def test_hf_repo_remembers_the_explicit_github_link(db):
     db.upsert_hf_repo(make_hf_repo())
     db.link_hf_repo_github("acme/widget", "Stability-AI/generative-models")
-    assert db.get_hf_repo("acme/widget").github_full_name == "Stability-AI/generative-models"
-    assert [r.repo_id for r in db.hf_repos_for_github("Stability-AI/generative-models")] == [
-        "acme/widget"
-    ]
+    assert (
+        db.get_hf_repo("acme/widget").github_full_name
+        == "Stability-AI/generative-models"
+    )
+    assert [
+        r.repo_id for r in db.hf_repos_for_github("Stability-AI/generative-models")
+    ] == ["acme/widget"]
 
 
 def test_github_links_are_case_insensitive_on_lookup(db):

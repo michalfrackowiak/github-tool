@@ -1,13 +1,20 @@
-.PHONY: test lint format coverage build exe docker-run clean
+.PHONY: test lint format typecheck audit coverage build exe docker-run clean
 
 test:
 	python -m pytest -q
 
 lint:
 	python -m ruff check .
+	python -m ruff format --check .
 
 format:
 	python -m ruff format .
+
+typecheck:
+	python -m mypy
+
+audit:
+	python -m pip_audit
 
 coverage:
 	python -m pytest --cov=github_tool --cov-report=term-missing

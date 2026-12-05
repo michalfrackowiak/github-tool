@@ -106,6 +106,25 @@ KEYWORD_COLUMNS = (
     "best_gain",
 )
 
+# Phase 19: one row per watched repo from ``trends.watchlist_digest()``. Same
+# rule as KEYWORD_COLUMNS: the keys and their order are exactly what the engine
+# returns, so the /watchlist page, its CSV/Markdown/JSON exports, and
+# ``github-tool watch digest --json`` emit the same rows without reshaping.
+WATCHLIST_COLUMNS = (
+    "full_name",
+    "url",
+    "language",
+    "stars",
+    "note",
+    "gain_1d",
+    "gain_7d",
+    "gain_30d",
+    "complete_1d",
+    "complete_7d",
+    "complete_30d",
+    "stale",
+)
+
 
 def _clean(value: Any) -> str:
     if value is None:
@@ -128,7 +147,9 @@ def to_csv(rows: Iterable[dict[str, Any]], columns: Iterable[str] | None = None)
         columns = REPO_COLUMNS if not rows else tuple(rows[0].keys())
     columns = list(columns)
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore", lineterminator="\n")
+    writer = csv.DictWriter(
+        buffer, fieldnames=columns, extrasaction="ignore", lineterminator="\n"
+    )
     writer.writeheader()
     for row in rows:
         writer.writerow({c: _csv_safe(row.get(c)) for c in columns})
@@ -165,7 +186,9 @@ def to_markdown(
     return "\n".join(lines) + "\n"
 
 
-def write_export(rows: Iterable[dict[str, Any]], path: str | Path, fmt: str = "csv", **kwargs: Any) -> Path:
+def write_export(
+    rows: Iterable[dict[str, Any]], path: str | Path, fmt: str = "csv", **kwargs: Any
+) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "csv":

@@ -41,14 +41,18 @@ Run it with `demo`.
 def _new_db(tmp_path) -> Database:
     db = Database(tmp_path / "test.db")
     db.initialize()
-    db.upsert_repo(Repo(id=1, full_name="acme/demo", url="https://github.com/acme/demo"))
+    db.upsert_repo(
+        Repo(id=1, full_name="acme/demo", url="https://github.com/acme/demo")
+    )
     return db
 
 
 def test_install_fence_is_high_confidence_with_types_and_deduped_keys():
     result = extract_from_readme(INSTALL_README)
 
-    assert [(c.cmd, c.source_line, c.command_type, c.confidence) for c in result.commands] == [
+    assert [
+        (c.cmd, c.source_line, c.command_type, c.confidence) for c in result.commands
+    ] == [
         ("pip install demo-pkg", 8, "install", "high"),
         ("npm install -g demo-cli", 9, "install", "high"),
         ("pip install demo-pkg", 10, "install", "high"),
@@ -188,7 +192,10 @@ def test_extract_for_repo_stores_and_skips_unchanged(tmp_path):
     assert first is not None
     stored = db.get_install_commands(1)
     assert len(stored) == 3
-    assert {row["cmd"] for row in stored} == {"pip install demo-pkg", "npm install -g demo-cli"}
+    assert {row["cmd"] for row in stored} == {
+        "pip install demo-pkg",
+        "npm install -g demo-cli",
+    }
     assert db.extraction_status(1)["readme_hash"] == first.readme_hash
 
     assert extract_for_repo(db, 1, INSTALL_README) is None
@@ -209,7 +216,12 @@ def test_extract_for_repo_stores_and_skips_unchanged(tmp_path):
 
 VALID_LLM_JSON = {
     "install_commands": [
-        {"cmd": "pip install x", "source_line": 3, "confidence": "high", "command_type": "install"}
+        {
+            "cmd": "pip install x",
+            "source_line": 3,
+            "confidence": "high",
+            "command_type": "install",
+        }
     ],
     "hardware": [
         {
@@ -241,7 +253,12 @@ def test_parse_llm_payload_accepts_fenced_json():
         json.dumps(
             {
                 "install_commands": [
-                    {"cmd": "pip install x", "source_line": 0, "confidence": "high", "command_type": "install"}
+                    {
+                        "cmd": "pip install x",
+                        "source_line": 0,
+                        "confidence": "high",
+                        "command_type": "install",
+                    }
                 ],
                 "hardware": [],
             }
@@ -249,7 +266,12 @@ def test_parse_llm_payload_accepts_fenced_json():
         json.dumps(
             {
                 "install_commands": [
-                    {"cmd": "pip install x", "source_line": 1, "confidence": "certain", "command_type": "install"}
+                    {
+                        "cmd": "pip install x",
+                        "source_line": 1,
+                        "confidence": "certain",
+                        "command_type": "install",
+                    }
                 ],
                 "hardware": [],
             }
@@ -257,13 +279,28 @@ def test_parse_llm_payload_accepts_fenced_json():
         json.dumps(
             {
                 "install_commands": [
-                    {"cmd": "pip install x", "source_line": 1, "confidence": "high", "command_type": "execute"}
+                    {
+                        "cmd": "pip install x",
+                        "source_line": 1,
+                        "confidence": "high",
+                        "command_type": "execute",
+                    }
                 ],
                 "hardware": [],
             }
         ),
-        json.dumps({"install_commands": [], "hardware": [{"gpu": "yes", "source_line": 1, "confidence": "high"}]}),
-        json.dumps({"install_commands": [], "hardware": [{"vram_gb": "16", "source_line": 1, "confidence": "high"}]}),
+        json.dumps(
+            {
+                "install_commands": [],
+                "hardware": [{"gpu": "yes", "source_line": 1, "confidence": "high"}],
+            }
+        ),
+        json.dumps(
+            {
+                "install_commands": [],
+                "hardware": [{"vram_gb": "16", "source_line": 1, "confidence": "high"}],
+            }
+        ),
     ],
 )
 def test_parse_llm_payload_rejects_invalid_shapes(raw):
@@ -276,7 +313,12 @@ def test_llm_extractor_clamps_out_of_range_source_lines():
     line_count = len(readme.splitlines())
     payload = {
         "install_commands": [
-            {"cmd": "pip install y", "source_line": 999, "confidence": "high", "command_type": "install"}
+            {
+                "cmd": "pip install y",
+                "source_line": 999,
+                "confidence": "high",
+                "command_type": "install",
+            }
         ],
         "hardware": [
             {"gpu": True, "vram_gb": 8, "source_line": 100, "confidence": "medium"}
@@ -295,7 +337,12 @@ def test_extract_for_repo_merges_llm_when_heuristic_finds_nothing(tmp_path):
     readme = "# Sparse\n\nNothing the heuristics recognise here.\n"
     payload = {
         "install_commands": [
-            {"cmd": "docker run acme/tool", "source_line": 3, "confidence": "medium", "command_type": "run"}
+            {
+                "cmd": "docker run acme/tool",
+                "source_line": 3,
+                "confidence": "medium",
+                "command_type": "run",
+            }
         ],
         "hardware": [
             {"gpu": True, "vram_gb": 24, "source_line": 3, "confidence": "medium"}
@@ -308,7 +355,9 @@ def test_extract_for_repo_merges_llm_when_heuristic_finds_nothing(tmp_path):
     assert result is not None
     assert [c.cmd for c in result.commands] == ["docker run acme/tool"]
     assert result.hardware[0].vram_gb == 24
-    assert [row["cmd"] for row in db.get_install_commands(1)] == ["docker run acme/tool"]
+    assert [row["cmd"] for row in db.get_install_commands(1)] == [
+        "docker run acme/tool"
+    ]
     assert db.get_hw_requirements(1)[0]["vram_gb"] == 24
 
 
@@ -316,8 +365,18 @@ def test_extract_for_repo_merges_and_dedupes_llm_commands(tmp_path):
     db = _new_db(tmp_path)
     payload = {
         "install_commands": [
-            {"cmd": "pip install demo-pkg", "source_line": 8, "confidence": "high", "command_type": "install"},
-            {"cmd": "pip install extra", "source_line": 9, "confidence": "high", "command_type": "install"},
+            {
+                "cmd": "pip install demo-pkg",
+                "source_line": 8,
+                "confidence": "high",
+                "command_type": "install",
+            },
+            {
+                "cmd": "pip install extra",
+                "source_line": 9,
+                "confidence": "high",
+                "command_type": "install",
+            },
         ],
         "hardware": [],
     }

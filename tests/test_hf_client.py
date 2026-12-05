@@ -65,7 +65,9 @@ def test_list_models_sends_kind_sort_direction_and_limit():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
-        return httpx.Response(200, json=models, headers={**RATE_HEADERS, "ETag": '"m1"'})
+        return httpx.Response(
+            200, json=models, headers={**RATE_HEADERS, "ETag": '"m1"'}
+        )
 
     client, _ = build_client(hf_settings(), handler)
     try:
@@ -157,7 +159,9 @@ def test_list_search_and_filter_params_ride_along():
 
 
 def test_unknown_kind_and_sort_are_refused_with_the_valid_lists():
-    client, _ = build_client(hf_settings(), lambda request: httpx.Response(200, json=[]))
+    client, _ = build_client(
+        hf_settings(), lambda request: httpx.Response(200, json=[])
+    )
     try:
         with pytest.raises(ValueError) as kind_error:
             client.list("repo")
@@ -186,7 +190,9 @@ def test_repo_detail_expands_all_three_counters():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
-        return httpx.Response(200, json=detail, headers={**RATE_HEADERS, "ETag": '"d1"'})
+        return httpx.Response(
+            200, json=detail, headers={**RATE_HEADERS, "ETag": '"d1"'}
+        )
 
     client, _ = build_client(hf_settings(), handler)
     try:
@@ -224,7 +230,9 @@ def test_repo_detail_404_is_a_not_found_error():
 
 
 def test_repo_detail_rejects_an_unknown_kind():
-    client, _ = build_client(hf_settings(), lambda request: httpx.Response(200, json={}))
+    client, _ = build_client(
+        hf_settings(), lambda request: httpx.Response(200, json={})
+    )
     try:
         with pytest.raises(ValueError):
             client.repo_detail("lora", "owner/name")
@@ -268,7 +276,9 @@ def test_etag_cache_304_returns_the_cached_listing(db):
         calls.append(request)
         if request.headers.get("If-None-Match") == '"m1"':
             return httpx.Response(304, headers=RATE_HEADERS)
-        return httpx.Response(200, json=models, headers={**RATE_HEADERS, "ETag": '"m1"'})
+        return httpx.Response(
+            200, json=models, headers={**RATE_HEADERS, "ETag": '"m1"'}
+        )
 
     settings = hf_settings()
     client, _ = build_client(settings, handler, db=db)
@@ -411,6 +421,7 @@ def test_offline_error_is_raised_before_any_request_is_made(db):
     finally:
         client.close()
     assert calls["n"] == 0
+
 
 def test_repo_detail_asks_only_for_counters_the_kind_has():
     """A space has no `downloads`; the Hub answers an unknown option with 400.

@@ -23,7 +23,9 @@ from pathlib import Path
 import sqlite3
 import sys
 
-DEFAULT_DB = Path(os.environ.get("GITHUB_TOOL_DB") or Path.home() / ".github-tool" / "github-tool.db")
+DEFAULT_DB = Path(
+    os.environ.get("GITHUB_TOOL_DB") or Path.home() / ".github-tool" / "github-tool.db"
+)
 
 CAUTION_WORDS = (
     "for example",
@@ -47,7 +49,9 @@ ORDER BY r.id
 """
 
 
-def fetch_repos(conn: sqlite3.Connection, limit: int, stratify: bool = False) -> list[sqlite3.Row]:
+def fetch_repos(
+    conn: sqlite3.Connection, limit: int, stratify: bool = False
+) -> list[sqlite3.Row]:
     """Repos that have at least one extracted command.
 
     With ``stratify`` the sample is balanced across languages (round-robin), so a
@@ -62,7 +66,9 @@ def fetch_repos(conn: sqlite3.Connection, limit: int, stratify: bool = False) ->
 
     groups: dict[str, list[sqlite3.Row]] = {}
     for row in rows:
-        groups.setdefault((row["language"] or "Unknown").strip() or "Unknown", []).append(row)
+        groups.setdefault(
+            (row["language"] or "Unknown").strip() or "Unknown", []
+        ).append(row)
     ordered_keys = sorted(groups)
     picked: list[sqlite3.Row] = []
     depth = 0
@@ -74,13 +80,17 @@ def fetch_repos(conn: sqlite3.Connection, limit: int, stratify: bool = False) ->
     return picked
 
 
-def _context(lines: list[str], line_no: int, before: int = 2, after: int = 1) -> list[tuple[int, str]]:
+def _context(
+    lines: list[str], line_no: int, before: int = 2, after: int = 1
+) -> list[tuple[int, str]]:
     lo = max(1, line_no - before)
     hi = min(len(lines), line_no + after)
     return [(n, lines[n - 1]) for n in range(lo, hi + 1)]
 
 
-def build_packet(conn: sqlite3.Connection, repos: list[sqlite3.Row], db_path: Path) -> tuple[str, int, int, int]:
+def build_packet(
+    conn: sqlite3.Connection, repos: list[sqlite3.Row], db_path: Path
+) -> tuple[str, int, int, int]:
     """Render the Markdown packet. Returns (text, repos, commands, flagged)."""
     total_commands = 0
     total_flagged = 0
@@ -101,7 +111,11 @@ def build_packet(conn: sqlite3.Connection, repos: list[sqlite3.Row], db_path: Pa
         for command in commands:
             line_no = int(command["source_line"])
             context = _context(lines, line_no)
-            caution = [text for _, text in context if any(w in text.lower() for w in CAUTION_WORDS)]
+            caution = [
+                text
+                for _, text in context
+                if any(w in text.lower() for w in CAUTION_WORDS)
+            ]
             if caution:
                 total_flagged += 1
             marker = " **⚠ caution**" if caution else ""
@@ -156,7 +170,9 @@ def build_packet(conn: sqlite3.Connection, repos: list[sqlite3.Row], db_path: Pa
     return text, len(repos), total_commands, total_flagged
 
 
-def write_packet(db_path: Path, limit: int, out: Path, stratify: bool = False) -> tuple[int, int, int]:
+def write_packet(
+    db_path: Path, limit: int, out: Path, stratify: bool = False
+) -> tuple[int, int, int]:
     """Build the packet and write it to ``out``. Returns (repos, commands, flagged)."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -175,8 +191,12 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
-    parser.add_argument("--limit", type=int, default=50, help="number of repos to sample")
-    parser.add_argument("--out", type=Path, default=Path("docs/extraction-spotcheck.md"))
+    parser.add_argument(
+        "--limit", type=int, default=50, help="number of repos to sample"
+    )
+    parser.add_argument(
+        "--out", type=Path, default=Path("docs/extraction-spotcheck.md")
+    )
     parser.add_argument(
         "--stratify",
         action="store_true",
@@ -184,7 +204,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    n_repos, n_cmds, flagged = write_packet(args.db, args.limit, args.out, stratify=args.stratify)
+    n_repos, n_cmds, flagged = write_packet(
+        args.db, args.limit, args.out, stratify=args.stratify
+    )
     print(
         f"Wrote {args.out}: {n_repos} repos, {n_cmds} commands, "
         f"{flagged} flagged with caution words."

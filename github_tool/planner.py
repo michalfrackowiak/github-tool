@@ -55,7 +55,9 @@ class QuerySlice:
         lo, hi = self.stars
         bits.append(f"stars {lo}+" if hi is None else f"stars {lo}-{hi}")
         if self.created[0] or self.created[1]:
-            bits.append(f"created {self.created[0] or '...'}..{self.created[1] or '...'}")
+            bits.append(
+                f"created {self.created[0] or '...'}..{self.created[1] or '...'}"
+            )
         return " · ".join(bits)
 
     def as_dict(self) -> dict[str, object]:
@@ -257,7 +259,9 @@ def plan_slices(
             include_forks=include_forks,
         )
 
-    def count(stars: tuple[int, int | None], created: tuple[date | None, date | None]) -> int:
+    def count(
+        stars: tuple[int, int | None], created: tuple[date | None, date | None]
+    ) -> int:
         nonlocal calls
         query = build(stars, created)
         if query not in memo:
@@ -334,7 +338,9 @@ def plan_slices(
             )
         )
 
-    def split_date(stars: tuple[int, int | None], lo: date, hi: date, depth: int) -> None:
+    def split_date(
+        stars: tuple[int, int | None], lo: date, hi: date, depth: int
+    ) -> None:
         nonlocal truncated_by_cap
         if len(out) >= max_slices:
             truncated_by_cap = True

@@ -51,12 +51,40 @@ REST_SORT_BY_ORDER_BY: dict[str, tuple[str | None, str | None]] = {
 # deliberately absent (apache-1.1, cdla-permissive-2.0, cdla-sharing-1.0,
 # mpl-1.1, noassertion, python-2.0, zpl-2.1 — all confirmed 422 on 2026-11-30).
 LICENSE_KEYS: tuple[str, ...] = (
-    "afl-3.0", "agpl-3.0", "apache-2.0", "artistic-2.0",
-    "bsd-2-clause", "bsd-3-clause", "bsd-3-clause-clear", "bsl-1.0", "cc0-1.0",
-    "cc-by-4.0", "cc-by-sa-4.0", "cecill-2.1", "ecl-2.0", "epl-1.0", "epl-2.0",
-    "eupl-1.1", "eupl-1.2", "gpl-2.0", "gpl-3.0", "isc", "lgpl-2.1", "lgpl-3.0",
-    "lppl-1.3c", "mit", "mit-0", "mpl-2.0", "ms-pl", "ms-rl", "osl-3.0",
-    "postgresql", "unlicense", "upl-1.0", "wtfpl", "zlib",
+    "afl-3.0",
+    "agpl-3.0",
+    "apache-2.0",
+    "artistic-2.0",
+    "bsd-2-clause",
+    "bsd-3-clause",
+    "bsd-3-clause-clear",
+    "bsl-1.0",
+    "cc0-1.0",
+    "cc-by-4.0",
+    "cc-by-sa-4.0",
+    "cecill-2.1",
+    "ecl-2.0",
+    "epl-1.0",
+    "epl-2.0",
+    "eupl-1.1",
+    "eupl-1.2",
+    "gpl-2.0",
+    "gpl-3.0",
+    "isc",
+    "lgpl-2.1",
+    "lgpl-3.0",
+    "lppl-1.3c",
+    "mit",
+    "mit-0",
+    "mpl-2.0",
+    "ms-pl",
+    "ms-rl",
+    "osl-3.0",
+    "postgresql",
+    "unlicense",
+    "upl-1.0",
+    "wtfpl",
+    "zlib",
 )
 
 DEFAULT_COUNT_CALLS_PER_CELL = 24
@@ -120,7 +148,9 @@ class CrawlOptions:
             raise ValueError(f"min_stars must not be negative, got {self.min_stars}")
         if self.max_stars is not None:
             if self.max_stars < 0:
-                raise ValueError(f"max_stars must not be negative, got {self.max_stars}")
+                raise ValueError(
+                    f"max_stars must not be negative, got {self.max_stars}"
+                )
             if self.max_stars < self.min_stars:
                 raise ValueError(
                     f"max_stars ({self.max_stars}) is below min_stars "
@@ -131,9 +161,7 @@ class CrawlOptions:
             if value is None:
                 continue
             if isinstance(value, datetime) or not isinstance(value, date):
-                raise ValueError(
-                    f"{name} must be a YYYY-MM-DD date, got {value!r}"
-                )
+                raise ValueError(f"{name} must be a YYYY-MM-DD date, got {value!r}")
             if value > utc_today():
                 raise ValueError(
                     f"{name} {value.isoformat()} is in the future; "
@@ -195,7 +223,8 @@ class CrawlOptions:
             license=raw.get("license") or None,
             exclude_archived=bool(raw.get("exclude_archived")),
             max_pages_per_slice=(
-                None if raw.get("max_pages_per_slice") in (None, "")
+                None
+                if raw.get("max_pages_per_slice") in (None, "")
                 else int(raw["max_pages_per_slice"])
             ),
             slice_order=raw.get("slice_order") or SLICE_ORDERS[0],
@@ -244,13 +273,18 @@ def count_call_caps(
     that keyword's cells, floored at one call so no keyword is starved into
     emitting nothing but overflow slices.
     """
-    budget = count_budget if count_budget is not None else crawl_profile.count_call_budget
+    budget = (
+        count_budget if count_budget is not None else crawl_profile.count_call_budget
+    )
     languages = max(1, len(crawl_profile.language_budget()))
     weights = crawl_profile.keyword_weights or {}
-    total_weight = sum(
-        max(1, int(weights.get(slug, DEFAULT_KEYWORD_WEIGHT)))
-        for slug in crawl_profile.keywords
-    ) or 1
+    total_weight = (
+        sum(
+            max(1, int(weights.get(slug, DEFAULT_KEYWORD_WEIGHT)))
+            for slug in crawl_profile.keywords
+        )
+        or 1
+    )
     caps: dict[str, int] = {}
     for slug in crawl_profile.keywords:
         weight = max(1, int(weights.get(slug, DEFAULT_KEYWORD_WEIGHT)))
@@ -296,7 +330,9 @@ def projected_slices(
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
 
 
 @dataclass
@@ -357,6 +393,35 @@ class Crawler:
         self.logger = logger or logging.getLogger("github_tool.crawler")
         self._sleep = sleep
 
+    def _on_index_changed(self, *, warm: bool = True) -> None:
+        """Phase 22.2/22.3: a crawl just changed the index.
+
+        The rendered-view cache is dropped (its pages now describe stale
+        math), and a daemon thread pre-renders the hot set into the shared
+        ``view_cache`` table. When the crawl ran outside the server process,
+        the cache table still lives in the same SQLite database, so the
+        running server picks the warm entries up on its next request.
+        Every failure is logged, never raised: a crawl result must never be
+        lost to a cache problem.
+        """
+        try:
+            from .viewcache import ViewCache
+
+            cleared = ViewCache(self.db).clear()
+            self.logger.info(
+                "crawl changed the index; cleared %d cached views", cleared
+            )
+        except Exception:  # noqa: BLE001 - logged, never raised
+            self.logger.exception("clearing the view cache after a crawl failed")
+        if not warm:
+            return
+        try:
+            from .viewcache import prewarm_in_background
+
+            prewarm_in_background(self.settings, self.db)
+        except Exception:  # noqa: BLE001 - logged, never raised
+            self.logger.exception("starting the view prewarm after a crawl failed")
+
     # ------------------------------------------------------------- planning
     def plan_profile(
         self,
@@ -415,7 +480,9 @@ class Crawler:
                         license=options.license,
                         exclude_archived=options.exclude_archived,
                         max_count_calls=caps[slug],
-                        max_slices=slice_cap if slice_cap is not None else DEFAULT_MAX_SLICES,
+                        max_slices=slice_cap
+                        if slice_cap is not None
+                        else DEFAULT_MAX_SLICES,
                         memo=memo,
                         in_readme=options.in_readme,
                         include_forks=options.include_forks,
@@ -482,7 +549,9 @@ class Crawler:
             profile_name = str(run["profile"])
             crawl_profile = keywords.PROFILES.get(profile_name)
             if fetch_readmes is None:
-                fetch_readmes = crawl_profile.fetch_readmes if crawl_profile is not None else False
+                fetch_readmes = (
+                    crawl_profile.fetch_readmes if crawl_profile is not None else False
+                )
 
             counts = self.db.slice_counts(run_id)
             slices_total = sum(counts.values())
@@ -498,7 +567,10 @@ class Crawler:
                     discovery == "rest" and has_cursor
                 ):
                     self.db.update_slice(
-                        int(sl["id"]), pages_done=0, graphql_cursor=None, status="running"
+                        int(sl["id"]),
+                        pages_done=0,
+                        graphql_cursor=None,
+                        status="running",
                     )
                     reset_any = True
             if reset_any:
@@ -509,8 +581,11 @@ class Crawler:
                 pending = self.db.pending_slices(run_id)
 
             if not pending:
-                self.db.update_run(run_id, status="completed", error=None, finished_at=_utc_now())
+                self.db.update_run(
+                    run_id, status="completed", error=None, finished_at=_utc_now()
+                )
                 self.logger.info("run %s already has no pending slices", run_id)
+                self._on_index_changed(warm=False)
                 return CrawlSummary(
                     run_id=run_id,
                     profile=profile_name,
@@ -597,7 +672,10 @@ class Crawler:
             self.db.update_run(run_id, status="paused")
             return self._summary(run_id, profile_name, "paused", slices_total, stats)
 
-        self.db.update_run(run_id, status="completed", error=None, finished_at=_utc_now())
+        self.db.update_run(
+            run_id, status="completed", error=None, finished_at=_utc_now()
+        )
+        self._on_index_changed()
         return self._summary(run_id, profile_name, "completed", slices_total, stats)
 
     # --------------------------------------------------------------- REST path
@@ -621,7 +699,9 @@ class Crawler:
         query = str(sl["query"])
         keyword = sl.get("keyword")
         per_page = max(int(self.settings.search_per_page or 100), 1)
-        page_limit = MAX_PAGES if max_pages is None else min(MAX_PAGES, max(1, max_pages))
+        page_limit = (
+            MAX_PAGES if max_pages is None else min(MAX_PAGES, max(1, max_pages))
+        )
         page = int(sl.get("pages_done") or 0) + 1
         truncated = bool(sl.get("overflow"))
         estimated = sl.get("estimated_count")
@@ -712,7 +792,9 @@ class Crawler:
         slice_id = int(sl["id"])
         query = str(sl["query"])
         keyword = sl.get("keyword")
-        page_limit = MAX_PAGES if max_pages is None else min(MAX_PAGES, max(1, max_pages))
+        page_limit = (
+            MAX_PAGES if max_pages is None else min(MAX_PAGES, max(1, max_pages))
+        )
         pages_done = int(sl.get("pages_done") or 0)
         page = pages_done + 1
         cursor: str | None = sl.get("graphql_cursor") or None

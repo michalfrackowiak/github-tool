@@ -53,7 +53,10 @@ def make_repo(
 def seed_daily(db, repo_id: int, offsets: dict[int, int], today: date = TODAY) -> None:
     db.save_star_days(
         repo_id,
-        [StarDay(today - timedelta(days=offset), gain) for offset, gain in offsets.items()],
+        [
+            StarDay(today - timedelta(days=offset), gain)
+            for offset, gain in offsets.items()
+        ],
     )
 
 
@@ -213,8 +216,8 @@ def test_get_trending_fastest_growth_puts_none_last(db):
     nodata = make_repo(32, "acme/nodata", stars=500)
     for repo in (small, big, nodata):
         db.upsert_repo(repo)
-    seed_week(db, small.id, 10)   # 10 / 90  => 11.11%
-    seed_week(db, big.id, 100)    # 100 / 9900 => 1.01%
+    seed_week(db, small.id, 10)  # 10 / 90  => 11.11%
+    seed_week(db, big.id, 100)  # 100 / 9900 => 1.01%
 
     rows = trends.get_trending(db, window=7, sort="fastest_growth", today=TODAY)
     assert [r.repo.id for r in rows] == [small.id, big.id, nodata.id]
@@ -277,12 +280,27 @@ def test_get_trending_rejects_bad_sort_and_window(db):
 
 
 def test_get_trending_hot_new_ranks_relative_growth_and_last_incomplete(db):
-    hot = make_repo(80, "acme/hot", stars=100, created_at=(TODAY - timedelta(days=10)).isoformat() + "T00:00:00Z")
-    hotter = make_repo(81, "acme/hotter", stars=1000, created_at=(TODAY - timedelta(days=5)).isoformat() + "T00:00:00Z")
-    quiet = make_repo(82, "acme/quiet-hot", stars=100, created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z")
+    hot = make_repo(
+        80,
+        "acme/hot",
+        stars=100,
+        created_at=(TODAY - timedelta(days=10)).isoformat() + "T00:00:00Z",
+    )
+    hotter = make_repo(
+        81,
+        "acme/hotter",
+        stars=1000,
+        created_at=(TODAY - timedelta(days=5)).isoformat() + "T00:00:00Z",
+    )
+    quiet = make_repo(
+        82,
+        "acme/quiet-hot",
+        stars=100,
+        created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z",
+    )
     for repo in (hot, hotter, quiet):
         db.upsert_repo(repo)
-    seed_week(db, hot.id, 10)   # 10 / 90  => 11.11% relative growth
+    seed_week(db, hot.id, 10)  # 10 / 90  => 11.11% relative growth
     seed_week(db, hotter.id, 50)  # 50 / 950 => 5.26% relative growth
 
     rows = trends.get_trending(db, window=7, sort="hot_new", today=TODAY)
@@ -296,11 +314,23 @@ def test_get_trending_keyword_narrows_candidates(db):
     llm = make_repo(91, "acme/llm-app", stars=100)
     plain = make_repo(92, "acme/plain-app", stars=100)
     for repo in (rag, llm, plain):
-        db.upsert_repo(repo, keyword="rag" if repo is rag else ("llm" if repo is llm else None))
+        db.upsert_repo(
+            repo, keyword="rag" if repo is rag else ("llm" if repo is llm else None)
+        )
 
-    assert [r.repo.id for r in trends.get_trending(db, keyword="rag", min_stars=0, today=TODAY)] == [rag.id]
-    assert [r.repo.id for r in trends.get_trending(db, keyword="llm", min_stars=0, today=TODAY)] == [llm.id]
-    assert {r.repo.id for r in trends.get_trending(db, min_stars=0, today=TODAY)} == {rag.id, llm.id, plain.id}
+    assert [
+        r.repo.id
+        for r in trends.get_trending(db, keyword="rag", min_stars=0, today=TODAY)
+    ] == [rag.id]
+    assert [
+        r.repo.id
+        for r in trends.get_trending(db, keyword="llm", min_stars=0, today=TODAY)
+    ] == [llm.id]
+    assert {r.repo.id for r in trends.get_trending(db, min_stars=0, today=TODAY)} == {
+        rag.id,
+        llm.id,
+        plain.id,
+    }
 
 
 def test_get_trending_min_gain_filters_low_gain_rows(db):
@@ -309,7 +339,7 @@ def test_get_trending_min_gain_filters_low_gain_rows(db):
     db.upsert_repo(strong)
     db.upsert_repo(weak)
     seed_week(db, strong.id, 10)  # 70 stars gained
-    seed_week(db, weak.id, 1)    # 7 stars gained
+    seed_week(db, weak.id, 1)  # 7 stars gained
 
     rows = trends.get_trending(db, min_stars=0, min_gain=10, today=TODAY)
     assert [r.repo.id for r in rows] == [strong.id]
@@ -340,7 +370,9 @@ def test_get_trending_limit_is_applied_after_ranking(db):
         db.upsert_repo(repo)
     seed_week(db, rising.id, 10)  # 70 gained; famous gains nothing
 
-    rows = trends.get_trending(db, window=7, sort="most_gained", min_stars=0, limit=1, today=TODAY)
+    rows = trends.get_trending(
+        db, window=7, sort="most_gained", min_stars=0, limit=1, today=TODAY
+    )
 
     assert [r.repo.id for r in rows] == [rising.id]
 
@@ -361,7 +393,9 @@ def test_complete_only_drops_partial_rows_before_min_gain_and_limit(db):
     full = trends.get_trending(db, window=30, min_stars=0, today=TODAY)
     assert [r.repo.id for r in full] == [partial.id, complete.id, weak.id]
 
-    rows = trends.get_trending(db, window=30, min_stars=0, complete_only=True, today=TODAY)
+    rows = trends.get_trending(
+        db, window=30, min_stars=0, complete_only=True, today=TODAY
+    )
 
     # The survivors keep the order they already had: the filter drops, it does
     # not re-rank.
@@ -375,9 +409,12 @@ def test_complete_only_drops_partial_rows_before_min_gain_and_limit(db):
         db, window=30, min_stars=0, complete_only=True, min_gain=200, today=TODAY
     )
     assert [r.repo.id for r in floored] == [complete.id]
-    assert trends.get_trending(
-        db, window=30, min_stars=0, complete_only=True, min_gain=400, today=TODAY
-    ) == []
+    assert (
+        trends.get_trending(
+            db, window=30, min_stars=0, complete_only=True, min_gain=400, today=TODAY
+        )
+        == []
+    )
 
 
 # ------------------------------------------------------------------ filtering
@@ -386,7 +423,9 @@ def test_candidate_and_trending_filters(db):
     archived = make_repo(71, "acme/archived", stars=100, archived=True)
     fork = make_repo(72, "acme/fork", stars=100, fork=True)
     tiny = make_repo(73, "acme/tiny", stars=5)
-    gopher = make_repo(74, "acme/gopher", stars=100, language="Go", license="Apache-2.0")
+    gopher = make_repo(
+        74, "acme/gopher", stars=100, language="Go", license="Apache-2.0"
+    )
     for repo in (normal, archived, fork, tiny, gopher):
         db.upsert_repo(repo)
 
@@ -510,7 +549,9 @@ def test_take_snapshots_batches_and_stores(db):
     assert db.snapshot_count(1000) == 1
     assert db.snapshot_gain(1000, 0, TODAY) is not None
     with db.connect() as conn:
-        row = conn.execute("SELECT stars, forks FROM snapshots WHERE repo_id=?", (1000,)).fetchone()
+        row = conn.execute(
+            "SELECT stars, forks FROM snapshots WHERE repo_id=?", (1000,)
+        ).fetchone()
     assert (row["stars"], row["forks"]) == (101, 12)
 
 
@@ -573,12 +614,16 @@ def test_take_snapshots_still_propagates_other_graphql_errors(db):
             raise GitHubError("GraphQL error: rate limit exceeded", status=403)
 
     with pytest.raises(GitHubError):
-        trends.take_snapshots(db, RateLimitedClient({repo.full_name: repo}), today=TODAY)
+        trends.take_snapshots(
+            db, RateLimitedClient({repo.full_name: repo}), today=TODAY
+        )
 
 
 # ---------------------------------------------------------------- discovery
 class FakeHintsClient:
-    def __init__(self, result, repos: dict[str, Repo] | None = None, *, raises: bool = False):
+    def __init__(
+        self, result, repos: dict[str, Repo] | None = None, *, raises: bool = False
+    ):
         self.result = result
         self.repos = repos or {}
         self.raises = raises
@@ -790,7 +835,9 @@ def test_leaderboards_applies_the_shared_trend_filters(db):
     seed_week(db, licensed.id, 20)
     seed_week(db, stale.id, 20)
 
-    boards = trends.leaderboards(db, periods=(7,), min_stars=50, license="mit", today=TODAY)
+    boards = trends.leaderboards(
+        db, periods=(7,), min_stars=50, license="mit", today=TODAY
+    )
     assert [board["pool"] for board in boards] == [1]
 
     active = trends.leaderboards(
@@ -807,7 +854,9 @@ def test_leaderboards_min_gain_drops_rows_below_the_floor(db):
     seed_week(db, strong.id, 10)
     seed_week(db, weak.id, 1)
 
-    boards = trends.leaderboards(db, periods=(7,), min_gain=10, min_stars=0, today=TODAY)
+    boards = trends.leaderboards(
+        db, periods=(7,), min_gain=10, min_stars=0, today=TODAY
+    )
 
     assert [row.repo.full_name for _, row in boards[0]["entries"]] == ["acme/strong"]
 
@@ -888,6 +937,7 @@ def test_leaderboards_accepts_an_injected_keyword_membership_map(db):
 
     assert [board["category"] for board in boards] == ["hint"]
     assert boards[0]["entries"][0][1].repo.full_name == "acme/injected"
+
 
 # --------------------------------------------------- Phase 17: keyword rankings
 # 17.1: one pool, one bulk read, one keyword_membership() read for every period
@@ -1119,8 +1169,8 @@ def test_get_trending_decaying_ranks_the_largest_net_loss_first(db):
     for repo in (loser, gainer, flat):
         db.upsert_repo(repo)
     seed_daily(db, loser.id, {offset: -50 for offset in range(7)})  # -350
-    seed_week(db, gainer.id, 20)                                   # +140
-    seed_week(db, flat.id, 0)                                      # 0
+    seed_week(db, gainer.id, 20)  # +140
+    seed_week(db, flat.id, 0)  # 0
 
     rows = trends.get_trending(db, window=7, sort="decaying", min_stars=0, today=TODAY)
 
@@ -1224,7 +1274,8 @@ def test_cooling_for_needs_a_peak_a_reversal_and_a_full_window():
             relative_growth=None,
             acceleration=None,
             is_new=False,
-            has_data={1: True, 7: True, 30: True, 90: True, 365: True} if complete
+            has_data={1: True, 7: True, 30: True, 90: True, 365: True}
+            if complete
             else {1: False, 7: False, 30: False, 90: False, 365: False},
             daily_gains=daily,
         )
@@ -1239,7 +1290,9 @@ def test_cooling_for_needs_a_peak_a_reversal_and_a_full_window():
     assert row({offset: -10 for offset in range(7)}).cooling_for(7) is None
     assert row({offset: 0 for offset in range(7)}).cooling_for(7) is None
     # A missing day is a zero-gain day, exactly as star_series treats it.
-    assert row({3: 40, 4: 40, 5: 40, 6: 40, 2: -10, 1: -10, 0: -10}).cooling_for(7) == pytest.approx(50.0)
+    assert row({3: 40, 4: 40, 5: 40, 6: 40, 2: -10, 1: -10, 0: -10}).cooling_for(
+        7
+    ) == pytest.approx(50.0)
     # A partial window never produces a plausible-looking number.
     assert row({2: -400, 3: 40}, complete=False).cooling_for(7) is None
 
@@ -1252,11 +1305,13 @@ def test_language_percentile_ranks_inside_the_language(db):
     unlabelled = make_repo(463, "acme/unlabelled", stars=1000, language=None)
     for repo in (python_top, python_second, only_rust, unlabelled):
         db.upsert_repo(repo)
-    seed_week(db, python_top.id, 20)      # +140
-    seed_week(db, python_second.id, 10)   # +70
-    seed_week(db, unlabelled.id, 1)       # +7
+    seed_week(db, python_top.id, 20)  # +140
+    seed_week(db, python_second.id, 10)  # +70
+    seed_week(db, unlabelled.id, 1)  # +7
 
-    rows = trends.get_trending(db, window=7, sort="most_gained", min_stars=0, today=TODAY)
+    rows = trends.get_trending(
+        db, window=7, sort="most_gained", min_stars=0, today=TODAY
+    )
     by_name = {r.repo.full_name: r for r in rows}
 
     assert by_name["acme/py-top"].language_percentile == 100.0
@@ -1288,7 +1343,9 @@ def test_language_matrix_pivots_one_bulk_read_per_language(db):
 
     db.bulk_trend_windows = counted
     try:
-        matrix = trends.language_matrix(db, periods=(1, 7), top=1, min_stars=0, today=TODAY)
+        matrix = trends.language_matrix(
+            db, periods=(1, 7), top=1, min_stars=0, today=TODAY
+        )
     finally:
         db.bulk_trend_windows = original
 
@@ -1324,9 +1381,11 @@ def test_language_matrix_reuses_the_leaderboards_ranking(db):
     ]
     assert [
         [(rank, row.repo.full_name) for rank, row in cell["entries"]]
-        for row in matrix for cell in row["cells"]
+        for row in matrix
+        for cell in row["cells"]
     ] == [
-        [(rank, row.repo.full_name) for rank, row in board["entries"]] for board in boards
+        [(rank, row.repo.full_name) for rank, row in board["entries"]]
+        for board in boards
     ]
 
 
@@ -1335,7 +1394,7 @@ def test_compare_window_ranks_both_sides_from_one_pass(db):
     loser = make_repo(491, "acme/loser", stars=1000)
     for repo in (gainer, loser):
         db.upsert_repo(repo)
-    seed_week(db, gainer.id, 30)                 # +210
+    seed_week(db, gainer.id, 30)  # +210
     seed_daily(db, loser.id, {offset: -20 for offset in range(7)})  # -140
     original = db.bulk_trend_windows
     calls: list[list[int]] = []
@@ -1369,12 +1428,23 @@ def test_compare_window_does_not_apply_min_gain_to_the_decliners(db):
 
 def test_new_repos_lists_repos_created_inside_the_window_by_stars(db):
     fresh = make_repo(
-        500, "acme/fresh", stars=50, created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z"
+        500,
+        "acme/fresh",
+        stars=50,
+        created_at=(TODAY - timedelta(days=3)).isoformat() + "T00:00:00Z",
     )
     fresher = make_repo(
-        501, "acme/fresher", stars=900, created_at=(TODAY - timedelta(days=1)).isoformat() + "T00:00:00Z"
+        501,
+        "acme/fresher",
+        stars=900,
+        created_at=(TODAY - timedelta(days=1)).isoformat() + "T00:00:00Z",
     )
-    old = make_repo(502, "acme/old", stars=5000, created_at=(TODAY - timedelta(days=400)).isoformat() + "T00:00:00Z")
+    old = make_repo(
+        502,
+        "acme/old",
+        stars=5000,
+        created_at=(TODAY - timedelta(days=400)).isoformat() + "T00:00:00Z",
+    )
     undated = make_repo(503, "acme/undated", stars=7000, created_at=None)
     for repo in (fresh, fresher, old, undated):
         db.upsert_repo(repo)
@@ -1387,3 +1457,189 @@ def test_new_repos_lists_repos_created_inside_the_window_by_stars(db):
 
     with pytest.raises(ValueError):
         trends.new_repos(db, window=0, today=TODAY)
+
+
+# ------------------------------------------------- Phase 19: watchlist digest
+def _watched(db, repo_id, name, *, stars=100):
+    repo = make_repo(repo_id, name, stars=stars)
+    db.upsert_repo(repo)
+    db.add_watch(repo_id)
+    return repo
+
+
+def test_watchlist_digest_windows_from_daily_history(db):
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    _watched(db, 1, "acme/watched")
+    db.save_star_days(1, [StarDay(today - timedelta(days=o), 5) for o in range(7)])
+
+    rows = trends.watchlist_digest(db, today=today)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["full_name"] == "acme/watched"
+    assert row["gain_1d"] == 5 and row["complete_1d"] is True
+    assert row["gain_7d"] == 35 and row["complete_7d"] is True
+    # Only seven days of history: the 30-day figure is the observed change,
+    # flagged instead of laundered into a complete window.
+    assert row["gain_30d"] == 35 and row["complete_30d"] is False
+    assert row["stale"] is True
+
+
+def test_watchlist_digest_snapshots_bracket_the_window(db):
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    _watched(db, 1, "acme/snapshots", stars=160)
+    db.save_snapshot(1, 100, 0, today - timedelta(days=31))
+    db.save_snapshot(1, 120, 0, today - timedelta(days=8))
+    db.save_snapshot(1, 160, 0, today)
+
+    rows = trends.watchlist_digest(db, today=today)
+    row = rows[0]
+    # No daily rows at all: every gain is a snapshot difference, complete
+    # when a stored snapshot sits within two days of both ends.
+    assert row["gain_7d"] == 40 and row["complete_7d"] is True
+    assert row["gain_30d"] == 60 and row["complete_30d"] is True
+    # The last day has no snapshot closer than today-8, so it stays honest.
+    assert row["gain_1d"] == 40 and row["complete_1d"] is False
+    assert row["stale"] is True
+
+
+def test_watchlist_digest_baseline_reports_only_new_gains(db):
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    _watched(db, 1, "acme/watched")
+    db.save_star_days(1, [StarDay(today - timedelta(days=o), 5) for o in range(30)])
+
+    # First digest: ordinary full windows.
+    rows = trends.watchlist_digest(db, today=today)
+    assert rows[0]["gain_7d"] == 35
+
+    # Consecutive digests report only the gains since the baseline (today-3):
+    # 7d and 30d clamp to the same three days, so all report +15.
+    rows = trends.watchlist_digest(db, baseline=today - timedelta(days=3), today=today)
+    assert rows[0]["gain_1d"] == 5
+    assert rows[0]["gain_7d"] == 15 and rows[0]["complete_7d"] is True
+    assert rows[0]["gain_30d"] == 15 and rows[0]["complete_30d"] is True
+
+
+def test_watchlist_digest_same_day_rerun_reports_zero_complete(db):
+    """A digest re-run the same day honestly reports +0, not a stale flag."""
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    _watched(db, 1, "acme/watched")
+    db.save_star_days(1, [StarDay(today - timedelta(days=o), 5) for o in range(7)])
+    trends.watchlist_digest(db, today=today)
+    rows = trends.watchlist_digest(db, baseline=today, today=today)
+    assert rows[0]["gain_7d"] == 0 and rows[0]["complete_7d"] is True
+    assert rows[0]["stale"] is False
+
+
+def test_watchlist_digest_new_repo_is_exempt_like_the_trend_windows(db, make_repo):
+    """A repo created inside a window cannot have missing earlier data.
+
+    The same exemption ``_windows_from_rows`` grants the trend windows —
+    ``created >= since`` means the stored history covers the repo's whole
+    lifetime — so a two-day-old repo is not flagged stale for a 30-day
+    window it has not lived long enough to miss.
+    """
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    repo = make_repo(
+        1, "acme/newborn", stars=40, created_at=today.isoformat() + "T00:00:00Z"
+    )
+    db.upsert_repo(repo)
+    db.add_watch(1)
+    db.save_snapshot(1, 40, 0, today)
+
+    rows = trends.watchlist_digest(db, today=today)
+
+    row = rows[0]
+    assert row["complete_30d"] is True and row["stale"] is False
+    assert row["complete_1d"] is True and row["complete_7d"] is True
+
+
+def test_watchlist_digest_exemption_boundary_created_on_window_start(db, make_repo):
+    """The digest's exemption is one day looser than the trend windows at the
+    exact boundary, and that is deliberate.
+
+    The digest window is ``(since, today]`` while ``_windows_from_rows`` uses
+    ``[start, today]`` with ``start = since + 1`` — the same day set — but the
+    exemption thresholds differ: a repo created exactly ``since`` has nothing
+    missing from the digest's covered days, so it reads complete there even
+    though ``_windows_from_rows`` (whose ``start`` is one day later) would
+    call its trend window incomplete.
+    """
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    since = today - timedelta(days=30)
+    repo = make_repo(
+        1, "acme/boundary", stars=90, created_at=since.isoformat() + "T00:00:00Z"
+    )
+    db.upsert_repo(repo)
+    db.add_watch(1)
+    db.save_snapshot(1, 50, 0, since)
+    db.save_snapshot(1, 90, 0, today)
+
+    row = trends.watchlist_digest(db, today=today)[0]
+    # The digest window is (since, today]: nothing earlier can be missing,
+    # so the created == since boundary reads complete — the same day span
+    # _windows_from_rows covers as [since+1, today], but its created >= start
+    # threshold would refuse. The shorter windows stay honestly incomplete
+    # here: the two stored snapshots do not bracket them.
+    assert row["gain_30d"] == 40 and row["complete_30d"] is True
+
+
+def test_watchlist_digest_lagging_repo_is_flagged_never_zeroed(db):
+    """A repo whose snapshots and daily rows both lag is stale, not zero."""
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    _watched(db, 1, "acme/lagging")
+    # Data stops five days ago: nothing covers the last day.
+    db.save_star_days(1, [StarDay(today - timedelta(days=o), 5) for o in range(2, 9)])
+
+    rows = trends.watchlist_digest(db, today=today)
+    row = rows[0]
+    # The last day has no stored row: that window is the honest observed
+    # zero, flagged — never a complete-looking 0.
+    assert row["gain_1d"] == 0 and row["complete_1d"] is False
+    # The 7-day window's stored days reach within two days of both ends, so
+    # its gain is the observed change across the days actually stored (25).
+    assert row["gain_7d"] == 25 and row["complete_7d"] is True
+    assert row["stale"] is True
+
+
+def test_watchlist_digest_accepts_injected_series(db):
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    _watched(db, 1, "acme/injected")
+    daily = [(today - timedelta(days=o), 2) for o in range(7)]
+    rows = trends.watchlist_digest(
+        db,
+        today=today,
+        series_by_id={1: (daily, [(today - timedelta(days=30), 86), (today, 100)])},
+    )
+    row = rows[0]
+    assert row["gain_7d"] == 14 and row["complete_7d"] is True
+    assert row["gain_30d"] == 14 and row["complete_30d"] is True
+
+
+def test_watchlist_digest_orders_by_weekly_gain_and_handles_empty(db):
+    from github_tool.models import utc_today
+
+    today = utc_today()
+    assert trends.watchlist_digest(db, today=today) == []
+    _watched(db, 1, "acme/slow")
+    _watched(db, 2, "acme/fast")
+    db.save_star_days(1, [StarDay(today - timedelta(days=o), 1) for o in range(7)])
+    db.save_star_days(2, [StarDay(today - timedelta(days=o), 9) for o in range(7)])
+
+    rows = trends.watchlist_digest(db, today=today)
+    assert [row["full_name"] for row in rows] == ["acme/fast", "acme/slow"]

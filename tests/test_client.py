@@ -53,11 +53,15 @@ def test_search_parses_fields_headers_auth_and_params(settings):
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["request"] = request
-        return httpx.Response(200, json=search, headers={**RATE_HEADERS, "ETag": 'W/"search-1"'})
+        return httpx.Response(
+            200, json=search, headers={**RATE_HEADERS, "ETag": 'W/"search-1"'}
+        )
 
     client, _ = build_client(settings, handler)
     try:
-        page = client.search_repositories("topic:rag language:Python", sort="stars", order="desc", page=2)
+        page = client.search_repositories(
+            "topic:rag language:Python", sort="stars", order="desc", page=2
+        )
     finally:
         client.close()
 
@@ -72,7 +76,9 @@ def test_search_parses_fields_headers_auth_and_params(settings):
     assert first.topics == ["rag", "llm"]
     assert first.license == "MIT"
     assert first.created_at == "2025-01-01T00:00:00Z"
-    assert page.rate_limit == RateLimit(limit=30, remaining=29, reset=1234567890, resource="search")
+    assert page.rate_limit == RateLimit(
+        limit=30, remaining=29, reset=1234567890, resource="search"
+    )
     assert client.rate_limits["search"].remaining == 29
     assert page.etag == 'W/"search-1"'
     assert page.from_cache is False
@@ -95,7 +101,9 @@ def test_etag_cache_304_returns_cached_items(settings, db):
         calls.append(request)
         if request.headers.get("If-None-Match") == 'W/"search-1"':
             return httpx.Response(304, headers=RATE_HEADERS)
-        return httpx.Response(200, json=search, headers={**RATE_HEADERS, "ETag": 'W/"search-1"'})
+        return httpx.Response(
+            200, json=search, headers={**RATE_HEADERS, "ETag": 'W/"search-1"'}
+        )
 
     client, _ = build_client(settings, handler, db=db)
     try:
@@ -165,7 +173,9 @@ def test_transport_errors_are_retried_then_succeed(settings):
     def handler(request: httpx.Request) -> httpx.Response:
         attempts["n"] += 1
         if attempts["n"] == 1:
-            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+            raise httpx.RemoteProtocolError(
+                "Server disconnected without sending a response."
+            )
         return httpx.Response(200, json=search, headers=RATE_HEADERS)
 
     client, sleeps = build_client(settings, handler)
@@ -209,7 +219,9 @@ def test_readme_raw_etag_304_404_and_truncation(settings):
                 return httpx.Response(304, headers=RATE_HEADERS)
             if request.url.path.startswith("/repos/missing/"):
                 return httpx.Response(404, headers=RATE_HEADERS)
-            return httpx.Response(200, text="# Demo\n", headers={**RATE_HEADERS, "ETag": '"r1"'})
+            return httpx.Response(
+                200, text="# Demo\n", headers={**RATE_HEADERS, "ETag": '"r1"'}
+            )
         return httpx.Response(404)
 
     client, _ = build_client(settings, handler)
@@ -232,7 +244,9 @@ def test_readme_raw_etag_304_404_and_truncation(settings):
     small = replace(settings, readme_max_bytes=5)
     client, _ = build_client(
         small,
-        lambda request: httpx.Response(200, text="0123456789", headers={"ETag": '"r2"'}),
+        lambda request: httpx.Response(
+            200, text="0123456789", headers={"ETag": '"r2"'}
+        ),
     )
     try:
         truncated = client.get_readme("acme/ragkit")
@@ -329,7 +343,9 @@ def test_oss_insight_unavailable_fixture(settings):
 def test_offline_settings_never_touch_transport(db):
     calls = {"n": 0}
 
-    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:  # pragma: no cover - must not run
         calls["n"] += 1
         raise AssertionError("transport must not be called in offline mode")
 
@@ -352,7 +368,9 @@ def test_offline_settings_never_touch_transport(db):
 
 
 def test_offline_settings_raise_offline_error_before_transport(db):
-    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+    def handler(
+        request: httpx.Request,
+    ) -> httpx.Response:  # pragma: no cover - must not run
         raise AssertionError("transport must not be called in offline mode")
 
     offline = Settings(

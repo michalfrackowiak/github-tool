@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Watchlist · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Watchlist</h1>
+<p class="muted">Repos you watch, with star gains over the last 1, 7 and 30 days — only the gains since the previous digest when one has been run. A <span class="badge warn">stale</span> flag means the stored star history does not cover the window: the number shown is what was observed, not a complete window.</p>
+
+{% if digest_ran %}
+<p class="badge" title="The digest ran now: the gains shown were measured against the previous baseline, which is now today">Digest ran at {{ digest_ran }} — the gains below were measured since the previous baseline, which this run moved to today.</p>
+{% endif %}
+{% if watch_error %}
+<p class="badge warn" title="The repo is not in the local index">{{ watch_error }} is not in the local index — search for it first to fetch it.</p>
+{% endif %}
+
+<div class="toolbar spread">
+  <div>
+    {% if baseline %}<strong>Digest baseline:</strong> {{ baseline }}{% if last_digest %} · last digest {{ last_digest }}{% endif %}
+    {% else %}<span class="muted">No digest baseline — gains cover the ordinary 1/7/30-day windows.</span>{% endif %}
+  </div>
+  <div class="buttons">
+    <form method="post" action="/watchlist/digest" class="inline">
+      <button class="button small" type="submit">Run digest now</button>
+    </form>
+    <form method="post" action="/watchlist/reset" class="inline">
+      <button class="button small" type="submit" title="Forget the stored baseline so the next digest reports the ordinary 1/7/30-day windows again">Reset baseline</button>
+    </form>
+    <a class="button small" href="{{ export_csv }}">CSV</a>
+    <a class="button small" href="{{ export_md }}">Markdown</a>
+    <a class="button small" href="{{ export_json }}">JSON</a>
+  </div>
+</div>
+
+{% if rows %}
+<div class="table-scroll">
+<table>
+  <thead>
+    <tr><th scope="col">Repository</th><th scope="col">Stars</th><th scope="col">Note</th><th scope="col" title="Stars gained in the last day">+1d</th><th scope="col" title="Stars gained in the last 7 days">+7d</th><th scope="col" title="Stars gained in the last 30 days">+30d</th><th scope="col">Data</th><th scope="col"></th></tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><a href="/repo/{{ r.full_name }}"><strong>{{ r.full_name }}</strong></a></td>
+      <td class="num">{{ "{:,}".format(r.stars) }}</td>
+      <td>{{ r.note }}</td>
+      <td class="num">{{ "{:,}".format(r.gain_1d) }}{% if not r.complete_1d %}<span class="muted small">*</span>{% endif %}</td>
+      <td class="num">{{ "{:,}".format(r.gain_7d) }}{% if not r.complete_7d %}<span class="muted small">*</span>{% endif %}</td>
+      <td class="num">{{ "{:,}".format(r.gain_30d) }}{% if not r.complete_30d %}<span class="muted small">*</span>{% endif %}</td>
+      <td>{% if r.stale %}<span class="badge warn" title="Star history does not cover every window; the gains shown are the observed change across the days stored, never a complete window">stale</span>{% else %}<span class="badge" title="The stored star history covers every window">complete</span>{% endif %}</td>
+      <td>
+        <form method="post" action="/unwatch" class="inline">
+          <input type="hidden" name="repo" value="{{ r.full_name }}">
+          <input type="hidden" name="back" value="/watchlist">
+          <button class="button small" type="submit">Unwatch</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted small">* window not fully covered by the stored star history; the figure is the observed change across the days stored.</p>
+{% else %}
+<div class="empty">
+  <p>Nothing watched yet.</p>
+  <p class="muted">Watch a repo from its detail page or from any Trends or Search row, then run <code>python -m github_tool watch digest</code> or press "Run digest now" here.</p>
+</div>
+{% endif %}
+
+<section class="panel">
+  <h2>Watch a repo</h2>
+  <form class="toolbar" method="post" action="/watch">
+    <input type="hidden" name="back" value="/watchlist">
+    <label>Full name <input type="text" name="repo" placeholder="owner/name" required></label>
+    <button class="primary" type="submit">Watch</button>
+  </form>
+  {% if not offline %}<p class="muted small">The repo must be in the local index — search for it first to fetch it.</p>{% endif %}
+</section>
+{% endblock %}

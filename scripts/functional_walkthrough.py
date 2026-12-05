@@ -146,14 +146,29 @@ def seed(db: Database) -> None:
         db.upsert_repo(repo, keyword=slug)
         db.save_star_days(
             repo_id,
-            [StarDay(today - timedelta(days=o), max(1, stars - per_day * o)) for o in range(45)],
+            [
+                StarDay(today - timedelta(days=o), max(1, stars - per_day * o))
+                for o in range(45)
+            ],
         )
         db.save_snapshot(repo_id, stars, forks=stars // 10, day=today)
-        db.save_snapshot(repo_id, max(1, stars - per_day), forks=stars // 10, day=today - timedelta(days=1))
+        db.save_snapshot(
+            repo_id,
+            max(1, stars - per_day),
+            forks=stars // 10,
+            day=today - timedelta(days=1),
+        )
 
     db.update_readme(101, README, '"walkthrough-etag"', "walkthrough-hash")
     db.replace_install_commands(
-        101, [{"cmd": "pip install orbit", "source_line": "pip install orbit", "confidence": 0.95}]
+        101,
+        [
+            {
+                "cmd": "pip install orbit",
+                "source_line": "pip install orbit",
+                "confidence": 0.95,
+            }
+        ],
     )
     db.replace_hw_requirements(
         101, [{"ram_gb": 16, "source_line": "Requires 16 GB RAM", "confidence": 0.9}]
@@ -179,10 +194,18 @@ def seed(db: Database) -> None:
             day = today - timedelta(days=offset)
             db.save_hf_daily(repo_id, kind, "likes", day, likes - offset * 10)
             if kind != "space":
-                db.save_hf_daily(repo_id, kind, "downloads", day, (likes - offset * 10) * 10)
+                db.save_hf_daily(
+                    repo_id, kind, "downloads", day, (likes - offset * 10) * 10
+                )
 
-    db.save_search("RAG this week", {"keyword": "rag", "window": "7d", "source": "local"})
-    db.record_search({"keyword": "rag", "window": "30d", "source": "local"}, source="local", result_count=2)
+    db.save_search(
+        "RAG this week", {"keyword": "rag", "window": "7d", "source": "local"}
+    )
+    db.record_search(
+        {"keyword": "rag", "window": "30d", "source": "local"},
+        source="local",
+        result_count=2,
+    )
 
 
 class FakeClient:
@@ -232,7 +255,13 @@ class LocalServer:
         self.port = _free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error", access_log=False)
+            uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=self.port,
+                log_level="error",
+                access_log=False,
+            )
         )
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
@@ -274,88 +303,256 @@ class Step:
 
 
 STEPS: list[Step] = [
-    Step("01-home", "Discover — the landing page", "Start here", "offline", "/",
-         ("Discover", "Offline mode", "RAG"),
-         note="Nav bar, offline banner, keyword chips and the search entry point."),
-    Step("02-keywords", "Keywords — top keywords by window", "Keywords", "offline", "/keywords",
-         ("Top keywords", "last 7 days", "last 30 days", "Search a term", "Predefined keywords"),
-         note="Two rankings by total star gain plus the free-text keyword bar."),
-    Step("03-keyword-term", "Keywords — a typed, non-predefined term", "Keywords", "offline",
-         "/keywords?q=vector%20database", ("Search a term", "Search local index", "Open link-out views"),
-         note="Any term, not just the twelve predefined slugs, reaches search and link-outs."),
-    Step("04-trends", "Trends — rank repos by star gain", "Trends", "offline",
-         "/trends?window=7d&sort=most_gained", ("acme/context", "Rates", "Complete"),
-         note="Window, sort, keyword, min-gain, rates and the complete-data toggle."),
-    Step("05-trends-rates", "Trends — velocity columns", "Trends", "offline",
-         "/trends?window=7d&sort=most_gained&rates=1", ("+/day (1d)", "+/week (7d)", "+/month (30d)"),
-         note="Stars-per-day columns use the fixed 1d/7d/30d windows."),
-    Step("06-leaderboards", "Boards — top gainers per group", "Boards", "offline",
-         "/leaderboards?periods=7d,30d&categories=languages,keywords", ("Boards", "Python", "RAG"),
-         note="One table per category and period, sharing the trend engine."),
-    Step("07-views-languages", "Views — language × window matrix", "Views", "offline",
-         "/views/languages", ("Language", "Python", "Top mover"),
-         note="The top mover for each language, one row per window."),
-    Step("08-views-compare", "Views — gainers beside decliners", "Views", "offline",
-         "/views/compare?window=7d", ("Top gainers", "Top decliners"),
-         note="Both halves come from one candidate pool, so they cannot disagree."),
-    Step("09-views-new", "Views — repos created inside a window", "Views", "offline",
-         "/views/new?window=30d", ("New repositories", "acme/nova"),
-         note="The one view that needs no star history."),
-    Step("10-links", "Links — GitHub / Trending / topic link-outs", "Links", "offline",
-         "/links?keyword=rag&language=Python&window=30d", ("github.com", "Trending", "RAG"),
-         note="Instant external views for a keyword and language; no index needed."),
-    Step("11-links-term", "Links — an arbitrary phrase", "Links", "offline",
-         "/links?q=crdt", ("crdt", "github.com"),
-         note="A term outside the keyword map is searched literally, not refused."),
-    Step("12-search-local", "Search — local full-text index", "Search", "offline",
-         "/search?q=orbit&source=local", ("acme/orbit", "Search", "Save"),
-         note="Offline FTS over names, descriptions and READMEs, with a named-save form."),
-    Step("13-saved", "Saved — history and named searches", "Saved", "offline", "/saved",
-         ("RAG this week", "History"), note="Auto-saved replayable history plus named saves."),
-    Step("14-repo", "Repo detail — README and install hints", "Search", "offline",
-         "/repo/acme/orbit", ("acme/orbit", "pip install orbit", "16 GB RAM"),
-         note="Sanitised README, sparkline, install command and hardware requirement."),
-    Step("15-crawl-offline", "Crawl — offline refusal", "Crawl", "offline", "/crawl",
-         ("Offline", "Start crawl"), note="Offline mode disables the start button and says why."),
-    Step("16-hf", "HF — indexed models, datasets and Spaces", "HF", "offline", "/hf",
-         ("Models", "Datasets", "Spaces", "acme/orbit-model"),
-         note="Separate Hub store; coverage sentence states how many snapshot days exist."),
-    Step("17-hf-trends", "HF — counter growth by window", "HF", "offline",
-         "/hf/trends?window=7d&counter=likes", ("acme/orbit-model", "Likes"),
-         note="Growth is computed from our own daily counters, not from the Hub."),
-    Step("18-hf-boards", "HF — boards per category", "HF", "offline",
-         "/hf/boards?periods=7d,30d&categories=pipeline_tags", ("Boards", "acme/orbit-model"),
-         note="Top-N most-gained HF repos per category and period."),
-    Step("19-hf-repo", "HF — repo detail and GitHub link", "HF", "offline",
-         "/hf/repo/acme/orbit-model", ("acme/orbit-model", "GitHub repository", "acme/orbit"),
-         note="Explicit model-card link-out to GitHub; nothing is guessed."),
-    Step("20-export-csv", "Export — CSV", "Export", "offline",
-         "/trends?window=7d", ("Trend engine", "CSV"),
-         note="The Trends page's CSV button; the downloaded file is saved beside the screenshot.",
-         download_url="/export.csv?trends=1&window=7d", download_name="20-export.csv",
-         download_expect=("rank", "full_name", "gain")),
-    Step("21-export-md", "Export — Markdown", "Export", "offline",
-         "/keywords", ("Keyword hub", "CSV"),
-         note="The Keywords page's Markdown button; the downloaded file carries the same filters.",
-         download_url="/export.md?view=keywords&periods=7d,30d", download_name="21-export.md",
-         download_expect=("Keyword", "Gain")),
-    Step("22-export-json", "Export — JSON", "Export", "offline",
-         "/leaderboards?periods=7d", ("Boards", "CSV"),
-         note="The Boards page's JSON button; CLI --json emits these exact rows.",
-         download_url="/export.json?leaderboards=1&periods=7d", download_name="22-export.json",
-         download_expect=("title", "rows")),
-    Step("23-refusal", "Honest refusal — an unknown window", "Export", "offline",
-         "/keywords?periods=60d", ("Something went wrong", "Valid values"),
-         note="A bad value is refused with the valid list, never silently coerced."),
-    Step("24-search-api", "Search — the GitHub API branch", "Search", "online",
-         "/search?q=agent&source=api", ("acme/orbit", "source"),
-         note="Same page, API source; the fake client stands in for GitHub."),
-    Step("25-crawl-form", "Crawl — steering controls", "Crawl", "online", "/crawl",
-         ("Steering", "Start crawl", "Slice"),
-         note="Star floor/ceiling, recency, license, archived, slice order and count budget."),
-    Step("26-crawl-run", "Crawl — submit and watch the job", "Crawl", "online", "/crawl",
-         ("Job", "status"), action="submit-crawl",
-         note="A bounded job runs through the same Crawler as the CLI and persists repos."),
+    Step(
+        "01-home",
+        "Discover — the landing page",
+        "Start here",
+        "offline",
+        "/",
+        ("Discover", "Offline mode", "RAG"),
+        note="Nav bar, offline banner, keyword chips and the search entry point.",
+    ),
+    Step(
+        "02-keywords",
+        "Keywords — top keywords by window",
+        "Keywords",
+        "offline",
+        "/keywords",
+        (
+            "Top keywords",
+            "last 7 days",
+            "last 30 days",
+            "Search a term",
+            "Predefined keywords",
+        ),
+        note="Two rankings by total star gain plus the free-text keyword bar.",
+    ),
+    Step(
+        "03-keyword-term",
+        "Keywords — a typed, non-predefined term",
+        "Keywords",
+        "offline",
+        "/keywords?q=vector%20database",
+        ("Search a term", "Search local index", "Open link-out views"),
+        note="Any term, not just the twelve predefined slugs, reaches search and link-outs.",
+    ),
+    Step(
+        "04-trends",
+        "Trends — rank repos by star gain",
+        "Trends",
+        "offline",
+        "/trends?window=7d&sort=most_gained",
+        ("acme/context", "Rates", "Complete"),
+        note="Window, sort, keyword, min-gain, rates and the complete-data toggle.",
+    ),
+    Step(
+        "05-trends-rates",
+        "Trends — velocity columns",
+        "Trends",
+        "offline",
+        "/trends?window=7d&sort=most_gained&rates=1",
+        ("+/day (1d)", "+/week (7d)", "+/month (30d)"),
+        note="Stars-per-day columns use the fixed 1d/7d/30d windows.",
+    ),
+    Step(
+        "06-leaderboards",
+        "Boards — top gainers per group",
+        "Boards",
+        "offline",
+        "/leaderboards?periods=7d,30d&categories=languages,keywords",
+        ("Boards", "Python", "RAG"),
+        note="One table per category and period, sharing the trend engine.",
+    ),
+    Step(
+        "07-views-languages",
+        "Views — language × window matrix",
+        "Views",
+        "offline",
+        "/views/languages",
+        ("Language", "Python", "Top mover"),
+        note="The top mover for each language, one row per window.",
+    ),
+    Step(
+        "08-views-compare",
+        "Views — gainers beside decliners",
+        "Views",
+        "offline",
+        "/views/compare?window=7d",
+        ("Top gainers", "Top decliners"),
+        note="Both halves come from one candidate pool, so they cannot disagree.",
+    ),
+    Step(
+        "09-views-new",
+        "Views — repos created inside a window",
+        "Views",
+        "offline",
+        "/views/new?window=30d",
+        ("New repositories", "acme/nova"),
+        note="The one view that needs no star history.",
+    ),
+    Step(
+        "10-links",
+        "Links — GitHub / Trending / topic link-outs",
+        "Links",
+        "offline",
+        "/links?keyword=rag&language=Python&window=30d",
+        ("github.com", "Trending", "RAG"),
+        note="Instant external views for a keyword and language; no index needed.",
+    ),
+    Step(
+        "11-links-term",
+        "Links — an arbitrary phrase",
+        "Links",
+        "offline",
+        "/links?q=crdt",
+        ("crdt", "github.com"),
+        note="A term outside the keyword map is searched literally, not refused.",
+    ),
+    Step(
+        "12-search-local",
+        "Search — local full-text index",
+        "Search",
+        "offline",
+        "/search?q=orbit&source=local",
+        ("acme/orbit", "Search", "Save"),
+        note="Offline FTS over names, descriptions and READMEs, with a named-save form.",
+    ),
+    Step(
+        "13-saved",
+        "Saved — history and named searches",
+        "Saved",
+        "offline",
+        "/saved",
+        ("RAG this week", "History"),
+        note="Auto-saved replayable history plus named saves.",
+    ),
+    Step(
+        "14-repo",
+        "Repo detail — README and install hints",
+        "Search",
+        "offline",
+        "/repo/acme/orbit",
+        ("acme/orbit", "pip install orbit", "16 GB RAM"),
+        note="Sanitised README, sparkline, install command and hardware requirement.",
+    ),
+    Step(
+        "15-crawl-offline",
+        "Crawl — offline refusal",
+        "Crawl",
+        "offline",
+        "/crawl",
+        ("Offline", "Start crawl"),
+        note="Offline mode disables the start button and says why.",
+    ),
+    Step(
+        "16-hf",
+        "HF — indexed models, datasets and Spaces",
+        "HF",
+        "offline",
+        "/hf",
+        ("Models", "Datasets", "Spaces", "acme/orbit-model"),
+        note="Separate Hub store; coverage sentence states how many snapshot days exist.",
+    ),
+    Step(
+        "17-hf-trends",
+        "HF — counter growth by window",
+        "HF",
+        "offline",
+        "/hf/trends?window=7d&counter=likes",
+        ("acme/orbit-model", "Likes"),
+        note="Growth is computed from our own daily counters, not from the Hub.",
+    ),
+    Step(
+        "18-hf-boards",
+        "HF — boards per category",
+        "HF",
+        "offline",
+        "/hf/boards?periods=7d,30d&categories=pipeline_tags",
+        ("Boards", "acme/orbit-model"),
+        note="Top-N most-gained HF repos per category and period.",
+    ),
+    Step(
+        "19-hf-repo",
+        "HF — repo detail and GitHub link",
+        "HF",
+        "offline",
+        "/hf/repo/acme/orbit-model",
+        ("acme/orbit-model", "GitHub repository", "acme/orbit"),
+        note="Explicit model-card link-out to GitHub; nothing is guessed.",
+    ),
+    Step(
+        "20-export-csv",
+        "Export — CSV",
+        "Export",
+        "offline",
+        "/trends?window=7d",
+        ("Trend engine", "CSV"),
+        note="The Trends page's CSV button; the downloaded file is saved beside the screenshot.",
+        download_url="/export.csv?trends=1&window=7d",
+        download_name="20-export.csv",
+        download_expect=("rank", "full_name", "gain"),
+    ),
+    Step(
+        "21-export-md",
+        "Export — Markdown",
+        "Export",
+        "offline",
+        "/keywords",
+        ("Keyword hub", "CSV"),
+        note="The Keywords page's Markdown button; the downloaded file carries the same filters.",
+        download_url="/export.md?view=keywords&periods=7d,30d",
+        download_name="21-export.md",
+        download_expect=("Keyword", "Gain"),
+    ),
+    Step(
+        "22-export-json",
+        "Export — JSON",
+        "Export",
+        "offline",
+        "/leaderboards?periods=7d",
+        ("Boards", "CSV"),
+        note="The Boards page's JSON button; CLI --json emits these exact rows.",
+        download_url="/export.json?leaderboards=1&periods=7d",
+        download_name="22-export.json",
+        download_expect=("title", "rows"),
+    ),
+    Step(
+        "23-refusal",
+        "Honest refusal — an unknown window",
+        "Export",
+        "offline",
+        "/keywords?periods=60d",
+        ("Something went wrong", "Valid values"),
+        note="A bad value is refused with the valid list, never silently coerced.",
+    ),
+    Step(
+        "24-search-api",
+        "Search — the GitHub API branch",
+        "Search",
+        "online",
+        "/search?q=agent&source=api",
+        ("acme/orbit", "source"),
+        note="Same page, API source; the fake client stands in for GitHub.",
+    ),
+    Step(
+        "25-crawl-form",
+        "Crawl — steering controls",
+        "Crawl",
+        "online",
+        "/crawl",
+        ("Steering", "Start crawl", "Slice"),
+        note="Star floor/ceiling, recency, license, archived, slice order and count budget.",
+    ),
+    Step(
+        "26-crawl-run",
+        "Crawl — submit and watch the job",
+        "Crawl",
+        "online",
+        "/crawl",
+        ("Job", "status"),
+        action="submit-crawl",
+        note="A bounded job runs through the same Crawler as the CLI and persists repos.",
+    ),
 ]
 
 
@@ -368,7 +565,9 @@ def _assert_visible(page: Page, step: Step) -> None:
         step.checks.append(needle)
 
 
-def _run_step(page: Page, step: Step, servers: dict[str, LocalServer], shots: Path) -> None:
+def _run_step(
+    page: Page, step: Step, servers: dict[str, LocalServer], shots: Path
+) -> None:
     page.goto(servers[step.server].base + step.path, wait_until="domcontentloaded")
     page.wait_for_selector("body")
     if step.action == "submit-crawl":
@@ -454,13 +653,19 @@ def _report(steps: list[Step], shots: Path, out: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shots", type=Path, default=DEFAULT_SHOTS, help="screenshot directory")
-    parser.add_argument("--report", type=Path, default=DEFAULT_REPORT, help="generated Markdown report")
+    parser.add_argument(
+        "--shots", type=Path, default=DEFAULT_SHOTS, help="screenshot directory"
+    )
+    parser.add_argument(
+        "--report", type=Path, default=DEFAULT_REPORT, help="generated Markdown report"
+    )
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     args = parser.parse_args()
 
     args.shots.mkdir(parents=True, exist_ok=True)
-    with __import__("tempfile").TemporaryDirectory(prefix="github-tool-walkthrough-") as tmp:
+    with __import__("tempfile").TemporaryDirectory(
+        prefix="github-tool-walkthrough-"
+    ) as tmp:
         db = Database(Path(tmp) / "walkthrough.db")
         db.initialize()
         seed(db)
@@ -473,7 +678,10 @@ def main() -> int:
         # fake client answers the count/search calls and the job finishes fast.
         online_app = create_app(online, db, client=FakeClient(repos))
         online_app.state.crawl_runner = lambda job_id, params: run_crawl_job(
-            online, job_id, params, db,
+            online,
+            job_id,
+            params,
+            db,
             client_factory=lambda _settings, _database: FakeClient(repos),
         )
 
@@ -483,7 +691,9 @@ def main() -> int:
             sync_playwright() as pw,
         ):
             browser = pw.chromium.launch(headless=not args.headed)
-            page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+            page = browser.new_page(
+                viewport={"width": 1440, "height": 900}, device_scale_factor=1
+            )
             try:
                 for step in STEPS:
                     _run_step(page, step, {"offline": off, "online": on}, args.shots)
@@ -509,7 +719,9 @@ def main() -> int:
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     _report(STEPS, args.shots, args.report)
-    print(f"\n{len(STEPS)} steps passed; screenshots in {args.shots}; report at {args.report}")
+    print(
+        f"\n{len(STEPS)} steps passed; screenshots in {args.shots}; report at {args.report}"
+    )
     return 0
 
 

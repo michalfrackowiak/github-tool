@@ -6,18 +6,25 @@ explicit. If offline mode is on, routes refuse to touch GitHub.
 
 from __future__ import annotations
 
+import os
 import re
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import html
 from pathlib import Path
 import threading
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Sequence, TYPE_CHECKING
 import uuid
 from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -32,10 +39,12 @@ from ..export import (
     VIEW_COMPARE_COLUMNS,
     VIEW_LANGUAGE_COLUMNS,
     VIEW_NEW_REPOS_COLUMNS,
+    WATCHLIST_COLUMNS,
     to_csv,
     to_markdown,
 )
 from ..github import GitHubClient, GitHubError, OfflineError
+from .. import feeds
 from ..keywords import (
     KEYWORD_BY_SLUG,
     KEYWORDS,
@@ -63,6 +72,20 @@ from ..hf_rankings import (
 from ..hf_stats import hf_counter_series
 from ..models import Repo, TrendRow, format_signed, utc_today
 from ..search_history import normalize_search_params, record_best_effort
+from ..viewcache import (
+    CACHE_CONTROL_EXPORTS,
+    CACHE_CONTROL_VIEWS,
+    VIEW_EXPORTS,
+    VIEW_HOME,
+    VIEW_HF,
+    VIEW_KEYWORDS,
+    VIEW_LEADERBOARDS,
+    VIEW_TRENDS,
+    VIEW_VIEWS,
+    ViewCache,
+    cached_view_response,
+    prewarm_in_background,
+)
 from .crawl import (
     LICENSE_KEYS,
     SLICE_ORDERS,
@@ -77,11 +100,16 @@ from .crawl import (
     utc_now,
 )
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ..feeds import TrendFilters
+
 BASE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
-def _sparkline_svg(series: list[tuple[str, int]], width: int = 280, height: int = 64) -> Markup:
+def _sparkline_svg(
+    series: list[tuple[str, int]], width: int = 280, height: int = 64
+) -> Markup:
     if len(series) < 2:
         return Markup('<span class="muted">No star history yet.</span>')
     values = [v for _, v in series]
@@ -110,7 +138,9 @@ templates.env.filters["shortdate"] = lambda value: (value or "")[:10]
 templates.env.filters["urlencode"] = lambda value: quote(str(value), safe="")
 # One signed-gain convention for the templates, the CLI, and the exports, so a
 # loss is never printed as "+-70".
-templates.env.filters["signed"] = lambda value, digits=0: format_signed(value, digits=digits)
+templates.env.filters["signed"] = lambda value, digits=0: format_signed(
+    value, digits=digits
+)
 
 
 def _parse_iso_timestamp(text: str) -> datetime | None:
@@ -179,7 +209,13 @@ def _langs(request: Request) -> list[str]:
     return [lang for lang in request.query_params.getlist("language") if lang]
 
 
-def _int_param(request: Request, key: str, default: int, minimum: int = 0, maximum: int = 10_000_000) -> int:
+def _int_param(
+    request: Request,
+    key: str,
+    default: int,
+    minimum: int = 0,
+    maximum: int = 10_000_000,
+) -> int:
     raw = request.query_params.get(key, "")
     try:
         value = int(raw) if raw != "" else default
@@ -256,7 +292,14 @@ def _ratio_param(request: Request, key: str = "max_fork_ratio") -> float | None:
 
 
 def _qs(params: dict[str, Any]) -> str:
-    return urlencode([(k, vv) for k, v in params.items() for vv in (v if isinstance(v, list) else [v]) if vv != ""])
+    return urlencode(
+        [
+            (k, vv)
+            for k, v in params.items()
+            for vv in (v if isinstance(v, list) else [v])
+            if vv != ""
+        ]
+    )
 
 
 def _context(request: Request, **extra: Any) -> dict[str, Any]:
@@ -270,6 +313,7 @@ def _context(request: Request, **extra: Any) -> dict[str, Any]:
         "offline": app.state.settings.offline,
         "db_path": str(app.state.settings.db_path),
         "saved": app.state.db.list_saved_searches(),
+        "watched": app.state.db.watched_ids(),
         "view_links": VIEW_LINKS,
         "nav": extra.pop("nav", ""),
         **extra,
@@ -285,6 +329,7 @@ def _sort_repos(repos: list[Repo], sort: str) -> list[Repo]:
     if key is None:
         key = lambda r: r.stars  # noqa: E731
     return sorted(repos, key=key, reverse=True)
+
 
 def _fts_pool(limit: int) -> int:
     """Candidate pool for a full-text search, wide enough to fill ``limit``.
@@ -378,11 +423,15 @@ def _local_match_count(
     """
     if in_readme:
         if query:
-            candidates = database.repos_by_ids(database.search_fts_ids(query, limit=FTS_SCAN_LIMIT))
+            candidates = database.repos_by_ids(
+                database.search_fts_ids(query, limit=FTS_SCAN_LIMIT)
+            )
             keep = _readme_matches(database, readme_text, limit=FTS_SCAN_LIMIT)
             candidates = [repo for repo in candidates if repo.id in keep]
         else:
-            candidates = _readme_match_repos(database, readme_text, limit=FTS_SCAN_LIMIT)
+            candidates = _readme_match_repos(
+                database, readme_text, limit=FTS_SCAN_LIMIT
+            )
         if langs:
             candidates = [repo for repo in candidates if repo.language in langs]
         return len(
@@ -419,7 +468,9 @@ def _local_match_count(
     )
 
 
-def _trend_export_rows(rows: list[TrendRow], window: int, rates: bool = False) -> list[dict[str, Any]]:
+def _trend_export_rows(
+    rows: list[TrendRow], window: int, rates: bool = False
+) -> list[dict[str, Any]]:
     """Rows for the trend exports.
 
     ``rates`` adds the per-day columns for the fixed 1d/7d/30d reference
@@ -438,7 +489,9 @@ def _trend_export_rows(rows: list[TrendRow], window: int, rates: bool = False) -
             "gain": r.gain(window),
             "fork_ratio": round(r.repo.forks / max(r.repo.stars, 1), 3),
             "relative_growth": (
-                "" if r.relative_growth_for(window) is None else r.relative_growth_for(window)
+                ""
+                if r.relative_growth_for(window) is None
+                else r.relative_growth_for(window)
             ),
             "acceleration": (
                 "" if r.acceleration_for(window) is None else r.acceleration_for(window)
@@ -485,9 +538,24 @@ LEADERBOARD_TOP_OPTIONS: tuple[int, ...] = (5, 10, 25, 50)
 # not offer; a preset only fills keyword, language, and window, which the
 # existing filters and export URLs already implement.
 TREND_PRESETS: tuple[dict[str, str], ...] = (
-    {"label": "AI · Python · 7d", "keyword": "llm", "language": "Python", "window": "7d"},
-    {"label": "Systems · Rust · 30d", "keyword": "db", "language": "Rust", "window": "30d"},
-    {"label": "Web · TypeScript · 30d", "keyword": "api", "language": "TypeScript", "window": "30d"},
+    {
+        "label": "AI · Python · 7d",
+        "keyword": "llm",
+        "language": "Python",
+        "window": "7d",
+    },
+    {
+        "label": "Systems · Rust · 30d",
+        "keyword": "db",
+        "language": "Rust",
+        "window": "30d",
+    },
+    {
+        "label": "Web · TypeScript · 30d",
+        "keyword": "api",
+        "language": "TypeScript",
+        "window": "30d",
+    },
     {"label": "All · All · today", "keyword": "", "language": "", "window": "today"},
 )
 
@@ -628,7 +696,110 @@ class InvalidExportParam(ValueError):
     """
 
 
-def _export_view_error(request: Request, *, param: str, unknown: Sequence[str]) -> InvalidExportParam:
+class InvalidTrendParam(ValueError):
+    """A /trends or /feeds/trends.xml URL carried a value the form cannot produce.
+
+    Raised by the one parse helper both routes share, so an unknown window,
+    sort, or keyword is refused with the page's own sentence wherever it
+    arrives — a feed reader must never receive a silently coerced ranking.
+    """
+
+
+def _safe_back(back: str) -> str:
+    """A posted back-link only ever redirects within this app.
+
+    An off-site ``back`` value would turn the watch buttons into an open
+    redirect, so anything that is not a site-absolute path (or is a
+    protocol-relative ``//host`` URL) falls back to the watchlist.
+    """
+    if back.startswith("/") and not back.startswith("//") and "\\" not in back:
+        return back
+    return "/watchlist"
+
+
+def _trend_param_error(request: Request, message: str) -> HTMLResponse:
+    """The 400 page for a refused trend param, shared by /trends and the feed."""
+    return templates.TemplateResponse(
+        request,
+        "error.html",
+        _context(request, message=message),
+        status_code=400,
+    )
+
+
+def parse_trend_filters(request: Request) -> "TrendFilters":
+    """Parse the /trends filters: one owner for the page, its feed, and the CLI
+    vocabulary in ``feeds.TrendFilters``.
+
+    An unknown window, sort, or keyword raises ``InvalidTrendParam`` with the
+    same sentence the page used to print inline — never a silent coercion.
+    """
+    from ..feeds import TrendFilters
+    from ..trends import SORTS as TREND_SORTS
+
+    window_key = request.query_params.get("window", "7d")
+    if window_key not in WINDOW_DAYS:
+        # Silently coercing an unknown window (e.g. "60d") to 7 days would
+        # rank repos by a window the form does not show, so refuse instead.
+        raise InvalidTrendParam(
+            f"Unknown trend window: {window_key!r}. "
+            f"Valid windows: {', '.join(WINDOW_DAYS)}."
+        )
+    sort = request.query_params.get("sort", "most_gained")
+    if sort not in TREND_SORTS:
+        # The same rule for the ranking itself: a sort the select does not
+        # offer would be answered as "most gained" while the URL claimed
+        # otherwise, so list the valid values instead.
+        raise InvalidTrendParam(
+            _invalid_choice_message(
+                kind="trend", param="sort", unknown=[sort], valid=TREND_SORTS
+            )
+        )
+    keyword = request.query_params.get("keyword") or None
+    if keyword is not None:
+        # The keyword filter narrows ``repo_keywords`` by its stored label
+        # (a crawl slug), so a typo — or a display name the select never
+        # emits — silently ranks an empty board. ``/search`` already refuses
+        # an unknown keyword with the valid list; this filter must answer
+        # the same way instead of rendering nothing.
+        try:
+            keyword = get_keyword(keyword).slug
+        except KeyError:
+            raise InvalidTrendParam(
+                _invalid_choice_message(
+                    kind="trend",
+                    param="keyword",
+                    unknown=[request.query_params.get("keyword") or ""],
+                    valid=KEYWORD_BY_SLUG,
+                )
+            ) from None
+    return TrendFilters(
+        window_key=window_key,
+        window=WINDOW_DAYS[window_key],
+        sort=sort,
+        language=request.query_params.get("language") or None,
+        min_stars=_int_param(request, "min_stars", 50, 0),
+        max_stars=_optional_int_param(request, "max_stars"),
+        license_name=request.query_params.get("license") or None,
+        keyword=keyword,
+        include_archived=request.query_params.get("archived") == "1",
+        include_forks=request.query_params.get("forks") == "1",
+        # Growth per day/week/month are fixed reference windows, so they mean
+        # the same thing whatever window the user ranked by.
+        rates=request.query_params.get("rates") == "1",
+        max_fork_ratio=_ratio_param(request),
+        active_within=_optional_int_param(request, "active_within"),
+        min_gain=_optional_int_param(request, "min_gain"),
+        limit=_int_param(request, "limit", 100, 1, 500),
+        # Opt-in, exactly like the rate columns: an incomplete window still
+        # shows its observed gain, it just is not a full window's worth.
+        complete_only=request.query_params.get("complete") == "1",
+    )
+
+
+def _export_view_error(
+    request: Request, *, param: str, unknown: Sequence[str]
+) -> InvalidExportParam:
     """The page's own 400 sentence, raised so the export 400s the same way.
 
     Uses ``_invalid_choice_message`` rather than a second wording so a user who
@@ -742,7 +913,9 @@ def _leaderboard_sections(
     return sections
 
 
-def _leaderboard_export_rows(sections: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def _leaderboard_export_rows(
+    sections: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Export rows for every rendered board, in the page's own order."""
     rows: list[dict[str, Any]] = []
     for section in sections:
@@ -830,7 +1003,9 @@ def _keyword_sections(
                     {
                         **row,
                         "rank": rank,
-                        "slug": row["keyword"] if row["keyword"] in KEYWORD_BY_SLUG else "",
+                        "slug": row["keyword"]
+                        if row["keyword"] in KEYWORD_BY_SLUG
+                        else "",
                     }
                     for rank, row in enumerate(period_rows, start=1)
                 ],
@@ -872,7 +1047,9 @@ def _view_window_key(request: Request, name: str, default: str) -> str | None:
     return key if key in WINDOW_DAYS else None
 
 
-def _crawl_outcome(job: dict[str, Any] | None, database: Database) -> dict[str, Any] | None:
+def _crawl_outcome(
+    job: dict[str, Any] | None, database: Database
+) -> dict[str, Any] | None:
     """What a finished crawl produced, or ``None`` while it is still running.
 
     The counts come from the job summary the worker persists on finish, and the
@@ -906,7 +1083,9 @@ HF_BOARD_CATEGORY_OPTIONS: dict[str, str] = {
 }
 
 
-def _hf_view_error(request: Request, *, param: str, unknown: Sequence[str]) -> HTMLResponse:
+def _hf_view_error(
+    request: Request, *, param: str, unknown: Sequence[str]
+) -> HTMLResponse:
     """400 for a board dimension the form cannot produce.
 
     Uses ``_invalid_choice_message`` so a page and its own export raise the same
@@ -918,7 +1097,9 @@ def _hf_view_error(request: Request, *, param: str, unknown: Sequence[str]) -> H
         _context(
             request,
             message=_invalid_choice_message(
-                kind="HF", param=param, unknown=unknown,
+                kind="HF",
+                param=param,
+                unknown=unknown,
                 valid=HF_BOARD_CATEGORY_OPTIONS if param == "category" else WINDOW_DAYS,
             ),
         ),
@@ -936,7 +1117,9 @@ def _parse_hf_date(value: str | None) -> date | None:
         return None
 
 
-def _hf_counter_param(request: Request, *, kind: str | None = None, default: str | None = None) -> str | None:
+def _hf_counter_param(
+    request: Request, *, kind: str | None = None, default: str | None = None
+) -> str | None:
     """One valid counter for this kind, or ``None`` when it is unknown.
 
     ``downloads`` and ``trendingScore`` do not exist for spaces, so the accepted
@@ -952,7 +1135,9 @@ def _hf_counter_param(request: Request, *, kind: str | None = None, default: str
     return raw
 
 
-def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
+def _export_hf_view(
+    request: Request, database: Database
+) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
     """The three HF exports, parsed strictly like their pages."""
     from ..hf_rankings import window_label
 
@@ -988,9 +1173,19 @@ def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str
                         "complete": complete,
                     }
                 )
-        return rows, f"Hugging Face {repo.repo_id}", (
-            "repo_id", "url", "kind", "counter", "window",
-            "window_label", "gain", "complete",
+        return (
+            rows,
+            f"Hugging Face {repo.repo_id}",
+            (
+                "repo_id",
+                "url",
+                "kind",
+                "counter",
+                "window",
+                "window_label",
+                "gain",
+                "complete",
+            ),
         )
 
     if view == "boards":
@@ -1009,7 +1204,9 @@ def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str
         if category not in HF_BOARD_CATEGORY_OPTIONS:
             raise InvalidExportParam(
                 _invalid_choice_message(
-                    kind="HF", param="category", unknown=[category],
+                    kind="HF",
+                    param="category",
+                    unknown=[category],
                     valid=HF_BOARD_CATEGORY_OPTIONS,
                 )
             )
@@ -1051,9 +1248,22 @@ def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str
                         "complete": row.is_complete(counter, board["period"]),
                     }
                 )
-        return rows, "Hugging Face boards", (
-            "category", "period", "period_label", "rank", "repo_id", "url",
-            "kind", "counter", "value", "gain", "complete",
+        return (
+            rows,
+            "Hugging Face boards",
+            (
+                "category",
+                "period",
+                "period_label",
+                "rank",
+                "repo_id",
+                "url",
+                "kind",
+                "counter",
+                "value",
+                "gain",
+                "complete",
+            ),
         )
 
     # view == "trends"
@@ -1061,8 +1271,10 @@ def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str
     if window_key is None:
         raise InvalidExportParam(
             _invalid_choice_message(
-                kind="view", param="window",
-                unknown=[request.query_params.get("window", "")], valid=WINDOW_DAYS,
+                kind="view",
+                param="window",
+                unknown=[request.query_params.get("window", "")],
+                valid=WINDOW_DAYS,
             )
         )
     window = WINDOW_DAYS[window_key]
@@ -1112,14 +1324,33 @@ def _export_hf_view(request: Request, database: Database) -> tuple[list[dict[str
             "is_new": row.is_new,
         }
         rows.append(entry)
-    return rows, f"Hugging Face trending {window_key}", (
-        "rank", "repo_id", "url", "kind", "author", "pipeline_tag",
-        "library_name", "sdk", "counter", "window", "value", "gain",
-        "complete", "velocity", "relative", "is_new",
+    return (
+        rows,
+        f"Hugging Face trending {window_key}",
+        (
+            "rank",
+            "repo_id",
+            "url",
+            "kind",
+            "author",
+            "pipeline_tag",
+            "library_name",
+            "sdk",
+            "counter",
+            "window",
+            "value",
+            "gain",
+            "complete",
+            "velocity",
+            "relative",
+            "is_new",
+        ),
     )
 
 
-def _export_languages_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
+def _export_languages_view(
+    request: Request, database: Database
+) -> tuple[list[dict[str, Any]], str]:
     from ..trends import language_matrix
 
     # Strict, exactly like /views/languages: an unrecognised window in an export
@@ -1129,7 +1360,11 @@ def _export_languages_view(request: Request, database: Database) -> tuple[list[d
         raise _export_view_error(
             request,
             param="period",
-            unknown=[key for key in _split_csv_param(request, "periods") if key not in LEADERBOARD_PERIOD_KEYS],
+            unknown=[
+                key
+                for key in _split_csv_param(request, "periods")
+                if key not in LEADERBOARD_PERIOD_KEYS
+            ],
         )
     matrix = language_matrix(
         database,
@@ -1162,12 +1397,16 @@ def _export_languages_view(request: Request, database: Database) -> tuple[list[d
     return rows, "Language matrix"
 
 
-def _export_compare_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
+def _export_compare_view(
+    request: Request, database: Database
+) -> tuple[list[dict[str, Any]], str]:
     from ..trends import compare_window
 
     window_key = _view_window_key(request, "window", "7d")
     if window_key is None:
-        raise _export_view_error(request, param="window", unknown=[request.query_params.get("window", "")])
+        raise _export_view_error(
+            request, param="window", unknown=[request.query_params.get("window", "")]
+        )
     window = WINDOW_DAYS[window_key]
     sides = compare_window(
         database,
@@ -1201,12 +1440,16 @@ def _export_compare_view(request: Request, database: Database) -> tuple[list[dic
     return rows, "Gainers and decliners"
 
 
-def _export_new_repos_view(request: Request, database: Database) -> tuple[list[dict[str, Any]], str]:
+def _export_new_repos_view(
+    request: Request, database: Database
+) -> tuple[list[dict[str, Any]], str]:
     from ..trends import new_repos
 
     window_key = _view_window_key(request, "window", "30d")
     if window_key is None:
-        raise _export_view_error(request, param="window", unknown=[request.query_params.get("window", "")])
+        raise _export_view_error(
+            request, param="window", unknown=[request.query_params.get("window", "")]
+        )
     window = WINDOW_DAYS[window_key]
     repos = new_repos(
         database,
@@ -1268,6 +1511,33 @@ def _export_keywords_view(
     return rows, "Keyword rankings"
 
 
+def _export_watchlist_view(
+    request: Request, database: Database
+) -> tuple[list[dict[str, Any]], str]:
+    """The watchlist's own rows: the same call, the same order as the page.
+
+    The only parameter is ``baseline`` — an ISO date the digest reports gains
+    since, the same override the page offers. An unparseable one is refused
+    with a 400 rather than silently ignored: an export that reports gains
+    from a different baseline than the page above it would not be the page's
+    export. With no ``baseline`` in the URL, ``watchlist_digest`` reads the
+    stored one itself, so the export and the page always agree.
+    """
+    from ..trends import watchlist_digest
+
+    baseline_text = (request.query_params.get("baseline") or "").strip()
+    baseline: date | None = None
+    if baseline_text:
+        try:
+            baseline = date.fromisoformat(baseline_text)
+        except ValueError:
+            raise InvalidExportParam(
+                f"Unknown view baseline: {baseline_text!r}. "
+                "Valid values: an ISO date (YYYY-MM-DD)."
+            ) from None
+    return watchlist_digest(database, baseline=baseline), "Watchlist digest"
+
+
 def _language_matrix_display(
     matrix: Sequence[dict[str, Any]],
     periods: Sequence[dict[str, Any]],
@@ -1289,7 +1559,9 @@ def _language_matrix_display(
                     {
                         "repo": by_rank[rank].repo if rank in by_rank else None,
                         "gain": (
-                            by_rank[rank].gain(period["days"]) if rank in by_rank else None
+                            by_rank[rank].gain(period["days"])
+                            if rank in by_rank
+                            else None
                         ),
                         "complete": (
                             window_is_complete(by_rank[rank], period["days"])
@@ -1310,7 +1582,12 @@ def _language_matrix_display(
     return rows
 
 
-def create_app(settings: Settings | None = None, db: Database | None = None, client: Any | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    db: Database | None = None,
+    client: Any | None = None,
+    start_prewarm: bool = True,
+) -> FastAPI:
     settings = settings or Settings()
     database = db or Database(settings.db_path)
     database.initialize()
@@ -1323,19 +1600,65 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
     app.state.crawl_lock = threading.Lock()
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+    def _cached_view(
+        request: Request,
+        view: str,
+        render: Any,
+        *,
+        cache_control: str = CACHE_CONTROL_VIEWS,
+        cacheable: bool = True,
+    ) -> Response:
+        """Read-through view cache (Phase 22): hit, miss, or ?refresh=1 bypass."""
+        return cached_view_response(
+            request,
+            database,
+            view,
+            render,
+            cache_control=cache_control,
+            cacheable=cacheable,
+        )
+
+    if start_prewarm and os.environ.get("GITHUB_TOOL_SKIP_PREWARM") != "1":
+        # Phase 22.3: warm the hot set without blocking startup. A 2 s delay
+        # lets the server answer its first requests first; the thread is a
+        # daemon, so it never holds a shutdown, and every failure inside is
+        # logged, never raised. The test suite sets GITHUB_TOOL_SKIP_PREWARM=1
+        # (tests/conftest.py) so apps built there start cold and deterministic;
+        # prewarm tests call viewcache.prewarm directly.
+        prewarm_in_background(settings, database)
+
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
-        latest = database.latest_run()
-        stats = {
-            "repos": database.count_repos(),
-            "keywords": len(database.keyword_counts()),
-            "latest_run": latest,
-        }
-        return templates.TemplateResponse(
-            request,
-            "index.html",
-            _context(request, nav="home", stats=stats, keyword="rag", language="Python", window="30d"),
-        )
+        def render() -> Response:
+            latest = database.latest_run()
+            stats = {
+                "repos": database.count_repos(),
+                "keywords": len(database.keyword_counts()),
+                "latest_run": latest,
+            }
+            return templates.TemplateResponse(
+                request,
+                "index.html",
+                _context(
+                    request,
+                    nav="home",
+                    stats=stats,
+                    keyword="rag",
+                    language="Python",
+                    window="30d",
+                    # Autodiscovery reflects the page's own selections, so the
+                    # reader a user subscribes to matches the chips they picked.
+                    feed_url=feeds.TrendFilters(
+                        window_key="30d",
+                        window=WINDOW_DAYS["30d"],
+                        sort="most_gained",
+                        language="Python",
+                        keyword="rag",
+                    ).feed_url(),
+                ),
+            )
+
+        return _cached_view(request, VIEW_HOME, render)
 
     @app.get("/links", response_class=HTMLResponse)
     def links_page(request: Request) -> HTMLResponse:
@@ -1350,12 +1673,18 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             # 400 is untouched.
             try:
                 groups = [
-                    {"language": lang, "views": generate_links_for_term(term, lang, window)}
+                    {
+                        "language": lang,
+                        "views": generate_links_for_term(term, lang, window),
+                    }
                     for lang in langs
                 ]
             except ValueError as exc:
                 return templates.TemplateResponse(
-                    request, "error.html", _context(request, message=str(exc)), status_code=400
+                    request,
+                    "error.html",
+                    _context(request, message=str(exc)),
+                    status_code=400,
                 )
             resolved = resolve_keyword(term)
             return templates.TemplateResponse(
@@ -1381,7 +1710,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             ]
         except (KeyError, ValueError) as exc:
             return templates.TemplateResponse(
-                request, "error.html", _context(request, message=str(exc)), status_code=400
+                request,
+                "error.html",
+                _context(request, message=str(exc)),
+                status_code=400,
             )
         return templates.TemplateResponse(
             request,
@@ -1422,7 +1754,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             kw = get_keyword(keyword_slug)
         except KeyError as exc:
             return templates.TemplateResponse(
-                request, "error.html", _context(request, message=str(exc)), status_code=400
+                request,
+                "error.html",
+                _context(request, message=str(exc)),
+                status_code=400,
             )
 
         if settings.offline and source == "api":
@@ -1472,7 +1807,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                     for lang in langs or [None]:
                         query = query_override or kw.link_query(lang)
                         if window and not query_override:
-                            from ..cli import _window_qualifier  # local helper, no side effects
+                            from ..cli import (
+                                _window_qualifier,
+                            )  # local helper, no side effects
 
                             qualifier = _window_qualifier(window)
                             if qualifier:
@@ -1481,10 +1818,14 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                             query = f"{query} in:readme"
                         if include_forks and "fork:" not in query:
                             query = f"{query} fork:true"
-                        result = client.search_repositories(query, sort=sort, order="desc", per_page=min(limit, 100))
+                        result = client.search_repositories(
+                            query, sort=sort, order="desc", per_page=min(limit, 100)
+                        )
                         total += result.total_count
                         if len(langs) > 1:
-                            language_counts.append({"language": lang, "count": result.total_count})
+                            language_counts.append(
+                                {"language": lang, "count": result.total_count}
+                            )
                         for repo in result.items:
                             seen.setdefault(repo.id, repo)
                     repos = _sort_repos(list(seen.values()), sort)[:limit]
@@ -1558,9 +1899,15 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         for option in ("stars", "forks", "updated"):
             sort_urls[option] = f"/search?{_qs({**filter_params, 'sort': option})}"
         # Only params the export implements, so CSV/JSON cannot drop a filter.
-        export_params = {k: v for k, v in filter_params.items() if k not in {"window", "source"}}
-        export_url = f"/export.csv?{_qs({**export_params, 'sort': sort, 'limit': limit})}"
-        export_json_url = f"/export.json?{_qs({**export_params, 'sort': sort, 'limit': limit})}"
+        export_params = {
+            k: v for k, v in filter_params.items() if k not in {"window", "source"}
+        }
+        export_url = (
+            f"/export.csv?{_qs({**export_params, 'sort': sort, 'limit': limit})}"
+        )
+        export_json_url = (
+            f"/export.json?{_qs({**export_params, 'sort': sort, 'limit': limit})}"
+        )
         return templates.TemplateResponse(
             request,
             "search.html",
@@ -1594,88 +1941,33 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
 
     @app.get("/trends", response_class=HTMLResponse)
     def trends_page(request: Request) -> HTMLResponse:
-        from ..trends import SORTS, get_trending
+        from ..trends import get_trending
 
-        window_key = request.query_params.get("window", "7d")
-        if window_key not in WINDOW_DAYS:
-            # Silently coercing an unknown window (e.g. "60d") to 7 days would
-            # rank repos by a window the form does not show, so refuse instead.
-            return templates.TemplateResponse(
-                request,
-                "error.html",
-                _context(
-                    request,
-                    message=(
-                        f"Unknown trend window: {window_key!r}. "
-                        f"Valid windows: {', '.join(WINDOW_DAYS)}."
-                    ),
-                ),
-                status_code=400,
-            )
-        window = WINDOW_DAYS[window_key]
-        sort = request.query_params.get("sort", "most_gained")
-        if sort not in SORTS:
-            # The same rule for the ranking itself: a sort the select does not
-            # offer would be answered as "most gained" while the URL claimed
-            # otherwise, so list the valid values instead.
-            return _invalid_choice(
-                request, kind="trend", param="sort", unknown=[sort], valid=SORTS
-            )
-        language = request.query_params.get("language") or None
-        min_stars = _int_param(request, "min_stars", 50, 0)
-        max_stars = _optional_int_param(request, "max_stars")
-        license_name = request.query_params.get("license") or None
-        keyword = request.query_params.get("keyword") or None
-        if keyword is not None:
-            # The keyword filter narrows ``repo_keywords`` by its stored label
-            # (a crawl slug), so a typo — or a display name the select never
-            # emits — silently ranks an empty board. ``/search`` already refuses
-            # an unknown keyword with the valid list; this filter must answer
-            # the same way instead of rendering nothing.
-            try:
-                keyword = get_keyword(keyword).slug
-            except KeyError:
-                return _invalid_choice(
-                    request,
-                    kind="trend",
-                    param="keyword",
-                    unknown=[request.query_params.get("keyword") or ""],
-                    valid=KEYWORD_BY_SLUG,
-                )
-        include_archived = request.query_params.get("archived") == "1"
-        include_forks = request.query_params.get("forks") == "1"
-        # Growth per day/week/month are fixed reference windows, so they mean
-        # the same thing whatever window the user ranked by.
-        rates = request.query_params.get("rates") == "1"
-        max_fork_ratio = _ratio_param(request)
-        active_within = _optional_int_param(request, "active_within")
-        min_gain = _optional_int_param(request, "min_gain")
-        limit = _int_param(request, "limit", 100, 1, 500)
-        # Opt-in, exactly like the rate columns: an incomplete window still
-        # shows its observed gain, it just is not a full window's worth.
-        complete_only = request.query_params.get("complete") == "1"
+        # One parse shared with /feeds/trends.xml, so the feed and the page can
+        # never disagree about what a filter value means — or about refusing an
+        # unknown one instead of silently coercing it.
+        try:
+            filters = parse_trend_filters(request)
+        except InvalidTrendParam as exc:
+            return _trend_param_error(request, str(exc))
+        window_key = filters.window_key
+        window = filters.window
+        sort = filters.sort
+        language = filters.language
+        min_stars = filters.min_stars
+        max_stars = filters.max_stars
+        license_name = filters.license_name
+        keyword = filters.keyword
+        include_archived = filters.include_archived
+        include_forks = filters.include_forks
+        rates = filters.rates
+        max_fork_ratio = filters.max_fork_ratio
+        active_within = filters.active_within
+        min_gain = filters.min_gain
+        limit = filters.limit
+        complete_only = filters.complete_only
         error = None
         rows: list[TrendRow] = []
-        try:
-            rows = get_trending(
-                database,
-                window=window,
-                sort=sort,
-                language=language,
-                min_stars=min_stars,
-                license=license_name,
-                include_archived=include_archived,
-                include_forks=include_forks,
-                max_fork_ratio=max_fork_ratio,
-                active_within_days=active_within,
-                keyword=keyword,
-                min_gain=min_gain if min_gain is not None else 0,
-                limit=limit,
-                complete_only=complete_only,
-                max_stars=max_stars,
-            )
-        except ValueError as exc:
-            error = str(exc)
         params: dict[str, Any] = {
             "window": window_key,
             "sort": sort,
@@ -1715,6 +2007,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_csv = f"/export.csv?trends=1&{qs}"
         export_md = f"/export.md?trends=1&{qs}"
         export_json = f"/export.json?trends=1&{qs}"
+        # The feed echoes the same filters; its URL vocabulary is owned by
+        # TrendFilters, so the CLI's --feed-url prints exactly this link.
+        feed_url = filters.feed_url()
         # Quick picks are plain links over the same filters, so they cost no
         # extra ranking work and no extra export logic. A preset is "active"
         # when the current selection is exactly what it sets.
@@ -1746,37 +2041,92 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             }
             for key, label in WINDOW_SHORTCUTS
         ]
-        return templates.TemplateResponse(
-            request,
-            "trends.html",
-            _context(
+
+        # Phase 22: the ranking is the expensive part, so only it (plus the
+        # template render that shows it) sits inside the read-through cache.
+        # The cheap parsing and link building above ran once and is closed
+        # over. An engine refusal renders a 200 page with the error shown and
+        # is cached only briefly (the view's short max-age), never served as
+        # new math after a version bump.
+        def render() -> Response:
+            nonlocal error, rows
+            try:
+                rows = get_trending(database, **filters.query_kwargs())
+            except ValueError as exc:
+                error = str(exc)
+            return templates.TemplateResponse(
                 request,
-                nav="trends",
-                rows=rows,
-                window=window,
-                window_key=window_key,
-                sort=sort,
-                rates=rates,
-                complete_only=complete_only,
-                presets=presets,
-                window_links=window_links,
-                language=language,
-                min_stars=min_stars,
-                max_stars=max_stars,
-                license_name=license_name,
-                include_archived=include_archived,
-                include_forks=include_forks,
-                max_fork_ratio=max_fork_ratio,
-                active_within=active_within,
-                keyword=keyword,
-                min_gain=min_gain if min_gain is not None else 0,
-                limit=limit,
-                error=error,
-                export_csv=export_csv,
-                export_md=export_md,
-                export_json=export_json,
-            ),
+                "trends.html",
+                _context(
+                    request,
+                    nav="trends",
+                    rows=rows,
+                    window=window,
+                    window_key=window_key,
+                    sort=sort,
+                    rates=rates,
+                    complete_only=complete_only,
+                    presets=presets,
+                    window_links=window_links,
+                    language=language,
+                    min_stars=min_stars,
+                    max_stars=max_stars,
+                    license_name=license_name,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                    max_fork_ratio=max_fork_ratio,
+                    active_within=active_within,
+                    keyword=keyword,
+                    min_gain=min_gain if min_gain is not None else 0,
+                    limit=limit,
+                    error=error,
+                    export_csv=export_csv,
+                    export_md=export_md,
+                    export_json=export_json,
+                    feed_url=feed_url,
+                ),
+            )
+
+        return _cached_view(request, VIEW_TRENDS, render)
+
+    @app.get("/feeds/trends.xml", response_class=Response)
+    def trends_feed(request: Request) -> Response:
+        """Atom feed over the same trend rows the /trends page renders.
+
+        Same parse (so unknown enum params are refused exactly as the page
+        refuses them, never coerced), same ``get_trending`` call (so the feed
+        can never rank differently than the page), one extra out-param for the
+        snapshot days the ``updated`` timestamps need. Reads only the local
+        index, so it serves offline exactly like the page does.
+        """
+        from ..feeds import trends_feed_xml
+        from ..trends import get_trending
+
+        try:
+            filters = parse_trend_filters(request)
+        except InvalidTrendParam as exc:
+            return _trend_param_error(request, str(exc))
+        # Filled from the one bulk read the ranking already makes — the
+        # ``daily_by_id`` precedent — so per-repo observation days cost no
+        # second query.
+        latest_snapshot_by_id: dict[int, date] = {}
+        try:
+            rows = get_trending(
+                database,
+                **filters.query_kwargs(),
+                latest_snapshot_by_id=latest_snapshot_by_id,
+            )
+        except ValueError as exc:
+            # The page surfaces an engine refusal the same way, so the feed
+            # never quietly renders an empty ranking the page would refuse.
+            return _trend_param_error(request, str(exc))
+        xml = trends_feed_xml(
+            rows,
+            filters=filters,
+            self_url=filters.feed_url(),
+            latest_snapshot_by_id=latest_snapshot_by_id,
         )
+        return Response(content=xml, media_type="application/atom+xml")
 
     @app.get("/leaderboards", response_class=HTMLResponse)
     def leaderboards_page(request: Request) -> HTMLResponse:
@@ -1815,23 +2165,6 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         max_fork_ratio = _ratio_param(request)
         active_within = _optional_int_param(request, "active_within")
         min_gain = _optional_int_param(request, "min_gain")
-        # Keyword is the grouping dimension when categories=keywords, so it is
-        # not also a filter here: using it for both would double-narrow.
-        sections = _leaderboard_sections(
-            database,
-            period_keys=period_keys,
-            category_keys=category_keys,
-            top=top,
-            filters={
-                "min_stars": min_stars,
-                "license": license_name,
-                "include_archived": include_archived,
-                "include_forks": include_forks,
-                "max_fork_ratio": max_fork_ratio,
-                "active_within_days": active_within,
-                "min_gain": min_gain if min_gain is not None else 0,
-            },
-        )
         params: dict[str, Any] = {
             "periods": period_keys,
             "categories": category_keys,
@@ -1851,33 +2184,56 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_csv = f"/export.csv?leaderboards=1&{qs}"
         export_md = f"/export.md?leaderboards=1&{qs}"
         export_json = f"/export.json?leaderboards=1&{qs}"
-        boards = sum(len(section["boards"]) for section in sections)
-        return templates.TemplateResponse(
-            request,
-            "leaderboards.html",
-            _context(
-                request,
-                nav="leaderboards",
-                sections=sections,
-                boards=boards,
+
+        # Phase 22: the boards are one `_trend_pool` read per period/category,
+        # so the sections (not the cheap link math above) sit in the cache.
+        def render() -> Response:
+            # Keyword is the grouping dimension when categories=keywords, so it
+            # is not also a filter here: using it for both would double-narrow.
+            sections = _leaderboard_sections(
+                database,
                 period_keys=period_keys,
                 category_keys=category_keys,
-                period_options=WINDOWS,
-                category_options=LEADERBOARD_CATEGORY_KEYS,
                 top=top,
-                top_options=LEADERBOARD_TOP_OPTIONS,
-                min_stars=min_stars,
-                license_name=license_name,
-                include_archived=include_archived,
-                include_forks=include_forks,
-                max_fork_ratio=max_fork_ratio,
-                active_within=active_within,
-                min_gain=min_gain,
-                export_csv=export_csv,
-                export_md=export_md,
-                export_json=export_json,
-            ),
-        )
+                filters={
+                    "min_stars": min_stars,
+                    "license": license_name,
+                    "include_archived": include_archived,
+                    "include_forks": include_forks,
+                    "max_fork_ratio": max_fork_ratio,
+                    "active_within_days": active_within,
+                    "min_gain": min_gain if min_gain is not None else 0,
+                },
+            )
+            boards = sum(len(section["boards"]) for section in sections)
+            return templates.TemplateResponse(
+                request,
+                "leaderboards.html",
+                _context(
+                    request,
+                    nav="leaderboards",
+                    sections=sections,
+                    boards=boards,
+                    period_keys=period_keys,
+                    category_keys=category_keys,
+                    period_options=WINDOWS,
+                    category_options=LEADERBOARD_CATEGORY_KEYS,
+                    top=top,
+                    top_options=LEADERBOARD_TOP_OPTIONS,
+                    min_stars=min_stars,
+                    license_name=license_name,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                    max_fork_ratio=max_fork_ratio,
+                    active_within=active_within,
+                    min_gain=min_gain,
+                    export_csv=export_csv,
+                    export_md=export_md,
+                    export_json=export_json,
+                ),
+            )
+
+        return _cached_view(request, VIEW_LEADERBOARDS, render)
 
     @app.get("/keywords", response_class=HTMLResponse)
     def keywords_page(request: Request) -> HTMLResponse:
@@ -1908,12 +2264,6 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             )
         top = _int_param(request, "top", 12, 1, 50)
         filters = _keyword_filters(request)
-        rows = keyword_rankings(
-            database,
-            periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
-            top=top,
-            **filters,
-        )
         term = request.query_params.get("q", "").strip()
         window = request.query_params.get("window", "30d")
         params: dict[str, Any] = {
@@ -1926,10 +2276,14 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             "archived": "1" if filters["include_archived"] else "",
             "forks": "1" if filters["include_forks"] else "",
             "max_fork_ratio": (
-                filters["max_fork_ratio"] if filters["max_fork_ratio"] is not None else ""
+                filters["max_fork_ratio"]
+                if filters["max_fork_ratio"] is not None
+                else ""
             ),
             "active_within": (
-                filters["active_within_days"] if filters["active_within_days"] is not None else ""
+                filters["active_within_days"]
+                if filters["active_within_days"] is not None
+                else ""
             ),
             # Opt-in, exactly like /leaderboards: an unset min_gain is the
             # engine's own default, so carrying one would advertise a filter
@@ -1940,40 +2294,193 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_csv = f"/export.csv?view=keywords&{qs}"
         export_md = f"/export.md?view=keywords&{qs}"
         export_json = f"/export.json?view=keywords&{qs}"
+
+        # Phase 22: the keyword rankings reuse the boards' cost rule (one pool
+        # read plus one membership read), so the ranking call sits in the
+        # cache; the typed-term bar and link math above are cheap.
+        def render() -> Response:
+            rows = keyword_rankings(
+                database,
+                periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
+                top=top,
+                **filters,
+            )
+            return templates.TemplateResponse(
+                request,
+                "keywords.html",
+                _context(
+                    request,
+                    nav="keywords",
+                    sections=_keyword_sections(rows, period_keys),
+                    rows=rows,
+                    term=term,
+                    # A typed term that resolves to a predefined keyword keeps its
+                    # topic-tested queries; anything else is the raw text, which is
+                    # what the link-out views will search for.
+                    typed_keyword=resolve_keyword(term) if term else None,
+                    # The search bar's own language pick, kept so the select shows
+                    # what was submitted even though the ranking ignores it.
+                    bar_langs=_langs(request),
+                    window=window,
+                    period_keys=period_keys,
+                    top=top,
+                    # The star floor rides along for the empty state's backfill
+                    # command; the other filters travel in the export URLs above.
+                    min_stars=filters["min_stars"],
+                    indexed_counts=database.keyword_counts(),
+                    # The unfiltered index size, so the empty state can tell "nothing
+                    # crawled" from "nothing crawled under a keyword" from "nothing
+                    # passed your filters" — three different truths, and only the
+                    # first is a crawl problem. /leaderboards and both CLI commands
+                    # learned this in F2/F4/F5; this page starts with it.
+                    indexed_repos=database.count_repos(),
+                    export_csv=export_csv,
+                    export_md=export_md,
+                    export_json=export_json,
+                ),
+            )
+
+        return _cached_view(request, VIEW_KEYWORDS, render)
+
+    # ------------------------------------------------------------- watchlist
+    # Phase 19. The watch surfaces write one row each and bounce back where
+    # the user came from; the digest page and its exports call the same
+    # ``watchlist_digest`` the CLI calls, so the numbers cannot disagree.
+
+    @app.post("/watch")
+    def watch_repo(
+        repo: str = Form(...), back: str = Form("/watchlist")
+    ) -> RedirectResponse:
+        """Watch a repo by full name, keeping whatever back-link was posted.
+
+        An unknown name is surfaced, not swallowed: the CLI prints "not in the
+        local index", so the UI redirects back with a flag the watchlist page
+        shows as an error.
+        """
+        full_name = repo.strip().strip("/")
+        target = database.get_repo(full_name)
+        if target is None:
+            return RedirectResponse(
+                f"/watchlist?watch_error={quote(full_name)}", status_code=303
+            )
+        database.add_watch(target.id)
+        # Watched state is baked into every cached page's nav context, so the
+        # whole view cache is dropped (Phase 22 invalidation rule).
+        ViewCache(database).clear()
+        return RedirectResponse(_safe_back(back), status_code=303)
+
+    @app.post("/unwatch")
+    def unwatch_repo(
+        repo: str = Form(...), back: str = Form("/watchlist")
+    ) -> RedirectResponse:
+        full_name = repo.strip().strip("/")
+        target = database.get_repo(full_name)
+        if target is not None:
+            database.remove_watch(target.id)
+            ViewCache(database).clear()
+        return RedirectResponse(_safe_back(back), status_code=303)
+
+    def _watchlist_response(
+        request: Request,
+        *,
+        rows: list[dict] | None = None,
+        baseline: date | None = None,
+        digest_ran: str | None = None,
+        watch_error: str | None = None,
+    ) -> HTMLResponse:
+        """Render the watchlist page, shared by GET and the digest POST.
+
+        The digest table is the same ``watchlist_digest`` call the exports
+        and ``github-tool watch digest`` make, and the export links carry the
+        page's baseline override so the files cannot quietly report gains
+        from a different date than the table above them.
+        """
+        from ..trends import watchlist_digest
+
+        if rows is None:
+            rows = watchlist_digest(database, baseline=baseline)
+        state = database.watchlist_state()
+        params: dict[str, Any] = {"baseline": baseline.isoformat() if baseline else ""}
+        qs = _qs(params)
+        export_csv = f"/export.csv?view=watchlist&{qs}"
+        export_md = f"/export.md?view=watchlist&{qs}"
+        export_json = f"/export.json?view=watchlist&{qs}"
         return templates.TemplateResponse(
             request,
-            "keywords.html",
+            "watchlist.html",
             _context(
                 request,
-                nav="keywords",
-                sections=_keyword_sections(rows, period_keys),
+                nav="watchlist",
                 rows=rows,
-                term=term,
-                # A typed term that resolves to a predefined keyword keeps its
-                # topic-tested queries; anything else is the raw text, which is
-                # what the link-out views will search for.
-                typed_keyword=resolve_keyword(term) if term else None,
-                # The search bar's own language pick, kept so the select shows
-                # what was submitted even though the ranking ignores it.
-                bar_langs=_langs(request),
-                window=window,
-                period_keys=period_keys,
-                top=top,
-                # The star floor rides along for the empty state's backfill
-                # command; the other filters travel in the export URLs above.
-                min_stars=filters["min_stars"],
-                indexed_counts=database.keyword_counts(),
-                # The unfiltered index size, so the empty state can tell "nothing
-                # crawled" from "nothing crawled under a keyword" from "nothing
-                # passed your filters" — three different truths, and only the
-                # first is a crawl problem. /leaderboards and both CLI commands
-                # learned this in F2/F4/F5; this page starts with it.
-                indexed_repos=database.count_repos(),
+                baseline=state["baseline"],
+                last_digest=state["last_digest"],
+                override_baseline=baseline.isoformat() if baseline else "",
+                digest_ran=digest_ran,
+                watch_error=watch_error,
                 export_csv=export_csv,
                 export_md=export_md,
                 export_json=export_json,
             ),
         )
+
+    @app.get("/watchlist", response_class=HTMLResponse)
+    def watchlist_page(request: Request) -> HTMLResponse:
+        """Watched repos with per-window gains plus the digest state."""
+        baseline_text = (request.query_params.get("baseline") or "").strip()
+        baseline: date | None = None
+        if baseline_text:
+            try:
+                baseline = date.fromisoformat(baseline_text)
+            except ValueError:
+                return _invalid_choice(
+                    request,
+                    kind="view",
+                    param="baseline",
+                    unknown=[baseline_text],
+                    valid=["YYYY-MM-DD"],
+                )
+        return _watchlist_response(
+            request,
+            baseline=baseline,
+            watch_error=request.query_params.get("watch_error") or None,
+        )
+
+    @app.post("/watchlist/digest")
+    def run_watchlist_digest(request: Request) -> HTMLResponse:
+        """Run a digest now: show the gains since the baseline, then re-baseline.
+
+        "Run digest now" is the button form of ``github-tool watch digest``:
+        the gains it shows next are the ones since this run, which is what
+        makes consecutive digests report only new gains. The computed rows are
+        rendered before the re-baseline, exactly like the CLI prints them
+        before it records one — redirecting after the reset would show an
+        all-zeros table and hide the gains just measured.
+        """
+        from ..trends import watchlist_digest
+
+        prior = database.watchlist_state()["baseline"]
+        rows = watchlist_digest(database)
+        ran_at = utc_now()
+        database.set_watchlist_state(baseline=utc_today(), last_digest=ran_at)
+        # The rows are rendered, not recomputed: the baseline just moved to
+        # today, so recomputing would show the all-zeros table of a digest
+        # that already ran.
+        # The export links must report the same window the table above them
+        # does — the pre-reset baseline — even though the stored one has just
+        # moved to today.
+        return _watchlist_response(
+            request,
+            rows=rows,
+            baseline=date.fromisoformat(prior) if prior else None,
+            digest_ran=ran_at,
+        )
+
+    @app.post("/watchlist/reset")
+    def reset_watchlist_digest() -> RedirectResponse:
+        """Re-baseline: forget the stored baseline so the next digest reports
+        the ordinary full 1/7/30-day windows again."""
+        database.set_watchlist_state(baseline=None, last_digest=None)
+        return RedirectResponse("/watchlist", status_code=303)
 
     # ------------------------------------------------------------------ views
     # Phase 14. Every /views/* page is one ranking shape over the same engine
@@ -2007,20 +2514,6 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         max_fork_ratio = _ratio_param(request)
         active_within = _optional_int_param(request, "active_within")
         min_gain = _optional_int_param(request, "min_gain")
-        matrix = language_matrix(
-            database,
-            periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
-            top=top,
-            min_stars=min_stars,
-            license=license_name,
-            include_archived=include_archived,
-            include_forks=include_forks,
-            max_fork_ratio=max_fork_ratio,
-            active_within_days=active_within,
-            # Forwarded, not re-filtered: the engine owns the floor so the page,
-            # the export, and the CLI drop the same rows in the same place.
-            min_gain=min_gain if min_gain is not None else 0,
-        )
         params: dict[str, Any] = {
             "periods": period_keys,
             "top": top,
@@ -2039,33 +2532,58 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_md = f"/export.md?view=languages&{qs}"
         export_json = f"/export.json?view=languages&{qs}"
         periods = [
-            {"key": key, "label": WINDOW_LABELS[key], "days": LEADERBOARD_PERIOD_KEYS[key]}
+            {
+                "key": key,
+                "label": WINDOW_LABELS[key],
+                "days": LEADERBOARD_PERIOD_KEYS[key],
+            }
             for key in period_keys
         ]
-        return templates.TemplateResponse(
-            request,
-            "languages.html",
-            _context(
-                request,
-                nav="views",
-                view="languages",
-                matrix=_language_matrix_display(matrix, periods, top),
-                periods=periods,
-                period_keys=period_keys,
+
+        # Phase 22: the language percentiles are the expensive read, so the
+        # matrix computation sits in the cache; the link math above is cheap.
+        def render() -> Response:
+            matrix = language_matrix(
+                database,
+                periods=[LEADERBOARD_PERIOD_KEYS[key] for key in period_keys],
                 top=top,
-                top_options=VIEW_TOP_OPTIONS,
                 min_stars=min_stars,
-                license_name=license_name,
+                license=license_name,
                 include_archived=include_archived,
                 include_forks=include_forks,
                 max_fork_ratio=max_fork_ratio,
-                active_within=active_within,
-                min_gain=min_gain,
-                export_csv=export_csv,
-                export_md=export_md,
-                export_json=export_json,
-            ),
-        )
+                active_within_days=active_within,
+                # Forwarded, not re-filtered: the engine owns the floor so the
+                # page, the export, and the CLI drop the same rows in the same
+                # place.
+                min_gain=min_gain if min_gain is not None else 0,
+            )
+            return templates.TemplateResponse(
+                request,
+                "languages.html",
+                _context(
+                    request,
+                    nav="views",
+                    view="languages",
+                    matrix=_language_matrix_display(matrix, periods, top),
+                    periods=periods,
+                    period_keys=period_keys,
+                    top=top,
+                    top_options=VIEW_TOP_OPTIONS,
+                    min_stars=min_stars,
+                    license_name=license_name,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                    max_fork_ratio=max_fork_ratio,
+                    active_within=active_within,
+                    min_gain=min_gain,
+                    export_csv=export_csv,
+                    export_md=export_md,
+                    export_json=export_json,
+                ),
+            )
+
+        return _cached_view(request, VIEW_VIEWS, render)
 
     @app.get("/views/compare", response_class=HTMLResponse)
     def compare_view(request: Request) -> HTMLResponse:
@@ -2090,32 +2608,6 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         max_stars = _optional_int_param(request, "max_stars")
         max_fork_ratio = _ratio_param(request)
         active_within = _optional_int_param(request, "active_within")
-        raw = compare_window(
-            database,
-            window=window,
-            top=top,
-            min_stars=min_stars,
-            license=license_name,
-            keyword=keyword,
-            include_archived=include_archived,
-            include_forks=include_forks,
-            max_stars=max_stars,
-            max_fork_ratio=max_fork_ratio,
-            active_within_days=active_within,
-        )
-        sides: dict[str, Any] = {
-            side: [
-                {
-                    "rank": rank,
-                    "repo": row.repo,
-                    "gain": row.gain(window),
-                    "complete": window_is_complete(row, window),
-                    "relative": row.relative_growth_for(window),
-                }
-                for rank, row in enumerate(rows, start=1)
-            ]
-            for side, rows in raw.items()
-        }
         params: dict[str, Any] = {
             "window": window_key,
             "top": top,
@@ -2132,31 +2624,63 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_csv = f"/export.csv?view=compare&{qs}"
         export_md = f"/export.md?view=compare&{qs}"
         export_json = f"/export.json?view=compare&{qs}"
-        return templates.TemplateResponse(
-            request,
-            "compare.html",
-            _context(
-                request,
-                nav="views",
-                view="compare",
-                sides=sides,
+
+        # Phase 22: the two window rankings are the expensive read, so the
+        # compare computation sits in the cache.
+        def render() -> Response:
+            raw = compare_window(
+                database,
                 window=window,
-                window_key=window_key,
                 top=top,
-                top_options=VIEW_COMPARE_TOP_OPTIONS,
                 min_stars=min_stars,
-                license_name=license_name,
+                license=license_name,
                 keyword=keyword,
                 include_archived=include_archived,
                 include_forks=include_forks,
                 max_stars=max_stars,
                 max_fork_ratio=max_fork_ratio,
-                active_within=active_within,
-                export_csv=export_csv,
-                export_md=export_md,
-                export_json=export_json,
-            ),
-        )
+                active_within_days=active_within,
+            )
+            sides: dict[str, Any] = {
+                side: [
+                    {
+                        "rank": rank,
+                        "repo": row.repo,
+                        "gain": row.gain(window),
+                        "complete": window_is_complete(row, window),
+                        "relative": row.relative_growth_for(window),
+                    }
+                    for rank, row in enumerate(rows, start=1)
+                ]
+                for side, rows in raw.items()
+            }
+            return templates.TemplateResponse(
+                request,
+                "compare.html",
+                _context(
+                    request,
+                    nav="views",
+                    view="compare",
+                    sides=sides,
+                    window=window,
+                    window_key=window_key,
+                    top=top,
+                    top_options=VIEW_COMPARE_TOP_OPTIONS,
+                    min_stars=min_stars,
+                    license_name=license_name,
+                    keyword=keyword,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                    max_stars=max_stars,
+                    max_fork_ratio=max_fork_ratio,
+                    active_within=active_within,
+                    export_csv=export_csv,
+                    export_md=export_md,
+                    export_json=export_json,
+                ),
+            )
+
+        return _cached_view(request, VIEW_VIEWS, render)
 
     @app.get("/views/new", response_class=HTMLResponse)
     def new_repos_view(request: Request) -> HTMLResponse:
@@ -2178,16 +2702,6 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         license_name = request.query_params.get("license") or None
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
-        repos = new_repos(
-            database,
-            window=window,
-            limit=limit,
-            min_stars=min_stars,
-            language=language,
-            license=license_name,
-            include_archived=include_archived,
-            include_forks=include_forks,
-        )
         params: dict[str, Any] = {
             "window": window_key,
             "limit": limit,
@@ -2201,28 +2715,44 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         export_csv = f"/export.csv?view=new&{qs}"
         export_md = f"/export.md?view=new&{qs}"
         export_json = f"/export.json?view=new&{qs}"
-        return templates.TemplateResponse(
-            request,
-            "new_repos.html",
-            _context(
-                request,
-                nav="views",
-                view="new",
-                repos=repos,
+
+        # Phase 22: the new-repo scan is the expensive read, so it sits in the
+        # cache.
+        def render() -> Response:
+            repos = new_repos(
+                database,
                 window=window,
-                window_key=window_key,
                 limit=limit,
-                limit_options=VIEW_NEW_LIMIT_OPTIONS,
                 min_stars=min_stars,
                 language=language,
-                license_name=license_name,
+                license=license_name,
                 include_archived=include_archived,
                 include_forks=include_forks,
-                export_csv=export_csv,
-                export_md=export_md,
-                export_json=export_json,
-            ),
-        )
+            )
+            return templates.TemplateResponse(
+                request,
+                "new_repos.html",
+                _context(
+                    request,
+                    nav="views",
+                    view="new",
+                    repos=repos,
+                    window=window,
+                    window_key=window_key,
+                    limit=limit,
+                    limit_options=VIEW_NEW_LIMIT_OPTIONS,
+                    min_stars=min_stars,
+                    language=language,
+                    license_name=license_name,
+                    include_archived=include_archived,
+                    include_forks=include_forks,
+                    export_csv=export_csv,
+                    export_md=export_md,
+                    export_json=export_json,
+                ),
+            )
+
+        return _cached_view(request, VIEW_VIEWS, render)
 
     @app.get("/repo/{owner}/{name}", response_class=HTMLResponse)
     def repo_page(request: Request, owner: str, name: str) -> HTMLResponse:
@@ -2242,7 +2772,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             return templates.TemplateResponse(
                 request,
                 "error.html",
-                _context(request, message=f"{full_name} is not in the local index. Crawl it or search online."),
+                _context(
+                    request,
+                    message=f"{full_name} is not in the local index. Crawl it or search online.",
+                ),
                 status_code=404,
             )
 
@@ -2256,7 +2789,10 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                         import hashlib
 
                         database.update_readme(
-                            repo.id, result.text, result.etag, hashlib.sha256(result.text.encode()).hexdigest()
+                            repo.id,
+                            result.text,
+                            result.etag,
+                            hashlib.sha256(result.text.encode()).hexdigest(),
                         )
                         repo = database.get_repo(repo.id) or repo
             except (GitHubError, OfflineError) as exc:
@@ -2273,13 +2809,20 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         hardware = database.get_hw_requirements(repo.id)
         manifest = database.get_manifest_hints(repo.id)
         hardware_primary = [
-            h for h in hardware if h.get("gpu") is not None or any(h.get(k) is not None for k in ("vram_gb", "ram_gb", "disk_gb"))
+            h
+            for h in hardware
+            if h.get("gpu") is not None
+            or any(h.get(k) is not None for k in ("vram_gb", "ram_gb", "disk_gb"))
         ]
         hardware_other = [h for h in hardware if h not in hardware_primary]
 
         from ..trends import star_series
 
-        series = star_series(database, repo.id, days=90) if database.snapshot_count(repo.id) or database.get_star_days(repo.id) else []
+        series = (
+            star_series(database, repo.id, days=90)
+            if database.snapshot_count(repo.id) or database.get_star_days(repo.id)
+            else []
+        )
         return templates.TemplateResponse(
             request,
             "repo.html",
@@ -2340,7 +2883,12 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         return templates.TemplateResponse(
             request,
             "saved.html",
-            _context(request, nav="saved", saved_links=saved_links, history_links=history_links),
+            _context(
+                request,
+                nav="saved",
+                saved_links=saved_links,
+                history_links=history_links,
+            ),
         )
 
     @app.post("/saved")
@@ -2360,7 +2908,12 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         readme_q: str = Form(""),
         limit: int = Form(50),
     ) -> RedirectResponse:
-        params: dict[str, Any] = {"keyword": keyword, "window": window, "source": source, "sort": sort}
+        params: dict[str, Any] = {
+            "keyword": keyword,
+            "window": window,
+            "source": source,
+            "sort": sort,
+        }
         if language:
             params["language"] = [line for line in language.split(",") if line]
         if q:
@@ -2380,16 +2933,19 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             if readme_q.strip():
                 params["readme_q"] = readme_q.strip()
         database.save_search(name.strip() or "unnamed", params)
+        ViewCache(database).clear()
         return RedirectResponse("/saved", status_code=303)
 
     @app.post("/saved/delete")
     def delete_saved(name: str = Form(...)) -> RedirectResponse:
         database.delete_saved_search(name)
+        ViewCache(database).clear()
         return RedirectResponse("/saved", status_code=303)
 
     @app.post("/saved/history/clear")
     def clear_history() -> RedirectResponse:
         database.clear_search_history()
+        ViewCache(database).clear()
         return RedirectResponse("/saved", status_code=303)
 
     @app.get("/crawl", response_class=HTMLResponse)
@@ -2476,7 +3032,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             )
         params = crawl_request.as_dict()
         with app.state.crawl_lock:
-            job = database.claim_crawl_job(uuid.uuid4().hex, crawl_request.profile, params)
+            job = database.claim_crawl_job(
+                uuid.uuid4().hex, crawl_request.profile, params
+            )
         if job is None:
             return templates.TemplateResponse(
                 request,
@@ -2518,10 +3076,14 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             }
         )
 
-    def _export_rows(request: Request) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
+    def _export_rows(
+        request: Request,
+    ) -> tuple[list[dict[str, Any]], str, tuple[str, ...]]:
         include_archived = request.query_params.get("archived") == "1"
         include_forks = request.query_params.get("forks") == "1"
-        license_name = (request.query_params.get("license") or "").strip().lower() or None
+        license_name = (
+            request.query_params.get("license") or ""
+        ).strip().lower() or None
         if request.query_params.get("trends") == "1":
             from ..trends import SORTS, get_trending
 
@@ -2582,7 +3144,11 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
                     "min_gain": _optional_int_param(request, "min_gain") or 0,
                 },
             )
-            return _leaderboard_export_rows(sections), "Leaderboards", LEADERBOARD_COLUMNS
+            return (
+                _leaderboard_export_rows(sections),
+                "Leaderboards",
+                LEADERBOARD_COLUMNS,
+            )
         if request.query_params.get("hf") == "1":
             return _export_hf_view(request, database)
         view = request.query_params.get("view") or ""
@@ -2601,6 +3167,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         if view == "keywords":
             rows, title = _export_keywords_view(request, database)
             return rows, title, KEYWORD_COLUMNS
+        if view == "watchlist":
+            rows, title = _export_watchlist_view(request, database)
+            return rows, title, WATCHLIST_COLUMNS
         langs = [lang for lang in request.query_params.getlist("language") if lang]
         row_limit = _int_param(request, "limit", 1000, 1, 5000)
         min_stars = _int_param(request, "min_stars", 0, 0)
@@ -2627,7 +3196,11 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             sort=request.query_params.get("sort") or "stars",
             keyword=keyword,
         )
-        return database.export_rows_by_ids([repo.id for repo in repos]), "Repository index", REPO_COLUMNS
+        return (
+            database.export_rows_by_ids([repo.id for repo in repos]),
+            "Repository index",
+            REPO_COLUMNS,
+        )
 
     # ------------------------------------------------------------------
     # Hugging Face: the same questions, asked of a different host. Likes,
@@ -2639,64 +3212,62 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         ("dataset", "Datasets"),
         ("space", "Spaces"),
     )
+
     @app.get("/hf", response_class=HTMLResponse)
     def hf_index(request: Request) -> HTMLResponse:
-        summary = hf_index_summary(database)
-        return templates.TemplateResponse(
-            request,
-            "hf.html",
-            _context(
+        # Phase 22: the summary counts the whole HF index, so it is read
+        # through the cache like the other hub pages.
+        def render() -> Response:
+            summary = hf_index_summary(database)
+            return templates.TemplateResponse(
                 request,
-                nav="hf",
-                summary=summary,
-                kind_tabs=HF_PAGE_KIND_TABS,
-                export_csv="/export.csv?hf=1&view=index",
-                export_md="/export.md?hf=1&view=index",
-                export_json="/export.json?hf=1&view=index",
-            ),
-        )
+                "hf.html",
+                _context(
+                    request,
+                    nav="hf",
+                    summary=summary,
+                    kind_tabs=HF_PAGE_KIND_TABS,
+                    export_csv="/export.csv?hf=1&view=index",
+                    export_md="/export.md?hf=1&view=index",
+                    export_json="/export.json?hf=1&view=index",
+                ),
+            )
+
+        return _cached_view(request, VIEW_HF, render)
 
     @app.get("/hf/trends", response_class=HTMLResponse)
     def hf_trends_page(request: Request) -> HTMLResponse:
         window_key = _view_window_key(request, "window", "7d")
         if window_key is None:
             return _invalid_choice(
-                request, kind="view", param="window",
-                unknown=[request.query_params.get("window", "")], valid=WINDOW_DAYS,
+                request,
+                kind="view",
+                param="window",
+                unknown=[request.query_params.get("window", "")],
+                valid=WINDOW_DAYS,
             )
         window = WINDOW_DAYS[window_key]
         kind = request.query_params.get("kind") or None
         counter = _hf_counter_param(request, kind=kind)
         if counter is None:
             return _invalid_choice(
-                request, kind="HF", param="counter",
+                request,
+                kind="HF",
+                param="counter",
                 unknown=[request.query_params.get("counter", "")],
                 valid=valid_counters(kind or "model"),
             )
         sort = request.query_params.get("sort") or "most_gained"
         if sort not in SORTS:
             return _invalid_choice(
-                request, kind="view", param="sort",
-                unknown=[sort], valid=SORTS,
+                request,
+                kind="view",
+                param="sort",
+                unknown=[sort],
+                valid=SORTS,
             )
         rates = request.query_params.get("rates") == "1"
         complete_only = request.query_params.get("complete") == "1"
-        rows = hf_trends(
-            database,
-            counter=counter,
-            kind=kind,
-            window=window,
-            sort=sort,
-            pipeline_tag=request.query_params.get("pipeline_tag") or None,
-            library_name=request.query_params.get("library") or None,
-            sdk=request.query_params.get("sdk") or None,
-            min_likes=_int_param(request, "min_likes", 0, 0),
-            keyword=request.query_params.get("keyword") or None,
-            min_gain=_optional_int_param(request, "min_gain") or 0,
-            complete_only=complete_only,
-            max_value=_optional_int_param(request, "max_value"),
-            limit=_int_param(request, "limit", 50, 1, 200),
-        )
         params: dict[str, Any] = {
             "window": window_key,
             "counter": counter,
@@ -2714,30 +3285,52 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             if request.query_params.get(flag) == "1":
                 params[flag] = "1"
         qs = _qs(params)
-        return templates.TemplateResponse(
-            request,
-            "hf_trends.html",
-            _context(
-                request,
-                nav="hf",
-                rows=rows,
-                window=window,
-                window_key=window_key,
+
+        # Phase 22: the window differences over hf_daily are the expensive
+        # read, so the hf_trends call sits in the cache.
+        def render() -> Response:
+            rows = hf_trends(
+                database,
                 counter=counter,
-                counter_labels=HF_COUNTER_LABELS,
-                valid_counters_for_kind=valid_counters(kind or "model"),
-                kind=kind or "",
+                kind=kind,
+                window=window,
                 sort=sort,
-                sorts=SORTS,
-                rates=rates,
+                pipeline_tag=request.query_params.get("pipeline_tag") or None,
+                library_name=request.query_params.get("library") or None,
+                sdk=request.query_params.get("sdk") or None,
+                min_likes=_int_param(request, "min_likes", 0, 0),
+                keyword=request.query_params.get("keyword") or None,
+                min_gain=_optional_int_param(request, "min_gain") or 0,
                 complete_only=complete_only,
-                period_options=WINDOWS,
-                kind_options=HF_PAGE_KIND_TABS,
-                export_csv=f"/export.csv?hf=1&view=trends&{qs}",
-                export_md=f"/export.md?hf=1&view=trends&{qs}",
-                export_json=f"/export.json?hf=1&view=trends&{qs}",
-            ),
-        )
+                max_value=_optional_int_param(request, "max_value"),
+                limit=_int_param(request, "limit", 50, 1, 200),
+            )
+            return templates.TemplateResponse(
+                request,
+                "hf_trends.html",
+                _context(
+                    request,
+                    nav="hf",
+                    rows=rows,
+                    window=window,
+                    window_key=window_key,
+                    counter=counter,
+                    counter_labels=HF_COUNTER_LABELS,
+                    valid_counters_for_kind=valid_counters(kind or "model"),
+                    kind=kind or "",
+                    sort=sort,
+                    sorts=SORTS,
+                    rates=rates,
+                    complete_only=complete_only,
+                    period_options=WINDOWS,
+                    kind_options=HF_PAGE_KIND_TABS,
+                    export_csv=f"/export.csv?hf=1&view=trends&{qs}",
+                    export_md=f"/export.md?hf=1&view=trends&{qs}",
+                    export_json=f"/export.json?hf=1&view=trends&{qs}",
+                ),
+            )
+
+        return _cached_view(request, VIEW_HF, render)
 
     @app.get("/hf/boards", response_class=HTMLResponse)
     def hf_boards_page(request: Request) -> HTMLResponse:
@@ -2758,24 +3351,13 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         counter = _hf_counter_param(request, kind=kind)
         if counter is None:
             return _invalid_choice(
-                request, kind="HF", param="counter",
-                unknown=[request.query_params.get("counter", "")], valid=HF_COUNTERS,
+                request,
+                kind="HF",
+                param="counter",
+                unknown=[request.query_params.get("counter", "")],
+                valid=HF_COUNTERS,
             )
         top = _int_param(request, "top", 10, 1, 50)
-        boards = hf_boards(
-            database,
-            counter=counter,
-            periods=periods,
-            category=BOARD_CATEGORY_KEYS[category],
-            top=top,
-            kind=kind,
-            pipeline_tag=request.query_params.get("pipeline_tag") or None,
-            library_name=request.query_params.get("library") or None,
-            sdk=request.query_params.get("sdk") or None,
-            min_likes=_int_param(request, "min_likes", 0, 0),
-            keyword=request.query_params.get("keyword") or None,
-            min_gain=_optional_int_param(request, "min_gain") or 0,
-        )
         params: dict[str, Any] = {
             "periods": valid,
             "categories": category,
@@ -2787,28 +3369,48 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
             if request.query_params.get(name):
                 params[name] = request.query_params[name]
         qs = _qs(params)
-        return templates.TemplateResponse(
-            request,
-            "hf_boards.html",
-            _context(
-                request,
-                nav="hf",
-                boards=boards,
+
+        # Phase 22: the per-period board rankings are the expensive read, so
+        # the hf_boards call sits in the cache.
+        def render() -> Response:
+            boards = hf_boards(
+                database,
                 counter=counter,
-                counter_labels=HF_COUNTER_LABELS,
-                period_keys=valid,
-                period_days={key: LEADERBOARD_PERIOD_KEYS[key] for key in valid},
-                period_options=WINDOWS,
-                category_keys=[category],
-                category_options=HF_BOARD_CATEGORY_OPTIONS,
+                periods=periods,
+                category=BOARD_CATEGORY_KEYS[category],
                 top=top,
-                top_options=HF_BOARD_TOP_OPTIONS,
-                show_language=category == "kinds",
-                export_csv=f"/export.csv?hf=1&view=boards&{qs}",
-                export_md=f"/export.md?hf=1&view=boards&{qs}",
-                export_json=f"/export.json?hf=1&view=boards&{qs}",
-            ),
-        )
+                kind=kind,
+                pipeline_tag=request.query_params.get("pipeline_tag") or None,
+                library_name=request.query_params.get("library") or None,
+                sdk=request.query_params.get("sdk") or None,
+                min_likes=_int_param(request, "min_likes", 0, 0),
+                keyword=request.query_params.get("keyword") or None,
+                min_gain=_optional_int_param(request, "min_gain") or 0,
+            )
+            return templates.TemplateResponse(
+                request,
+                "hf_boards.html",
+                _context(
+                    request,
+                    nav="hf",
+                    boards=boards,
+                    counter=counter,
+                    counter_labels=HF_COUNTER_LABELS,
+                    period_keys=valid,
+                    period_days={key: LEADERBOARD_PERIOD_KEYS[key] for key in valid},
+                    period_options=WINDOWS,
+                    category_keys=[category],
+                    category_options=HF_BOARD_CATEGORY_OPTIONS,
+                    top=top,
+                    top_options=HF_BOARD_TOP_OPTIONS,
+                    show_language=category == "kinds",
+                    export_csv=f"/export.csv?hf=1&view=boards&{qs}",
+                    export_md=f"/export.md?hf=1&view=boards&{qs}",
+                    export_json=f"/export.json?hf=1&view=boards&{qs}",
+                ),
+            )
+
+        return _cached_view(request, VIEW_HF, render)
 
     @app.get("/hf/repo/{owner}/{name}", response_class=HTMLResponse)
     def hf_repo_page(request: Request, owner: str, name: str) -> HTMLResponse:
@@ -2816,8 +3418,11 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         repo = database.get_hf_repo(repo_id)
         if repo is None:
             return templates.TemplateResponse(
-                request, "error.html",
-                _context(request, message=f"No Hugging Face repo indexed as {repo_id!r}."),
+                request,
+                "error.html",
+                _context(
+                    request, message=f"No Hugging Face repo indexed as {repo_id!r}."
+                ),
                 status_code=404,
             )
         today = utc_today()
@@ -2862,29 +3467,58 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         )
 
     @app.get("/export.csv")
-    def export_csv(request: Request) -> PlainTextResponse:
-        rows, _, columns = _export_rows(request)
-        return PlainTextResponse(
-            to_csv(rows, columns=columns),
-            media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=github-tool.csv"},
+    def export_csv(request: Request) -> Response:
+        def render() -> Response:
+            rows, _, columns = _export_rows(request)
+            return PlainTextResponse(
+                to_csv(rows, columns=columns),
+                media_type="text/csv",
+                headers={"Content-Disposition": "attachment; filename=github-tool.csv"},
+            )
+
+        return _cached_view(
+            request,
+            VIEW_EXPORTS,
+            render,
+            cache_control=CACHE_CONTROL_EXPORTS,
+            cacheable=request.query_params.get("view") != "watchlist",
         )
 
     @app.get("/export.md")
-    def export_md(request: Request) -> PlainTextResponse:
-        rows, title, columns = _export_rows(request)
-        return PlainTextResponse(
-            to_markdown(rows, columns=columns, title=title),
-            media_type="text/markdown",
-            headers={"Content-Disposition": "attachment; filename=github-tool.md"},
+    def export_md(request: Request) -> Response:
+        def render() -> Response:
+            rows, title, columns = _export_rows(request)
+            return PlainTextResponse(
+                to_markdown(rows, columns=columns, title=title),
+                media_type="text/markdown",
+                headers={"Content-Disposition": "attachment; filename=github-tool.md"},
+            )
+
+        return _cached_view(
+            request,
+            VIEW_EXPORTS,
+            render,
+            cache_control=CACHE_CONTROL_EXPORTS,
+            cacheable=request.query_params.get("view") != "watchlist",
         )
 
     @app.get("/export.json")
-    def export_json(request: Request) -> JSONResponse:
-        rows, title, _columns = _export_rows(request)
-        return JSONResponse(
-            {"title": title, "rows": rows},
-            headers={"Content-Disposition": "attachment; filename=github-tool.json"},
+    def export_json(request: Request) -> Response:
+        def render() -> Response:
+            rows, title, _columns = _export_rows(request)
+            return JSONResponse(
+                {"title": title, "rows": rows},
+                headers={
+                    "Content-Disposition": "attachment; filename=github-tool.json"
+                },
+            )
+
+        return _cached_view(
+            request,
+            VIEW_EXPORTS,
+            render,
+            cache_control=CACHE_CONTROL_EXPORTS,
+            cacheable=request.query_params.get("view") != "watchlist",
         )
 
     @app.get("/health")
@@ -2905,7 +3539,9 @@ def create_app(settings: Settings | None = None, db: Database | None = None, cli
         )
 
     @app.exception_handler(InvalidExportParam)
-    def handle_invalid_export_param(request: Request, exc: InvalidExportParam) -> HTMLResponse:
+    def handle_invalid_export_param(
+        request: Request, exc: InvalidExportParam
+    ) -> HTMLResponse:
         return templates.TemplateResponse(
             request, "error.html", _context(request, message=str(exc)), status_code=400
         )

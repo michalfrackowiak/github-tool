@@ -203,7 +203,9 @@ class CrawlRequest:
         return cls(
             profile=raw.get("profile", "ai"),
             max_slices=int(raw.get("max_slices") or WEB_CRAWL_MAX_SLICES),
-            max_pages_per_slice=int(raw.get("max_pages_per_slice") or WEB_CRAWL_MAX_PAGES),
+            max_pages_per_slice=int(
+                raw.get("max_pages_per_slice") or WEB_CRAWL_MAX_PAGES
+            ),
             discovery=raw.get("discovery") or "rest",
             fetch_readmes=bool(raw.get("fetch_readmes")),
             in_readme=bool(raw.get("in_readme")),
@@ -222,7 +224,9 @@ class CrawlRequest:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
 
 
 def crawl_job_status(summary_status: str) -> tuple[str, str]:
@@ -235,7 +239,9 @@ def crawl_job_status(summary_status: str) -> tuple[str, str]:
     return mapping.get(summary_status, ("paused", "paused"))
 
 
-def resolve_job_run(database: Database, job: dict[str, Any] | None) -> dict[str, Any] | None:
+def resolve_job_run(
+    database: Database, job: dict[str, Any] | None
+) -> dict[str, Any] | None:
     """Resolve the run belonging to a web job, including while it is starting."""
     if not job:
         return None
@@ -266,7 +272,11 @@ def run_crawl_job(
     Every failure path — including setup — is persisted on the job row so the
     single-flight slot is never stranded.
     """
-    params = request if isinstance(request, CrawlRequest) else CrawlRequest.from_dict(request)
+    params = (
+        request
+        if isinstance(request, CrawlRequest)
+        else CrawlRequest.from_dict(request)
+    )
     # The steering travels with the job's stored params, so a resumed web crawl
     # keeps the qualifiers it was started with instead of re-planning unsteered.
     options = CrawlOptions.from_dict(params.as_dict())
@@ -329,6 +339,17 @@ def run_crawl_job(
             error=data.get("error"),
             finished_at=utc_now(),
         )
+        if job_status == "completed":
+            # Phase 22: a finished crawl must never leave the user waiting.
+            # Crawler.run() already cleared the view cache; the warmer here
+            # re-renders the hot set in a daemon thread inside the server
+            # process, so the next clicks are cache hits.
+            try:
+                from .viewcache import prewarm_in_background
+
+                prewarm_in_background(settings, database)
+            except Exception:  # noqa: BLE001 - a failed warm is logged, never raised
+                pass
     except Exception as exc:  # noqa: BLE001 - persisted so the UI can show it
         database.update_crawl_job(
             job_id,

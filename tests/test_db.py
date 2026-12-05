@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from github_tool.db import SCHEMA_VERSION
+from github_tool.db import Database, SCHEMA_VERSION
 from github_tool.models import Repo, StarDay
 
 
@@ -31,7 +31,9 @@ def test_initialize_is_idempotent_and_sets_version(db):
     db.initialize()
     db.initialize()
     with db.connect() as conn:
-        row = conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()
+        row = conn.execute(
+            "SELECT value FROM schema_meta WHERE key='version'"
+        ).fetchone()
     assert row is not None
     assert int(row["value"]) == SCHEMA_VERSION
 
@@ -46,7 +48,9 @@ def test_upsert_dedupes_by_numeric_id(db):
 
 
 def test_upsert_rename_preserves_readme(db):
-    db.upsert_repo(_repo(1, name="old/name", readme_text="README body", readme_etag='"etag-1"'))
+    db.upsert_repo(
+        _repo(1, name="old/name", readme_text="README body", readme_etag='"etag-1"')
+    )
     db.upsert_repo(_repo(1, name="new/name", readme_text=None, readme_etag=None))
     repo = db.get_repo(1)
     assert repo.full_name == "new/name"
@@ -69,7 +73,9 @@ def test_fts_search_by_readme_and_description(db):
             readme_text="This library makes retrieval augmented generation easy.",
         )
     )
-    db.upsert_repo(_repo(2, description="Unrelated tool", readme_text="Nothing to see here."))
+    db.upsert_repo(
+        _repo(2, description="Unrelated tool", readme_text="Nothing to see here.")
+    )
 
     assert [r.id for r in db.search_fts("retrieval")] == [1]
     assert [r.id for r in db.search_fts("vector")] == [1]
@@ -153,8 +159,18 @@ def test_crawl_run_lifecycle(db):
     db.add_slices(
         run_id,
         [
-            {"query": "topic:rag language:Python", "keyword": "rag", "language": "Python", "total_count": 5},
-            {"query": "topic:llm language:Python", "keyword": "llm", "language": "Python", "total_count": 900},
+            {
+                "query": "topic:rag language:Python",
+                "keyword": "rag",
+                "language": "Python",
+                "total_count": 5,
+            },
+            {
+                "query": "topic:llm language:Python",
+                "keyword": "llm",
+                "language": "Python",
+                "total_count": 900,
+            },
         ],
     )
     pending = db.pending_slices(run_id)
@@ -165,10 +181,14 @@ def test_crawl_run_lifecycle(db):
 
     db.update_slice(pending[0]["id"], status="done", pages_done=1)
     db.update_slice(pending[1]["id"], status="failed", error="boom")
-    assert [p["query"] for p in db.pending_slices(run_id)] == ["topic:llm language:Python"]
+    assert [p["query"] for p in db.pending_slices(run_id)] == [
+        "topic:llm language:Python"
+    ]
     assert db.slice_counts(run_id) == {"done": 1, "failed": 1}
 
-    db.update_run(run_id, status="done", cursor='{"next": 2}', finished_at="2026-11-24T00:00:00Z")
+    db.update_run(
+        run_id, status="done", cursor='{"next": 2}', finished_at="2026-11-24T00:00:00Z"
+    )
     run = db.get_run(run_id)
     assert run["status"] == "done"
     assert run["cursor"] == '{"next": 2}'
@@ -205,14 +225,21 @@ def test_extraction_tables_replace_get_and_mark_status(db):
         1,
         [
             {"cmd": "pip install demo", "source_line": 3, "confidence": "high"},
-            {"cmd": "python -m demo", "source_line": 5, "confidence": "low", "command_type": "run"},
+            {
+                "cmd": "python -m demo",
+                "source_line": 5,
+                "confidence": "low",
+                "command_type": "run",
+            },
         ],
     )
     commands = db.get_install_commands(1)
     assert [c["cmd"] for c in commands] == ["pip install demo", "python -m demo"]
     assert commands[1]["command_type"] == "run"
 
-    db.replace_install_commands(1, [{"cmd": "uv pip install demo", "source_line": 3, "confidence": "medium"}])
+    db.replace_install_commands(
+        1, [{"cmd": "uv pip install demo", "source_line": 3, "confidence": "medium"}]
+    )
     assert [c["cmd"] for c in db.get_install_commands(1)] == ["uv pip install demo"]
 
     db.replace_hw_requirements(
@@ -240,13 +267,31 @@ def test_export_rows_filters(db):
     assert names == ["owner1/repo1"]
 
     assert {r["id"] for r in db.export_rows(min_stars=50)} == {1, 2}
-    assert {r["id"] for r in db.export_rows(min_stars=50, include_forks=True)} == {1, 2, 4}
-    assert {r["id"] for r in db.export_rows(language="Python", include_archived=True)} == {1, 3}
-    assert {r["id"] for r in db.export_rows(language="Python", include_forks=True)} == {1, 4}
+    assert {r["id"] for r in db.export_rows(min_stars=50, include_forks=True)} == {
+        1,
+        2,
+        4,
+    }
+    assert {
+        r["id"] for r in db.export_rows(language="Python", include_archived=True)
+    } == {1, 3}
+    assert {r["id"] for r in db.export_rows(language="Python", include_forks=True)} == {
+        1,
+        4,
+    }
 
     rows = db.export_rows(limit=2)
     assert len(rows) == 2
-    assert {"id", "full_name", "url", "description", "language", "stars", "forks", "license"} <= set(rows[0])
+    assert {
+        "id",
+        "full_name",
+        "url",
+        "description",
+        "language",
+        "stars",
+        "forks",
+        "license",
+    } <= set(rows[0])
 
 
 def test_search_history_is_separate_from_named_saves(db):
@@ -316,9 +361,12 @@ def test_initialize_upgrades_schema_version_and_adds_phase11_tables(tmp_path):
 
     database.initialize()
     with database.connect() as conn:
-        tables = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()}
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
         version = conn.execute(
             "SELECT value FROM schema_meta WHERE key='version'"
         ).fetchone()[0]
@@ -348,60 +396,158 @@ def test_stale_crawl_job_is_released_and_run_lookup_is_time_bounded(db):
 def test_claim_reaps_stale_job_before_checking_single_flight(db):
     assert db.claim_crawl_job("old", "ai", {"profile": "ai"}) is not None
     with db.connect() as conn:
-        conn.execute("UPDATE crawl_jobs SET updated_at='2020-01-01T00:00:00Z' WHERE id='old'")
+        conn.execute(
+            "UPDATE crawl_jobs SET updated_at='2020-01-01T00:00:00Z' WHERE id='old'"
+        )
 
     assert db.claim_crawl_job("new", "ai", {"profile": "ai"}) is not None
 
     assert db.get_crawl_job("old")["status"] == "failed"
     assert db.active_crawl_job()["id"] == "new"
 
+
 def test_list_repos_without_readme_skips_readme_text(db):
-    db.upsert_repo(_repo(1, name='acme/readme', readme_text='README body'))
-    db.upsert_repo(_repo(2, name='acme/other', readme_text='', language='Go'))
+    db.upsert_repo(_repo(1, name="acme/readme", readme_text="README body"))
+    db.upsert_repo(_repo(2, name="acme/other", readme_text="", language="Go"))
 
     with_readme = db.list_repos(limit=10)
     summaries = db.list_repos(limit=10, with_readme=False)
 
     assert [r.full_name for r in with_readme] == [r.full_name for r in summaries]
-    assert with_readme[0].readme_text == 'README body'
+    assert with_readme[0].readme_text == "README body"
     # Ranking and listing only need metadata; the projection must still map a
     # complete Repo for every other column.
     assert summaries[0].readme_text is None
-    assert (summaries[0].stars, summaries[0].language, summaries[0].full_name) == (100, 'Python', 'acme/readme')
+    assert (summaries[0].stars, summaries[0].language, summaries[0].full_name) == (
+        100,
+        "Python",
+        "acme/readme",
+    )
 
 
 def test_search_fts_ids_and_repos_by_ids(db):
-    db.upsert_repo(_repo(1, name='acme/vector-db', readme_text='vector database'))
-    db.upsert_repo(_repo(2, name='acme/http', readme_text='plain http server'))
+    db.upsert_repo(_repo(1, name="acme/vector-db", readme_text="vector database"))
+    db.upsert_repo(_repo(2, name="acme/http", readme_text="plain http server"))
 
-    ids = db.search_fts_ids('vector', limit=10)
+    ids = db.search_fts_ids("vector", limit=10)
     assert ids == [1]
 
     repos = db.repos_by_ids(ids + [999])
-    assert [r.full_name for r in repos] == ['acme/vector-db']
-    assert repos[0].readme_text == 'vector database'
+    assert [r.full_name for r in repos] == ["acme/vector-db"]
+    assert repos[0].readme_text == "vector database"
 
 
 def test_count_fts_matches_honours_browse_filters(db):
-    db.upsert_repo(_repo(1, name='acme/py', readme_text='vector store', language='Python'))
-    db.upsert_repo(_repo(2, name='acme/go', readme_text='vector store', language='Go'))
-    db.upsert_repo(_repo(3, name='acme/archived', readme_text='vector store', archived=True))
+    db.upsert_repo(
+        _repo(1, name="acme/py", readme_text="vector store", language="Python")
+    )
+    db.upsert_repo(_repo(2, name="acme/go", readme_text="vector store", language="Go"))
+    db.upsert_repo(
+        _repo(3, name="acme/archived", readme_text="vector store", archived=True)
+    )
 
-    assert db.count_fts_matches('vector') == 2
-    assert db.count_fts_matches('vector', languages=['Python']) == 1
-    assert db.count_fts_matches('vector', include_archived=True) == 3
-    assert db.count_fts_matches('nope') == 0
+    assert db.count_fts_matches("vector") == 2
+    assert db.count_fts_matches("vector", languages=["Python"]) == 1
+    assert db.count_fts_matches("vector", include_archived=True) == 3
+    assert db.count_fts_matches("nope") == 0
 
 
 def test_export_rows_by_ids_preserves_requested_order(db):
-    db.upsert_repo(_repo(1, name='acme/a'))
-    db.upsert_repo(_repo(2, name='acme/b'))
+    db.upsert_repo(_repo(1, name="acme/a"))
+    db.upsert_repo(_repo(2, name="acme/b"))
 
     rows = db.export_rows_by_ids([2, 1])
 
-    assert [row['full_name'] for row in rows] == ['acme/b', 'acme/a']
+    assert [row["full_name"] for row in rows] == ["acme/b", "acme/a"]
     assert set(rows[0]) == {
-        'id', 'full_name', 'url', 'description', 'language', 'stars', 'forks',
-        'license', 'created_at', 'pushed_at', 'archived', 'fork',
+        "id",
+        "full_name",
+        "url",
+        "description",
+        "language",
+        "stars",
+        "forks",
+        "license",
+        "created_at",
+        "pushed_at",
+        "archived",
+        "fork",
     }
     assert db.export_rows_by_ids([]) == []
+
+
+# ------------------------------------------------------- Phase 19: watchlist
+def test_watchlist_roundtrip(db):
+    db.upsert_repo(_repo(1, name="acme/watched"))
+    db.upsert_repo(_repo(2, name="acme/other"))
+
+    assert db.add_watch(1, note="keep an eye") is True
+    # Re-watching updates the note and keeps "watched since" honest.
+    assert db.add_watch(1, note="updated note") is False
+    assert db.is_watched(1) is True
+    assert db.is_watched(2) is False
+
+    rows = db.list_watchlist()
+    assert [row["full_name"] for row in rows] == ["acme/watched"]
+    assert rows[0]["note"] == "updated note"
+    assert rows[0]["stars"] == 100
+    assert db.watched_ids() == {1}
+
+    assert db.remove_watch("acme/watched") is True
+    assert db.is_watched(1) is False
+    assert db.remove_watch(2) is False  # never watched
+
+
+def test_add_watch_without_a_note_keeps_the_existing_note(db):
+    """Re-watching without a note must not erase what was written before."""
+    db.upsert_repo(_repo(1))
+    db.add_watch(1, note="keep an eye")
+
+    db.add_watch(1)
+
+    assert db.list_watchlist()[0]["note"] == "keep an eye"
+    # An explicit new note still replaces the old one.
+    db.add_watch(1, note="fresh note")
+    assert db.list_watchlist()[0]["note"] == "fresh note"
+
+
+def test_watchlist_tables_are_an_additive_migration(tmp_path):
+    path = tmp_path / "old.db"
+    database = Database(path)
+    database.initialize()
+    with database.connect() as conn:
+        conn.execute("DROP TABLE watchlist")
+        conn.execute("DROP TABLE watchlist_state")
+
+    database.initialize()
+    with database.connect() as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+    assert {"watchlist", "watchlist_state"} <= tables
+
+
+def test_watchlist_watch_dies_with_its_repo(db):
+    """The FK cascade keeps a deleted repo from leaving an orphaned watch."""
+    db.upsert_repo(_repo(1))
+    db.add_watch(1)
+    with db.connect() as conn:
+        conn.execute("DELETE FROM repos WHERE id=1")
+    assert db.list_watchlist() == []
+    assert db.watched_ids() == set()
+
+
+def test_watchlist_state_roundtrip(db):
+    from datetime import date
+
+    assert db.watchlist_state() == {"baseline": None, "last_digest": None}
+    db.record_digest(date(2026, 11, 24))
+    state = db.watchlist_state()
+    assert state["baseline"] == "2026-11-24"
+    assert state["last_digest"]
+    # Reset clears both rows rather than writing empty strings.
+    db.set_watchlist_state(baseline=None)
+    assert db.watchlist_state() == {"baseline": None, "last_digest": None}

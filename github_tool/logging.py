@@ -46,7 +46,9 @@ def configure_logging(level: str | int = "INFO", token: str | None = None) -> No
         return
     handler = logging.StreamHandler()
     handler._github_tool = True  # type: ignore[attr-defined]
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S"))
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
+    )
     handler.addFilter(RedactFilter(token))
     root.addHandler(handler)
     root.setLevel(level)

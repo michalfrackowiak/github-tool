@@ -180,7 +180,13 @@ def compute_hf_row(
         source = (
             all_windows[wanted]
             if all_windows is not None and wanted in all_windows
-            else (windows if windows is not None else db.hf_windows(repo.repo_id, wanted, HF_WINDOWS, today, created)[wanted])
+            else (
+                windows
+                if windows is not None
+                else db.hf_windows(repo.repo_id, wanted, HF_WINDOWS, today, created)[
+                    wanted
+                ]
+            )
         )
         gains[wanted] = {window: source[window][0] for window in HF_WINDOWS}
         complete[wanted] = {window: source[window][1] for window in HF_WINDOWS}
@@ -200,7 +206,11 @@ def _sorted_rows(
     incomplete-handling.
     """
     if sort == "most_gained":
-        return sorted(rows, key=lambda r: (r.gain(counter, window), r.value(counter)), reverse=True)
+        return sorted(
+            rows,
+            key=lambda r: (r.gain(counter, window), r.value(counter)),
+            reverse=True,
+        )
     if sort == "decaying":
         # The mirror of most_gained, restricted to repos that actually lost the
         # counter. A repo that gained nothing has not "lost the most", so
@@ -263,7 +273,9 @@ def _sorted_rows(
             reverse=True,
         )
     if sort == "value":
-        return sorted(rows, key=lambda r: (r.value(counter), r.repo.repo_id), reverse=True)
+        return sorted(
+            rows, key=lambda r: (r.value(counter), r.repo.repo_id), reverse=True
+        )
     if sort == "updated":
         return sorted(
             rows,

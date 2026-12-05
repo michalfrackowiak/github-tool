@@ -44,7 +44,9 @@ def test_github_trending_repos_uses_expected_url(settings, db):
         client.close()
 
     assert names == ["acme/one", "acme/two"]
-    assert str(seen["url"]).startswith("https://github.com/trending/Python?since=weekly")
+    assert str(seen["url"]).startswith(
+        "https://github.com/trending/Python?since=weekly"
+    )
     assert seen["accept"] == "text/html"
 
 
@@ -66,9 +68,7 @@ class FakeHintClient:
 
     def repo_stats(self, names):
         self.stats_calls.append(names)
-        return [
-            repo for repo in self.repos if repo.full_name in names
-        ]
+        return [repo for repo in self.repos if repo.full_name in names]
 
 
 def test_discover_hints_uses_trending_when_oss_is_unavailable(db, make_repo):

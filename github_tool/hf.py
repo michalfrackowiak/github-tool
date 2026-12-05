@@ -88,7 +88,9 @@ class HuggingFaceNotFound(HuggingFaceError):
     pass
 
 
-def _rate_limit_from_headers(headers: Any, clock: Callable[[], float] = time.time) -> RateLimit:
+def _rate_limit_from_headers(
+    headers: Any, clock: Callable[[], float] = time.time
+) -> RateLimit:
     """Parse the IETF draft-9 ``RateLimit`` header (``"api";r=498;t=287``).
 
     ``q`` is the quota, ``r`` the requests remaining, and ``t`` the *seconds*
@@ -237,7 +239,7 @@ class HuggingFaceClient:
                     try:
                         wait = max(float(retry_after), 0.0)
                     except ValueError:
-                        wait = 2.0 ** attempt
+                        wait = 2.0**attempt
                 elif rl.remaining == 0 and rl.reset:
                     wait = rl.reset - self._clock() + 1
                     if wait > max_wait:
@@ -247,11 +249,11 @@ class HuggingFaceClient:
                             url=str(response.request.url),
                         )
                 else:
-                    wait = 2.0 ** attempt
+                    wait = 2.0**attempt
                 self._sleep(min(wait, max_wait))
                 continue
             if response.status_code >= 500:
-                self._sleep(min(2.0 ** attempt, 30.0))
+                self._sleep(min(2.0**attempt, 30.0))
                 continue
             raise HuggingFaceError(
                 f"Hugging Face request failed with {response.status_code}: {response.text[:300]}",
@@ -273,7 +275,9 @@ class HuggingFaceClient:
                 else sorted((str(k), str(v)) for k, v in params)
             )
             cache_key = f"{url}?{urlencode(pairs)}"
-        cached = self.cache.get_http_cache(cache_key) if self.cache is not None else None
+        cached = (
+            self.cache.get_http_cache(cache_key) if self.cache is not None else None
+        )
         headers = self._headers({"Accept": accept})
         if cached and cached[0]:
             headers["If-None-Match"] = cached[0]
@@ -320,7 +324,9 @@ class HuggingFaceClient:
         if sort not in HF_SORTS:
             raise ValueError(f"sort must be one of {HF_SORTS}, got {sort!r}")
         if str(direction) not in HF_DIRECTIONS:
-            raise ValueError(f"direction must be one of {HF_DIRECTIONS}, got {direction!r}")
+            raise ValueError(
+                f"direction must be one of {HF_DIRECTIONS}, got {direction!r}"
+            )
         try:
             wanted = int(limit)
         except (TypeError, ValueError) as exc:
@@ -348,7 +354,9 @@ class HuggingFaceClient:
         )
         items = data if isinstance(data, list) else []
         return HFListPage(
-            items=[HFRepo.from_api(item, kind) for item in items if isinstance(item, dict)],
+            items=[
+                HFRepo.from_api(item, kind) for item in items if isinstance(item, dict)
+            ],
             rate_limit=rl,
             etag=etag,
             from_cache=cached,
@@ -364,7 +372,9 @@ class HuggingFaceClient:
         """
         validate_kind(kind)
         wanted = str(repo_id).strip().lower()
-        page = self.list(kind, search=str(repo_id).strip(), limit=HF_MAX_LIMIT, full=full)
+        page = self.list(
+            kind, search=str(repo_id).strip(), limit=HF_MAX_LIMIT, full=full
+        )
         for item in page.items:
             if item.repo_id.lower() == wanted:
                 return item
@@ -383,9 +393,13 @@ class HuggingFaceClient:
         repo_id = validate_repo_id(repo_id)
         from .hf_rankings import valid_counters
 
-        params = [("expand[]", HF_EXPAND_BY_COUNTER[counter]) for counter in valid_counters(kind)]
+        params = [
+            ("expand[]", HF_EXPAND_BY_COUNTER[counter])
+            for counter in valid_counters(kind)
+        ]
         data, _etag, _cached, _rl = self._get_json_cached(
-            f"{self.settings.hf_url}/api/{HF_PATHS[kind]}/{quote(repo_id, safe='/')}", params
+            f"{self.settings.hf_url}/api/{HF_PATHS[kind]}/{quote(repo_id, safe='/')}",
+            params,
         )
         if not isinstance(data, dict):
             raise HuggingFaceError(f"Unexpected HF detail payload for {repo_id}")
@@ -399,7 +413,9 @@ class HuggingFaceClient:
         larger allowance than the API one; only public repos answer here.
         """
         repo_id = validate_repo_id(repo_id)
-        path = "/".join(quote(part, safe="") for part in (repo_id, "raw", revision, "README.md"))
+        path = "/".join(
+            quote(part, safe="") for part in (repo_id, "raw", revision, "README.md")
+        )
         response = self._raw_request(
             "GET",
             f"{self.settings.hf_url}/{path}",

@@ -60,7 +60,9 @@ class Keyword:
             out.append(f'"{phrase}"' if " " in phrase else phrase)
         return out or [self.name]
 
-    def search_queries(self, language: str | None = None, min_stars: int = 0) -> list[str]:
+    def search_queries(
+        self, language: str | None = None, min_stars: int = 0
+    ) -> list[str]:
         queries = []
         for variant in self.variants():
             parts = [variant]
@@ -88,18 +90,90 @@ class Keyword:
 
 
 KEYWORDS: tuple[Keyword, ...] = (
-    Keyword("RAG", "rag", "rag", ("retrieval augmented generation",), "Retrieval-augmented generation frameworks and tools"),
-    Keyword("LLM", "llm", "llm", ("large language model", "llm inference"), "Large language model tooling and applications"),
-    Keyword("DB", "db", "database", ("database engine", "sql database"), "Databases, storage engines, and SQL tooling"),
-    Keyword("API", "api", "api", ("api framework", "rest api"), "API frameworks, gateways, and clients"),
-    Keyword("Agents", "agents", "ai-agents", ("ai agent", "agentic framework"), "AI agents and agentic orchestration"),
-    Keyword("Vector DB", "vector-db", "vector-database", ("vector database", "vector search"), "Vector databases and similarity search"),
-    Keyword("MCP", "mcp", "mcp", ("model context protocol", "mcp server"), "Model Context Protocol servers and clients"),
-    Keyword("Inference", "inference", "inference", ("llm inference", "model serving"), "Model inference and serving engines"),
-    Keyword("Embeddings", "embeddings", "embeddings", ("embedding model", "vector embeddings"), "Embedding models and utilities"),
-    Keyword("Fine-tuning", "finetuning", "fine-tuning", ("fine tuning", "lora"), "Fine-tuning and parameter-efficient training"),
-    Keyword("Self-hosted", "self-hosted", "self-hosted", ("self hosted", "self-hosted"), "Self-hostable applications and tooling"),
-    Keyword("Devtools", "devtools", "developer-tools", ("developer tools", "dev tooling"), "Developer tooling and productivity"),
+    Keyword(
+        "RAG",
+        "rag",
+        "rag",
+        ("retrieval augmented generation",),
+        "Retrieval-augmented generation frameworks and tools",
+    ),
+    Keyword(
+        "LLM",
+        "llm",
+        "llm",
+        ("large language model", "llm inference"),
+        "Large language model tooling and applications",
+    ),
+    Keyword(
+        "DB",
+        "db",
+        "database",
+        ("database engine", "sql database"),
+        "Databases, storage engines, and SQL tooling",
+    ),
+    Keyword(
+        "API",
+        "api",
+        "api",
+        ("api framework", "rest api"),
+        "API frameworks, gateways, and clients",
+    ),
+    Keyword(
+        "Agents",
+        "agents",
+        "ai-agents",
+        ("ai agent", "agentic framework"),
+        "AI agents and agentic orchestration",
+    ),
+    Keyword(
+        "Vector DB",
+        "vector-db",
+        "vector-database",
+        ("vector database", "vector search"),
+        "Vector databases and similarity search",
+    ),
+    Keyword(
+        "MCP",
+        "mcp",
+        "mcp",
+        ("model context protocol", "mcp server"),
+        "Model Context Protocol servers and clients",
+    ),
+    Keyword(
+        "Inference",
+        "inference",
+        "inference",
+        ("llm inference", "model serving"),
+        "Model inference and serving engines",
+    ),
+    Keyword(
+        "Embeddings",
+        "embeddings",
+        "embeddings",
+        ("embedding model", "vector embeddings"),
+        "Embedding models and utilities",
+    ),
+    Keyword(
+        "Fine-tuning",
+        "finetuning",
+        "fine-tuning",
+        ("fine tuning", "lora"),
+        "Fine-tuning and parameter-efficient training",
+    ),
+    Keyword(
+        "Self-hosted",
+        "self-hosted",
+        "self-hosted",
+        ("self hosted", "self-hosted"),
+        "Self-hostable applications and tooling",
+    ),
+    Keyword(
+        "Devtools",
+        "devtools",
+        "developer-tools",
+        ("developer tools", "dev tooling"),
+        "Developer tooling and productivity",
+    ),
 )
 
 KEYWORD_BY_SLUG: dict[str, Keyword] = {k.slug: k for k in KEYWORDS}
@@ -166,14 +240,29 @@ PROFILES: dict[str, CrawlProfile] = {
     ),
     "ai": CrawlProfile(
         "ai",
-        ("rag", "llm", "agents", "vector-db", "mcp", "inference", "embeddings", "finetuning"),
+        (
+            "rag",
+            "llm",
+            "agents",
+            "vector-db",
+            "mcp",
+            "inference",
+            "embeddings",
+            "finetuning",
+        ),
         ("Python", "TypeScript", "Go", "Rust"),
         # Weights order the plan and split the budget: `rag` keeps a 19-call
         # allowance per cell, `llm` 12, the agent/vector/MCP trio 8, and the
         # remaining three 4 — 728 projected against the 768-call budget below.
         keyword_weights={
-            "rag": 3, "llm": 3, "agents": 2, "vector-db": 2, "mcp": 2,
-            "inference": 1, "embeddings": 1, "finetuning": 1,
+            "rag": 3,
+            "llm": 3,
+            "agents": 2,
+            "vector-db": 2,
+            "mcp": 2,
+            "inference": 1,
+            "embeddings": 1,
+            "finetuning": 1,
         },
         count_call_budget=768,
         description="AI/LLM keywords",
@@ -269,5 +358,7 @@ def keyword_map_document() -> dict[str, object]:
 def write_keyword_map(path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(keyword_map_document(), indent=2) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(keyword_map_document(), indent=2) + "\n", encoding="utf-8"
+    )
     return path

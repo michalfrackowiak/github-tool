@@ -103,11 +103,7 @@ def test_keyword_weights_order_and_budget_the_keywords():
 
     def share(slug: str) -> int:
         """The slice of the budget this keyword ends up with."""
-        return (
-            caps[slug]
-            * len(ai.language_budget())
-            * len(keyword_variants(slug))
-        )
+        return caps[slug] * len(ai.language_budget()) * len(keyword_variants(slug))
 
     # Equal weights get an equal budget (llm has one more variant, so its
     # per-cell cap is smaller for the same share); a heavier keyword gets more.
@@ -117,13 +113,21 @@ def test_keyword_weights_order_and_budget_the_keywords():
 
 def test_language_budget_caps_in_declaration_order():
     profile = keywords.CrawlProfile(
-        "tiny", ("rag",), ("Python", "Rust", "Go"), max_languages=2,
+        "tiny",
+        ("rag",),
+        ("Python", "Rust", "Go"),
+        max_languages=2,
     )
     assert profile.language_budget() == ("Python", "Rust")
-    assert keywords.CrawlProfile("all", ("rag",), ("Python", "Rust")).language_budget() == (
-        "Python", "Rust"
+    assert keywords.CrawlProfile(
+        "all", ("rag",), ("Python", "Rust")
+    ).language_budget() == ("Python", "Rust")
+    assert (
+        keywords.CrawlProfile(
+            "zero", ("rag",), ("Python",), max_languages=0
+        ).language_budget()
+        == ()
     )
-    assert keywords.CrawlProfile("zero", ("rag",), ("Python",), max_languages=0).language_budget() == ()
 
 
 def test_resolve_keyword_matches_slug_name_and_case_folded_spelling():
@@ -174,6 +178,8 @@ def test_committed_keyword_map_is_not_stale():
     from github_tool.keywords import keyword_map_document
 
     committed = json.loads(
-        (Path(__file__).resolve().parents[1] / "docs" / "keyword-map.json").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "docs" / "keyword-map.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert committed == keyword_map_document()

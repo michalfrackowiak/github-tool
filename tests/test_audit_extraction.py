@@ -78,10 +78,15 @@ def run_main(monkeypatch: pytest.MonkeyPatch, *extra: str) -> None:
 
 
 def test_terminal_output_and_json(
-    db_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    db_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     json_path = tmp_path / "sample.json"
-    run_main(monkeypatch, "--db", str(db_path), "--limit", "10", "--json", str(json_path))
+    run_main(
+        monkeypatch, "--db", str(db_path), "--limit", "10", "--json", str(json_path)
+    )
 
     assert audit.main() == 0
     out = capsys.readouterr().out
@@ -93,12 +98,18 @@ def test_terminal_output_and_json(
     assert len(data) == 4
     assert data[0]["repo"] == "acme/alpha"
     assert data[0]["source_line"] == 4
-    assert any(item["line"] == 3 and "For example" in item["text"] for item in data[0]["context"])
+    assert any(
+        item["line"] == 3 and "For example" in item["text"]
+        for item in data[0]["context"]
+    )
     assert data[0]["caution"]
 
 
 def test_markdown_uses_shared_renderer(
-    db_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    db_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     packet = tmp_path / "packet.md"
     reference = tmp_path / "reference.md"
@@ -109,7 +120,9 @@ def test_markdown_uses_shared_renderer(
             return date(2026, 1, 2)
 
     monkeypatch.setattr(make_spotcheck, "date", FixedDate)
-    run_main(monkeypatch, "--db", str(db_path), "--limit", "10", "--markdown", str(packet))
+    run_main(
+        monkeypatch, "--db", str(db_path), "--limit", "10", "--markdown", str(packet)
+    )
 
     assert audit.main() == 0
     text = packet.read_text(encoding="utf-8")

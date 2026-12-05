@@ -227,3 +227,183 @@ while `/search?keyword=typo` 400s (pre-existing on `main`).
 1. Create a fine-grained, public read-only token instead of the broad `gh` scopes used for validation.
 2. Independently hand-check a sample of extracted install commands if semantic confidence is business-critical; an agent semantic review covered all 190 commands across 47 repos and the automated line check was 190/190 correct.
 3. OSS Insight's ranking is unavailable since 2026-03-01, so the roadmap's cross-check against it cannot be performed; GitHub star-history sums were used instead.
+
+## Phase 18 — Dependency, tooling, and security upgrades
+
+Subtask 18.2 asked that every `pip-audit` finding be fixed or clearly triaged.
+The audit of the environment (pip-audit 2.10.1, PyPI OSV/PyPI feeds) reported
+29 known vulnerabilities in 4 packages, all with fixed versions published, so
+none required triage — all four were upgraded:
+
+| Package | Installed | Findings | Fixed in |
+|---|---|---|---|
+| `certifi` | 2026.7.22 | PYSEC-2026-4320 (×2) | 2026.11.20 |
+| `filelock` | 4.0.12 | CVE-2026-112908/909/910/911/912/913/915/934/935/937/938/939/940 | 4.3.3 |
+| `soupsieve` | 3.0.3 | CVE-2026-126190 | 4.1.4 |
+| `virtualenv` | 21.14.5 | PYSEC-2026-4372…4384 (13 IDs) | 21.15.14 |
+
+A re-run of `python -m pip_audit` reports **"No known vulnerabilities found"**.
+The two skip reasons it prints — `github-tool` and `voiceloop` — are local
+editable installs that do not exist on PyPI and therefore cannot be audited;
+neither is a vulnerability. `mypy` (18.4) surfaced two findings, both fixed in
+`github_tool/db.py` with no behavior change: `_row_to_repo` now accepts the
+`dict[str, Any]` that `_as_summary_row` returns (it only uses `row["key"]`
+access, which dicts satisfy), and a second, byte-identical copy of the
+`_fts_query` static method (left over beside `search_hf_fts`) was deleted in
+favor of the original; the full suite stays green.
+
+## Phase 21 — Review round over the Phase 18–20 diff
+
+An independent review of the uncommitted Phases 18–20 work produced 10
+findings; all 10 are fixed, each with a regression test. 637 tests pass,
+`ruff format` / `ruff check` / `python -m mypy` clean. Not committed.
+
+### Blocking
+
+1. **`/watchlist/digest` threw away the gains it measured** (`web/app.py`). The
+   handler ran `watchlist_digest`, immediately re-baselined to today, and
+   redirected — so the page showed an all-zeros table and the user never saw
+   the numbers the run computed. It now renders the computed rows with a
+   "Digest ran at …" banner, exactly like the CLI prints the rows before it
+   records the new baseline. Test: POST "run digest now" over seeded gains
+   asserts the 1/7/30-day gains appear in the response (and the baseline was
+   still recorded for the next run).
+2. **The digest engine missed the new-repo exemption** (`trends.py`). A repo
+   created two days ago was flagged stale/incomplete for the 30-day window even
+   though its stored history covers its whole lifetime — the exemption
+   `_windows_from_rows` grants (`created >= start`) never reached
+   `_digest_gain`. `Database.bulk_star_series` now fills a `created_by_id`
+   out-param (one extra `repos` read in the connection it already opens),
+   `watchlist_digest` threads it through, and `_digest_gain` grants the same
+   exemption. Test: a repo created today with one snapshot reads
+   `complete_30d=True`, `stale=False`.
+3. **Watching an unknown repo silently no-opped** (`web/app.py`). The CLI
+   prints "not in the local index"; the UI just bounced back. `/watch` now
+   redirects back to `/watchlist?watch_error=<name>`, and the template shows
+   the badge. Test: POST `/watch` with an unknown name asserts the error text
+   and the name are visible and no watch was created.
+
+### Recommended
+
+4. **`add_watch` erased notes on re-watch** (`db.py`). Re-watching without a
+   note overwrote the stored one; the UPDATE now uses
+   `note=COALESCE(?, note)`, so a plain re-watch preserves the note and an
+   explicit new note still replaces it. Test: add with note, re-add without,
+   note survives; add with a new note, note replaced.
+5. **Open redirect via the `back` form field** (`web/app.py`). `/watch` and
+   `/unwatch` redirected wherever `back` pointed. `_safe_back` now accepts
+   only site-absolute paths (`/…`, not `//host` or absolute URLs) and falls
+   back to `/watchlist`. Test: `back=https://evil.example` (and a
+   protocol-relative twin) redirect to `/watchlist` on both endpoints.
+6. **Feed-level `<author>` missing** (`feeds.py`). RFC 4287 §4.1.1 wants a
+   feed-level author; the feed now carries
+   `<author><name>GitHub-Tool</name></author>`. Test: the rendered feed parses
+   with that author.
+7. **Entry URNs contained raw `/`** (`feeds.py`). RFC 8141 does not allow `/`
+   in a URN's namespace-specific string;
+   `trend_entry_id` percent-encodes the repo URL portion
+   (`quote(repo_url, safe=":")`), keeping the IDs stable and legal. The two
+   byte-pinned IDs in the feed tests were updated. Test: the ID contains no
+   `/`.
+8. **`feed_updated` fell back to wall-clock today with an empty snapshot map**
+   (`feeds.py`), breaking the module's own no-wall-clock guarantee. It now
+   falls back to the newest `pushed_at` the ranked rows carry (stored data,
+   same honesty rule), and the `<updated>` element is omitted only when
+   nothing is stored to derive it from (no rows, no snapshots). Test: a feed
+   built with no snapshots is byte-identical across a simulated day change and
+   pins `updated` to the stored date; the truly-empty feed has no `updated`.
+9. **The feed crashed on engine refusals the page handles** (`web/app.py`).
+   `get_trending`'s `ValueError` now routes through the same
+   `_trend_param_error` body the page's refusal path uses, instead of a 500.
+   One nuance: the page itself surfaces this error inline (HTTP 200 with the
+   message in `trends.html`'s error slot), so "the same 400 body" is
+   implemented as the shared error-template body with the same sentence — the
+   feed returns it with status 400, and the test pins that both surfaces show
+   the identical message.
+10. **Tautological stale/complete assertion** (`tests/test_web.py`). The
+    watchlist page test asserted `"stale" not in text or "complete" in text`,
+    which is always true. It now seeds one fully covered repo and one with no
+    stored history and asserts the per-row badges (`>complete</span>` vs
+    `>stale</span>`).
+
+No finding was left unfixed.
+
+### Phase 21 round 2 — fix verification and the backslash blocker
+
+Round 2 independently verified all 10 round-1 fixes (637 tests reproduced,
+ruff/mypy clean) and confirmed nine of them correct, with one remaining
+blocker and four recommendations, all now fixed:
+
+- **B1 (blocker)** — `_safe_back` still accepted `back="/\evil.example"`;
+  browsers normalize `\` to `/` in http(s) URLs, so the location resolves as
+  the protocol-relative `//evil.example` — the same open redirect with a
+  backslash. `_safe_back` now rejects any value containing `\`, and the
+  off-site-back test covers both `\host` and `/\host` spellings.
+- **R1** — the export links on a just-run digest page carried an empty
+  baseline override, so exports recomputed against the new baseline (zeros)
+  while the table showed the measured gains. The digest render now pins the
+  exports to the pre-reset baseline, honoring the shared docstring invariant.
+- **R2** — the `created == since` exemption boundary is one day looser than
+  `_windows_from_rows` (digest window is `(since, today]`, trend window
+  `[since+1, today]`); documented in `watchlist_digest`'s docstring and pinned
+  by a boundary test (`test_watchlist_digest_exemption_boundary_created_on_window_start`).
+- **R7** — the RFC 8141 rationale in `feeds.py` was imprecise (8141's NSS
+  grammar does admit `/`); the comments now cite the correct justification
+  (RFC 2141 strictness and naive URN parsers).
+- **R8** — the dead `today` parameter of `trends_feed_xml` was removed (it
+  had made the day-change half of the stability test trivially true), and an
+  entry whose update day cannot be derived from stored data now omits
+  `<updated>` instead of emitting an empty, invalid element (RFC 4287 §4.2.2).
+
+Suite after round 2: **638 tests pass, 0 skipped/xfailed**; ruff and mypy clean.
+
+## Phase 22 — Review round over the view cache
+
+Round 1 verified the core machinery sound (non-200s never cached, no
+token/user content cached, stable ETags, 304s bodyless with preserved
+headers, per-path failure isolation, export/header parity) and found 8
+issues, all fixed:
+
+1. **(major)** The insert-shaped fingerprint (MAX(rowid)/MAX(day)/COUNT) was
+   blind to in-place updates — a `backfill` could leave stale pages served
+   indefinitely. Replaced with a `data_version` write-generation counter
+   bumped by every `Database` write method (`upsert_repo`, `upsert_hf_repo`,
+   `save_star_days`, `save_snapshot`), insert or update; `cmd_backfill`
+   additionally clears the cache explicitly.
+2. **(major)** `canonical_url` joined decoded query values unescaped, so two
+   distinct URLs (a keyword containing `&`/`=`) collided on one cache key and
+   could serve a wrong cached page. Keys and values are now percent-encoded.
+3. (minor) The stamp's `href` interpolated the URL unescaped — now
+   `html.escape`d.
+4. (minor) `body.replace` stamped every occurrence of the placeholder — now
+   only an exact single occurrence (the template's) is stamped.
+5. (minor) `data_updated_since` docstring described a second signal that no
+   longer exists — corrected; a missing/failed fingerprint is always stale.
+6. (minor) The cache `get` ran even for `cacheable=False` routes — guarded.
+7. (minor) Concurrent prewarms were possible — collapsed by a module flag.
+8. (minor) Docs overstated the guarantee — now accurate (and stronger) after
+   fix 1, with a regression test per behavior (`test_update_shaped_writes_move_the_fingerprint`,
+   `test_distinct_urls_never_collide_on_one_cache_key`,
+   `test_stamp_is_injected_once_and_escaped`, `test_data_version_bumps_on_snapshot_upsert`).
+
+Suite after the Phase 22 round: **658 tests pass, 0 skipped/xfailed**; ruff
+and mypy clean.
+
+### Phase 22 round 2 — verification and the two sign-off items
+
+Round 2 independently verified all 8 round-1 fixes (suite reproduced, 658
+passed; collision injectivity probed directly; every `Database` write method
+audited for its effect on the fingerprint). Conditional sign-off items, both
+fixed:
+
+1. `README.md`'s cache section still described the removed aggregate
+   fingerprint — now describes the `data_version` write-generation counter.
+2. `prewarm()` set its module flag before the imports/`create_app` call and
+   outside the `try` — an early exception would have wedged the flag and
+   silently skipped every later warm. The whole body now runs under the
+   flag's `try/finally`.
+
+Recommended items also applied: `save_hf_daily`/`save_hf_counters` bump the
+write generation themselves (no ordering dependence on the paired
+`upsert_hf_repo`), and the fingerprint docstring no longer overstates the
+failure path.
