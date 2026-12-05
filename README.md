@@ -232,3 +232,37 @@ The full click-by-click tour of every surface (search, saved, repo detail, Huggi
 - **[User guide](docs/user-guide.md)** — an illustrated tour of every screen: Keywords, Trends, Boards, Views, Links, Search, Saved, repo detail, Hugging Face, Crawl, and exports.
 - **[Functional walkthrough](docs/functional-walkthrough.md)** — the generated click-by-click report behind the screenshots, asserted on visible text by `scripts/functional_walkthrough.py`.
 - Background reading: [`docs/rate-limits.md`](docs/rate-limits.md), [`docs/review-fixes.md`](docs/review-fixes.md), [`roadmap.md`](roadmap.md).
+
+## Project map
+
+Generated with [graphify](https://graphify.com) (`graphify extract . --code-only`,
+then `graphify cluster-only . --no-label`); the queryable graph lives in
+`graphify-out/graph.json` (2,128 nodes, 6,321 edges, no circular imports) and
+`graphify-out/GRAPH_TREE.html` is a browsable tree. Rebuild after code changes
+with `graphify update .` (no API cost).
+
+### Module map (symbol count per module, from the graph)
+
+| Module | Symbols | Role |
+| --- | --- | --- |
+| `github_tool/db.py` | 154 | SQLite store: repos, star days, snapshots, HF, watchlist, view cache, data-version counter |
+| `github_tool/web/app.py` | 139 | FastAPI UI: trends, leaderboards, keywords, views, watchlist, HF pages, feeds, exports |
+| `github_tool/cli.py` | 90 | Every command: crawl, fetch, trends, watch, cache-clear, hf-*, backfill |
+| `github_tool/models.py` | 59 | Dataclasses shared by store, engine and UI |
+| `github_tool/trends.py` | 49 | One-pass trend engine: gains, acceleration, decaying/breakout/cooling, digest, backfill |
+| `github_tool/extraction.py` | 47 | Install/hardware extraction from READMEs and code |
+| `github_tool/crawler.py` | 45 | Slice planner + resumable crawl runner (clears the view cache on completion) |
+| `github_tool/viewcache.py` | 40 | Materialized view cache: fingerprint, prewarm, ETag/304, stamp |
+| `github_tool/github.py` | 39 | GitHub REST client (search, repo fetch, star history) |
+| `github_tool/hf.py` | 30 | Hugging Face Hub client |
+| `github_tool/hf_rankings.py` | 28 | HF trend rankings |
+| `github_tool/feeds.py` | — | Atom feed rendering |
+| `tests/` | ~900 | 658 regression tests across 24 files |
+
+### Architectural hubs (god nodes)
+
+`Database` (179 edges), `create_app()` (132), `utc_today()` (81), `Repo` (73),
+`main()` (73), `StarDay` (66), `Settings` (46), `get_trending()` (45),
+`GitHubClient` (44), `Crawler` (42) — everything routes through the store and
+the app factory; the trend engine's `get_trending()` is the single read path
+all cached views share.
