@@ -1476,6 +1476,54 @@ def cmd_hf_snapshot(args: argparse.Namespace) -> int:
     return 1 if stats.get("errors") and stats.get("fetched", 0) == 0 else 0
 
 
+def cmd_hf_daily(args: argparse.Namespace) -> int:
+    """Phase 23.0.1: the scheduler-friendly daily snapshot.
+
+    The same counters path ``hf-snapshot`` runs — one owner of the write, so
+    the daily job and the manual command can never store different rows — with
+    a ``--quiet`` mode a cron line or Windows Task Scheduler task can call
+    without producing output on success. Re-running the same day is safe:
+    ``save_hf_counters`` upserts the same (repo, kind, counter, day) rows, so a
+    retried or doubled run overwrites rather than duplicates.
+    """
+    from .hf_stats import snapshot_hf_counters
+
+    kind = args.kind or None
+    settings = _settings(args)
+    db = _db(settings)
+    quiet = getattr(args, "quiet", False)
+    with _hf_client(settings, db) as client:
+        stats = snapshot_hf_counters(
+            db,
+            client,
+            repo_ids=args.ids or None,
+            kind=kind,
+            limit=args.limit,
+            progress=None
+            if quiet
+            else lambda done, total: print(
+                f"  snapshot {done}/{total}", file=sys.stderr
+            ),
+        )
+    if not quiet:
+        print(json.dumps(stats, indent=2))
+    # The hf-daily write stales the cached HF pages exactly like hf-snapshot's
+    # does (and the data-version fingerprint catches it either way).
+    from .viewcache import VIEW_HF, ViewCache
+
+    cleared = ViewCache(db).clear(view=VIEW_HF)
+    if cleared and not quiet:
+        print(f"Cleared {cleared} cached HF view(s).")
+    # The same exit rule as hf-snapshot: per-repo failures are tolerated and
+    # counted, a run that read nothing at all is a failure.
+    failed = bool(stats.get("errors")) and stats.get("fetched", 0) == 0
+    if failed and quiet:
+        # A silent failure is the one thing --quiet may not do: a cron job
+        # that only watches stderr would never learn the day was skipped.
+        print(json.dumps(stats, indent=2), file=sys.stderr)
+    return 1 if failed else 0
+
+
 def cmd_hf_trends(args: argparse.Namespace) -> int:
     window = _window_days(args.window)
     settings = _settings(args)
@@ -2422,6 +2470,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cap how many repos are read (the anonymous budget is 500/5min)",
     )
     p.set_defaults(func=cmd_hf_snapshot)
+
+    p = sub.add_parser(
+        "hf-daily",
+        parents=[common],
+        help="Store today's HF counters (idempotent daily snapshot job)",
+    )
+    p.add_argument("ids", nargs="*", help="Repo ids (default: the indexed set)")
+    p.add_argument("--kind", choices=tuple(HF_KINDS), help="Only snapshot this kind")
+    p.add_argument(
+        "--limit",
+        type=int,
+        help="Cap how many repos are read (the anonymous budget is 500/5min)",
+    )
+    p.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Print nothing on success; exit code only (for cron / Task Scheduler)",
+    )
+    p.set_defaults(func=cmd_hf_daily)
 
     p = sub.add_parser(
         "hf-trends",

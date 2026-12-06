@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}Rising apps · GitHub-Tool{% endblock %}
+{% block content %}
+<h1>Rising applications</h1>
+<p class="muted">Applications are <a href="https://huggingface.co/spaces" rel="nofollow">Hugging&nbsp;Face Spaces</a>, grouped by their SDK (gradio, docker, streamlit, …). Each line is the rise of one counter over the window, normalized by the value it started from, so a small app growing fast outranks a big one growing slowly. Only what your own daily snapshots observed is drawn — a day nobody snapshotted is never invented.</p>
+
+<form class="toolbar" method="get" action="/apps/trends">
+  <label>Window
+    <select name="window">
+      {% for key, days in window_options.items() %}<option value="{{ key }}" {% if key == filters.window_key %}selected{% endif %}>{{ key }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Bucket
+    <select name="bucket">
+      {% for value in bucket_options %}<option value="{{ value }}" {% if value == filters.bucket %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Top
+    <select name="top">
+      {% for value in top_options %}<option value="{{ value }}" {% if value == filters.top %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Per category
+    <select name="cap">
+      {% for key in cap_options %}<option value="{{ key }}" {% if key == filters.cap_key %}selected{% endif %}>{{ cap_labels[key] }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Category
+    <select name="category">
+      {% for value in categories %}{% if value %}<option value="{{ value }}" {% if value == filters.category %}selected{% endif %}>{{ value }}</option>{% else %}<option value="" {% if not filters.category %}selected{% endif %}>All SDKs</option>{% endif %}{% endfor %}
+    </select>
+  </label>
+  <label>Metric
+    <select name="counter">
+      {% for value in counter_options %}<option value="{{ value }}" {% if value == filters.counter %}selected{% endif %}>{{ counter_labels[value] }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Scale
+    <select name="scale">
+      {% for value in scale_options %}<option value="{{ value }}" {% if value == filters.scale %}selected{% endif %}>{{ value }}</option>{% endfor %}
+    </select>
+  </label>
+  <button class="primary" type="submit">Apply</button>
+</form>
+
+<div class="toolbar spread">
+  <div>
+    {% set n_avail = available_days | length %}
+    {% if n_avail == 0 %}
+      <strong>No {{ counter_labels[filters.counter] | lower }} snapshots stored yet.</strong> Run <code>github-tool hf-daily</code> (or <code>hf-snapshot</code>) once a day to accumulate the history these charts need.
+    {% else %}
+      <strong>{{ n_avail }}</strong> snapshot day{{ 's' if n_avail != 1 }} available ({{ available_days[0] }} → {{ available_days[-1] }}); the {{ filters.window_key }} window covers {{ covered_days | length }} of them.
+    {% endif %}
+  </div>
+  <div class="buttons">
+    <a class="button small" href="{{ series_json }}">Series JSON</a>
+  </div>
+</div>
+
+{% if chart %}
+<figure class="apps-chart-figure">
+  {{ chart }}
+  <figcaption>
+    {% if filters.scale == 'indexed' %}
+    <p class="muted app-scale-note">Chart indexed to each app's own window-start value (start&nbsp;=&nbsp;100) so a small fast riser is readable next to a big one; the table below keeps the absolute numbers.</p>
+    {% endif %}
+    <ul class="app-legend">
+      {% for entry in plotted %}
+      <li data-series="{{ loop.index0 }}" tabindex="0">
+        <span class="swatch" style="background: {{ entry.color }}"></span>
+        <a href="/hf/repo/{{ entry.row.repo.repo_id.split('/', 1)[0] }}/{{ entry.row.repo.repo_id.split('/', 1)[1] }}">{{ entry.row.repo.repo_id }}</a>
+        <span class="muted">{{ '%.1f' | format(entry.row.relative_pct) }}%</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </figcaption>
+</figure>
+{% endif %}
+
+{% if plotted %}
+{% set has_partial = plotted | selectattr('row.complete', 'equalto', False) | list %}
+<div class="tablewrap">
+<table class="grid">
+  <thead>
+    <tr>
+      <th scope="col">#</th>
+      <th scope="col">App</th>
+      <th scope="col">SDK</th>
+      <th scope="col" class="num">{{ counter_labels[filters.counter] }} start</th>
+      <th scope="col" class="num">Latest</th>
+      <th scope="col" class="num">Gain</th>
+      <th scope="col" class="num">Rise</th>
+      <th scope="col">History</th>
+      <th scope="col">Window</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for entry in plotted %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td><a href="/hf/repo/{{ entry.row.repo.repo_id.split('/', 1)[0] }}/{{ entry.row.repo.repo_id.split('/', 1)[1] }}">{{ entry.row.repo.repo_id }}</a></td>
+      <td>{{ entry.row.category }}</td>
+      <td class="num">{{ entry.row.baseline | signed }}</td>
+      <td class="num">{{ entry.row.latest | signed }}</td>
+      <td class="num">{{ entry.row.gain | signed }}</td>
+      <td class="num">{{ '%.1f' | format(entry.row.relative_pct) }}%</td>
+      <td>{{ entry.points | app_sparkline(counter=filters.counter) }}</td>
+      <td>{% if entry.row.complete %}complete{% else %}<span class="partial" title="Your snapshots do not cover the whole window; the rise is measured across the days stored">partial</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if has_partial %}
+<p class="muted app-partial-note">&ldquo;partial&rdquo; means your snapshots do not cover the whole window &mdash; the rise is measured across the days actually stored, never invented for the missing ones.</p>
+{% endif %}
+{% else %}
+<p>
+  {% if available_days %}
+  No space shows a measurable rise over the {{ filters.window_key }} window from the snapshots stored so far. A rise needs at least two observed days inside the window — keep running <code>github-tool hf-daily</code> and the chart fills in as history accumulates.
+  {% else %}
+  Index some Spaces and store a counter snapshot to start the history:
+  <pre><code>python -m github_tool hf-spaces --fetch --limit 30
+python -m github_tool hf-daily</code></pre>
+  {% endif %}
+</p>
+{% endif %}
+
+<script>
+/* Progressive enhancement only: hovering a legend entry dims every other
+   series so one Space's line can be traced. With JavaScript off the chart,
+   the legend, and the table below are all fully readable. */
+(function () {
+  var chart = document.querySelector('.apps-chart');
+  var legend = document.querySelector('.app-legend');
+  if (!chart || !legend || !chart.querySelectorAll('[data-series]').length) { return; }
+  function highlight(index) {
+    var nodes = chart.querySelectorAll('[data-series]');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].style.opacity = (index === null || nodes[i].getAttribute('data-series') === index) ? '1' : '0.15';
+    }
+  }
+  legend.addEventListener('mouseover', function (event) {
+    var item = event.target.closest('[data-series]');
+    highlight(item ? item.getAttribute('data-series') : null);
+  });
+  legend.addEventListener('mouseout', function () { highlight(null); });
+  legend.addEventListener('focusin', function (event) {
+    var item = event.target.closest('[data-series]');
+    highlight(item ? item.getAttribute('data-series') : null);
+  });
+  legend.addEventListener('focusout', function () { highlight(null); });
+})();
+</script>
+{% endblock %}

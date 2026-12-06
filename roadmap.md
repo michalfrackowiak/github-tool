@@ -307,3 +307,40 @@ Task list: [`docs/ui-improvements-plan.md`](docs/ui-improvements-plan.md) subtas
 - [x] 22.7 Regression tests: hit/miss/invalidation/version-bump, 304 round-trip, prewarm populates without blocking startup, exports share the cache, honesty stamp present on stale-while-revalidate pages.
 
 **Done when:** a second click on any hot view renders from cache in tens of milliseconds, a fresh crawl leaves the server serving instantly while refreshing in the background, the suite stays green.
+
+---
+
+# Phase 23 — Rising-applications trend charts (3–4 days)
+
+**Data reality (reviewed 2026-12-05):** applications = Hugging Face Spaces
+(300 tracked; `hf_repos.sdk` = gradio/docker/streamlit/static is the category;
+counters = `likes` + `trending_score`). `hf_daily` holds a single day of
+history, so long windows must degrade honestly: the view shows exactly the
+range with data and labels what is missing — never fabricated lines. A daily
+snapshot job feeds the charts over time.
+
+## 23.0 History accumulation (prerequisite)
+
+- [x] 23.0.1 `hf-daily` CLI command wrapping the existing `hf-snapshot` counters path with a `--quiet` mode suitable for a daily scheduler; document a Windows Task Scheduler / cron line in README. Already-written days are idempotent upserts (existing `save_hf_daily` behavior).
+
+## 23.1 Rising-apps engine
+
+- [x] 23.1.1 `rising_apps` query in the store/HF rankings layer: per-space series from `hf_daily` (likes, trending_score) over the available day range; growth metric = counter delta over the window normalized by the starting value (relative rise), absolute delta as tiebreaker; "rising" = positive delta and (for the future) acceleration.
+- [x] 23.1.2 Category support: category = `sdk` (gradio/docker/static/streamlit…), plus a per-category ranking so "top N per category" is a single pass (window function or grouped ordering), not N queries.
+- [x] 23.1.3 Honest window handling: requested windows (daily/weekly/monthly/3m/6m/12m) map to the available history; a window with no data returns an empty valid result plus a machine-readable `available_days` field; refusal-with-valid-list on a malformed window (parity with the existing 400 pattern).
+
+## 23.2 Chart view + JSON endpoint
+
+- [x] 23.2.1 `/apps/trends` page: filter bar (window: 7d/30d/90d/180d/365d; bucket: daily/weekly/monthly; top: 10/25/100; per-category cap: all/top-1/top-3/top-10; category picker; metric: likes/trending-score), a ranked table with sparklines, and a multi-series chart of the selected rows. Everything offline, no CDN.
+- [x] 23.2.2 Chart rendering: inline SVG (server-rendered or tiny vanilla JS) with hover legend; weekly/monthly buckets aggregate by ISO week / calendar month; the no-JS fallback is the table itself.
+- [x] 23.2.3 `/apps/trends/series.json` returning the same filtered series as data for external tools; same filters, same refusal semantics.
+- [x] 23.2.4 Cache integration: both routes render through the existing view cache (fingerprint/prewarm/ETag come for free); prewarm includes the default `/apps/trends` filters.
+
+## 23.3 Tests, review, docs
+
+- [x] 23.3.1 Regression tests: bucket math (daily→weekly→monthly), per-category cap, honest empty-window behavior, refusal parity, JSON/page parity, cache hit + invalidation on new hf_daily rows (data_version bump).
+- [x] 23.3.2 Code-reviewer round on the diff; every finding fixed with a regression test (docs/review-fixes.md).
+- [x] 23.3.3 UI-reviewer round (visual/layout/responsive/contrast, no-JS fallback); findings fixed.
+- [x] 23.3.4 Docs: README section, roadmap ticks, live-validation entry; rebuild the exe.
+
+**Done when:** with ≥7 days of accumulated history the chart shows a week of rising Spaces with every filter combination; with less, it says precisely what is available and renders that; the suite stays green.

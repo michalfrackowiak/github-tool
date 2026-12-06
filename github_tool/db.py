@@ -328,6 +328,7 @@ CREATE TABLE IF NOT EXISTS hf_daily (
     PRIMARY KEY (repo_id, kind, counter, day)
 );
 CREATE INDEX IF NOT EXISTS idx_hf_daily_series ON hf_daily(repo_id, counter, day DESC);
+CREATE INDEX IF NOT EXISTS idx_hf_daily_counter_day ON hf_daily(counter, kind, day);
 """
 
 
@@ -1290,6 +1291,102 @@ class Database:
                 (repo_id, counter, since.isoformat(), today.isoformat()),
             ).fetchone()
         return int(row["n"])
+
+    def hf_daily_days(
+        self,
+        counter: str,
+        *,
+        kind: str | None = None,
+        today: date | None = None,
+    ) -> list[date]:
+        """Every day this counter was snapshotted, oldest first, last 367 days.
+
+        The range matches the widest read the rising-apps engine makes (the
+        365d window's series read reaches ``window_start - 2``), so a day the
+        engine can actually use as a baseline is never missing from the
+        machine-readable availability list.
+
+        The machine-readable "what is available" answer behind the Phase 23
+        rising-apps view: scoped to one counter (and kind, because ``hf_daily``
+        is keyed by ``(repo_id, kind, counter, day)`` and a model and a space
+        sharing an id are two series), so a space page never claims days a
+        model's snapshots filled in.
+        """
+        today = today or utc_today()
+        cutoff = today - timedelta(days=367)
+        clauses = ["counter=?", "day>=?", "day<=?"]
+        params: list[Any] = [counter, cutoff.isoformat(), today.isoformat()]
+        if kind:
+            clauses.append("kind=?")
+            params.append(kind)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT day FROM hf_daily WHERE {' AND '.join(clauses)} "
+                "ORDER BY day",
+                params,
+            ).fetchall()
+        return [date.fromisoformat(row["day"]) for row in rows]
+
+    def bulk_hf_series(
+        self,
+        repo_ids: Sequence[str],
+        counter: str,
+        *,
+        kind: str | None = None,
+        since: date,
+        until: date,
+    ) -> dict[str, list[HFDay]]:
+        """Stored ``(day, value)`` series for many repos over one day range.
+
+        The Phase 23 rising-apps read: the whole candidate pool's raw series in
+        a single connection, batched like ``bulk_hf_windows`` so SQLite's
+        variable limit is never approached. ``kind`` filters the read because
+        the ``hf_daily`` key includes it — without the filter a repo that is
+        both a model and a space would merge two unrelated series.
+        """
+        ids = list(dict.fromkeys(str(i) for i in repo_ids))
+        if not ids:
+            return {}
+        series: dict[str, list[HFDay]] = {repo_id: [] for repo_id in ids}
+        clauses = ["counter=?", "day>=?", "day<=?"]
+        params: list[Any] = [counter, since.isoformat(), until.isoformat()]
+        if kind:
+            clauses.append("kind=?")
+            params.append(kind)
+        clause_sql = " AND ".join(clauses)
+        with self.connect() as conn:
+            for start in range(0, len(ids), 400):
+                chunk = ids[start : start + 400]
+                marks = ",".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"SELECT repo_id, day, value FROM hf_daily "
+                    f"WHERE repo_id IN ({marks}) AND {clause_sql} "
+                    f"ORDER BY repo_id, day",
+                    (*chunk, *params),
+                ):
+                    repo_id = str(row["repo_id"])
+                    if repo_id in series:
+                        series[repo_id].append(
+                            HFDay(date.fromisoformat(row["day"]), int(row["value"]))
+                        )
+        return series
+
+    def hf_sdk_values(self, kind: str | None = None) -> list[str]:
+        """Distinct stored SDK values, oldest-free alphabetical order.
+
+        The rising-apps category picker's vocabulary: data-driven, because the
+        SDKs present depend on what the crawl indexed, and a picker naming an
+        SDK the index never saw would be a 400 factory.
+        """
+        sql = "SELECT DISTINCT sdk FROM hf_repos WHERE sdk IS NOT NULL AND sdk != ''"
+        params: list[Any] = []
+        if kind:
+            sql += " AND kind=?"
+            params.append(kind)
+        sql += " ORDER BY sdk"
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [str(row["sdk"]) for row in rows]
 
     def hf_windows(
         self,

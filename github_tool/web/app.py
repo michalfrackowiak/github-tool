@@ -58,15 +58,25 @@ from ..keywords import (
 from ..trends import LEADERBOARD_CATEGORY_KEYS, window_is_complete
 from ..links import generate_links, generate_links_for_term
 from ..hf_rankings import (
+    APP_BUCKETS,
+    APP_CAP_KEYS,
+    APP_COUNTERS,
+    APP_SCALES,
+    APP_TOP_OPTIONS,
+    RISING_APP_KIND,
+    RISING_APP_WINDOWS,
     BOARD_CATEGORY_KEYS,
     HF_BOARD_TOP_OPTIONS,
     HF_COUNTERS,
     HF_COUNTER_LABELS,
     HF_WINDOWS,
     SORTS,
+    bucketize,
     hf_boards,
     hf_index_summary,
     hf_trends,
+    parse_app_filters,
+    rising_apps,
     valid_counters,
 )
 from ..hf_stats import hf_counter_series
@@ -141,6 +151,194 @@ templates.env.filters["urlencode"] = lambda value: quote(str(value), safe="")
 templates.env.filters["signed"] = lambda value, digits=0: format_signed(
     value, digits=digits
 )
+
+
+# Phase 23: rising-application charts. Everything here is server-rendered
+# inline SVG — no CDN, no chart library, no JS required for correctness. The
+# tiny script in the template only highlights a series on legend hover; with
+# JavaScript off, the ranked table with its sparklines is the fallback.
+
+# Cycle of series colors readable on the dark theme; a Space keeps its color
+# by rank, so the legend and the chart agree without per-render state. Hues
+# alternate so adjacent ranks (which often crowd together in the lower band
+# of an absolute chart) never share a color family, and the cycle is long
+# enough that top=25/100 does not visibly repeat within one chart.
+APP_SERIES_COLORS: tuple[str, ...] = (
+    "#4fd1c5",  # teal
+    "#f6ad55",  # orange
+    "#c084fc",  # purple
+    "#60a5fa",  # blue
+    "#f472b6",  # pink
+    "#a3e635",  # lime
+    "#fbbf24",  # amber
+    "#34d399",  # emerald
+    "#7dd3fc",  # sky
+    "#fb923c",  # tangerine
+    "#a78bfa",  # violet
+    "#f87171",  # red
+    "#2dd4bf",  # turquoise
+    "#e879f9",  # fuchsia
+    "#84cc16",  # grass
+    "#facc15",  # yellow
+    "#38bdf8",  # cerulean
+    "#fb7185",  # rose
+    "#818cf8",  # indigo
+    "#4ade80",  # green
+    "#fdba74",  # peach
+    "#67e8f9",  # cyan
+    "#d8b4fe",  # lilac
+    "#fca5a5",  # salmon
+    "#bef264",  # chartreuse
+)
+
+# Above this many plotted points the per-point hover circles are dropped and
+# each polyline carries a single <title> tooltip instead: 100 series × 365
+# days of circles would be a 36k-element DOM for one hover affordance.
+APP_CHART_POINT_BUDGET = 1_500
+
+
+def _app_sparkline_svg(
+    series: Sequence[tuple[str, int]],
+    *,
+    counter: str,
+    width: int = 140,
+    height: int = 36,
+) -> Markup:
+    """One row's bucketed history as a tiny inline SVG (the no-JS fallback).
+
+    Same shape as ``_sparkline_svg`` but counter-aware: a Space's history is
+    likes or trending score, never stars, so the label cannot say "stars".
+    Fewer than two bucket points means no trend is drawable and the cell says
+    so rather than drawing a dot.
+    """
+    label_word = HF_COUNTER_LABELS.get(counter, counter).lower()
+    if len(series) < 2:
+        return Markup('<span class="muted">—</span>')
+    values = [value for _, value in series]
+    lo, hi = min(values), max(values)
+    span = max(hi - lo, 1)
+    step = width / max(len(values) - 1, 1)
+    points = []
+    for i, value in enumerate(values):
+        x = round(i * step, 1)
+        y = round(height - ((value - lo) / span) * (height - 4) - 2, 1)
+        points.append(f"{x},{y}")
+    delta = values[-1] - values[0]
+    label = f"{series[0][0]} → {series[-1][0]} · {delta:+,} {label_word}"
+    safe_label = html.escape(label, quote=True)
+    return Markup(
+        f'<svg class="sparkline" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+        f'role="img" aria-label="{safe_label}">'
+        f'<polyline fill="none" stroke="currentColor" stroke-width="2" points="{" ".join(points)}"/></svg>'
+        f'<span class="muted app-spark-label">{safe_label}</span>'
+    )
+
+
+templates.env.filters["app_sparkline"] = _app_sparkline_svg
+
+
+def _apps_chart_svg(
+    plotted: Sequence[tuple[str, str, Sequence[tuple[str, float]]]],
+    *,
+    counter: str,
+    scale: str = "absolute",
+    width: int = 760,
+    height: int = 320,
+) -> Markup:
+    """The multi-series chart: one polyline per selected Space, inline SVG.
+
+    ``plotted`` carries ``(repo_id, color, bucketed points)`` per series. The
+    x domain is the sorted union of every series' bucket labels, so series
+    that start on different days still land on the same calendar grid; the y
+    scale spans every displayed value, so no series is drawn on a flattered
+    private axis. With ``scale='indexed'`` the caller has already re-expressed
+    each series in percent of its own baseline (start = 100) — the honest
+    escape hatch for an absolute range dominated by the biggest app — and the
+    axis is labelled to say so. Hover affordance is native SVG ``<title>``
+    tooltips — no JavaScript — and the whole thing is one ``<svg>`` a screen
+    reader gets an aria-label for.
+    """
+    label_word = HF_COUNTER_LABELS.get(counter, counter).lower()
+    indexed = scale == "indexed"
+
+    def fmt(value: float) -> str:
+        # Indexed values are percentages with decimals; absolute counters are
+        # integers. One formatter, honest at both scales.
+        if indexed:
+            return f"{value:,.1f}" if abs(value) < 100 else f"{value:,.0f}"
+        return f"{value:,}"
+
+    usable = [(repo_id, color, list(points)) for repo_id, color, points in plotted]
+    usable = [(r, c, p) for r, c, p in usable if len(p) >= 2]
+    if not usable:
+        return Markup("")
+    labels = sorted({label for _r, _c, points in usable for label, _v in points})
+    values = [value for _r, _c, points in usable for _label, value in points]
+    lo, hi = min(values), max(values)
+    if indexed:
+        lo = min(lo, 100.0)  # the baseline itself is part of the story
+        hi = max(hi, 100.0)
+    span = max(hi - lo, 1)
+    pad_left, pad_right, pad_top, pad_bottom = 56, 16, 14, 34
+    inner_w = width - pad_left - pad_right
+    inner_h = height - pad_top - pad_bottom
+    x_of = {
+        label: pad_left + (i * inner_w / max(len(labels) - 1, 1))
+        for i, label in enumerate(labels)
+    }
+
+    def y_of(value: float) -> float:
+        return round(pad_top + inner_h - ((value - lo) / span) * inner_h, 1)
+
+    def x_str(label: str) -> str:
+        return f"{x_of[label]:.1f}"
+
+    total_points = sum(len(points) for _r, _c, points in usable)
+    show_points = total_points <= APP_CHART_POINT_BUDGET
+    scale_note = ", indexed to start = 100" if indexed else ""
+    parts = [
+        f'<svg class="apps-chart" viewBox="0 0 {width} {height}" '
+        f'width="{width}" height="{height}" role="img" '
+        f'aria-label="Rising applications: {html.escape(label_word, quote=True)}'
+        f'{scale_note}">',
+        # Intermediate gridlines plus the axis extremes: enough grid to read
+        # a value off the chart without a JS axis library.
+    ]
+    for fraction in (0.25, 0.5, 0.75):
+        level = lo + span * fraction
+        y = y_of(level)
+        parts.append(
+            f'<line class="chart-grid" x1="{pad_left}" y1="{y:.1f}" '
+            f'x2="{width - pad_right}" y2="{y:.1f}"/>'
+        )
+    parts.extend(
+        [
+            f'<text class="chart-tick" x="4" y="{y_of(hi) + 4}">{fmt(hi)}</text>',
+            f'<text class="chart-tick" x="4" y="{y_of(lo) + 4}">{fmt(lo)}</text>',
+            f'<text class="chart-tick" x="{pad_left}" y="{height - 8}">{html.escape(labels[0])}</text>',
+            f'<text class="chart-tick" x="{width - pad_right}" y="{height - 8}" '
+            f'text-anchor="end">{html.escape(labels[-1])}</text>',
+        ]
+    )
+    for index, (repo_id, color, points) in enumerate(usable):
+        coords = " ".join(f"{x_str(label)},{y_of(value)}" for label, value in points)
+        safe_id = html.escape(repo_id, quote=True)
+        series_class = f"app-series s{index}"
+        parts.append(
+            f'<polyline class="{series_class}" data-series="{index}" fill="none" '
+            f'stroke="{color}" stroke-width="2" points="{coords}" '
+            f'"><title>{safe_id}</title></polyline>'
+        )
+        if show_points:
+            for label, value in points:
+                parts.append(
+                    f'<circle class="app-point" data-series="{index}" '
+                    f'cx="{x_str(label)}" cy="{y_of(value)}" r="2.5" '
+                    f'fill="{color}"><title>{safe_id} · {html.escape(label)}: '
+                    f"{fmt(value)} {label_word}</title></circle>"
+                )
+    parts.append("</svg>")
+    return Markup("".join(parts))
 
 
 def _parse_iso_timestamp(text: str) -> datetime | None:
@@ -3465,6 +3663,169 @@ def create_app(
                 export_json=f"/export.json?hf=1&view=repo&repo_id={quote(repo.repo_id, safe='')}",
             ),
         )
+
+    # ------------------------------------------------------------------
+    # Phase 23: rising applications. "Applications" are Hugging Face
+    # Spaces; the category is the Space's sdk; the rise is the counter's
+    # relative delta over the window. Both routes parse the same filters
+    # through the same helper and render through the same view cache, so the
+    # page, the JSON endpoint, and the cache can never disagree about what a
+    # request asked for.
+    # ------------------------------------------------------------------
+
+    def _apps_filters(
+        request: Request, valid_categories: Sequence[str]
+    ) -> tuple[Any, str | None]:
+        """Parse /apps/trends filters, refusing malformed values with the
+        valid list (the same sentence both routes raise)."""
+        return parse_app_filters(
+            request.query_params, valid_categories=valid_categories
+        )
+
+    def _apps_result(filters: Any) -> dict[str, Any]:
+        return rising_apps(database, **filters.query_kwargs())
+
+    def _indexed_points(
+        row: Any, points: list[tuple[str, int]]
+    ) -> list[tuple[str, float]]:
+        """Re-express one series in percent of its own window-start baseline.
+
+        The indexed scale's one owner: every value is ``value / baseline``,
+        with the zero-baseline convention (denominator at least 1) the engine
+        documents, so the chart, the legend, and series.json agree to the
+        decimal.
+        """
+        denominator = max(row.baseline, 1)
+        return [(label, round(value / denominator * 100, 2)) for label, value in points]
+
+    @app.get("/apps/trends", response_class=HTMLResponse)
+    def apps_trends_page(request: Request) -> HTMLResponse:
+        sdk_values = database.hf_sdk_values(kind=RISING_APP_KIND)
+        filters, error = _apps_filters(request, sdk_values)
+        if filters is None or error is not None:
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(
+                    request,
+                    message=error or "Invalid filters.",
+                    back_url="/apps/trends",
+                    back_label="Back to rising apps",
+                ),
+                status_code=400,
+            )
+        qs = _qs(filters.url_params())
+
+        def render() -> Response:
+            result = _apps_result(filters)
+            rows = result["rows"]
+            plotted = [
+                {
+                    "row": row,
+                    "color": APP_SERIES_COLORS[index % len(APP_SERIES_COLORS)],
+                    "points": bucketize(row.series, filters.bucket),
+                }
+                for index, row in enumerate(rows)
+            ]
+            if filters.scale == "indexed":
+                plotted = [
+                    {
+                        "row": entry["row"],
+                        "color": entry["color"],
+                        "points": _indexed_points(entry["row"], entry["points"]),
+                    }
+                    for entry in plotted
+                ]
+            chart = _apps_chart_svg(
+                [
+                    (entry["row"].repo.repo_id, entry["color"], entry["points"])
+                    for entry in plotted
+                ],
+                counter=filters.counter,
+                scale=filters.scale,
+            )
+            return templates.TemplateResponse(
+                request,
+                "apps_trends.html",
+                _context(
+                    request,
+                    nav="apps",
+                    rows=rows,
+                    plotted=plotted,
+                    chart=chart,
+                    filters=filters,
+                    window_options=RISING_APP_WINDOWS,
+                    bucket_options=APP_BUCKETS,
+                    top_options=APP_TOP_OPTIONS,
+                    cap_options=APP_CAP_KEYS,
+                    cap_labels={
+                        "all": "All per category",
+                        "top1": "Top 1",
+                        "top3": "Top 3",
+                        "top10": "Top 10",
+                    },
+                    counter_options=APP_COUNTERS,
+                    counter_labels=HF_COUNTER_LABELS,
+                    scale_options=APP_SCALES,
+                    categories=[""] + sdk_values,
+                    available_days=result["available_days"],
+                    covered_days=result["covered_days"],
+                    series_json=f"/apps/trends/series.json?{qs}",
+                ),
+            )
+
+        return _cached_view(request, VIEW_HF, render)
+
+    @app.get("/apps/trends/series.json")
+    def apps_trends_series(request: Request) -> Response:
+        filters, error = _apps_filters(
+            request, database.hf_sdk_values(kind=RISING_APP_KIND)
+        )
+        if filters is None or error is not None:
+            # Same refusal sentence the page raises, as plain text: parity is
+            # the contract, only the response shape differs.
+            return PlainTextResponse(error or "Invalid filters.", status_code=400)
+
+        def render() -> Response:
+            result = _apps_result(filters)
+            payload = {
+                "window": filters.window_key,
+                "window_days": filters.window,
+                "bucket": filters.bucket,
+                "top": filters.top,
+                "cap": filters.cap_key,
+                "counter": filters.counter,
+                "category": filters.category,
+                "scale": filters.scale,
+                "available_days": [day.isoformat() for day in result["available_days"]],
+                "covered_days": [day.isoformat() for day in result["covered_days"]],
+                "series": [
+                    {
+                        "repo_id": row.repo.repo_id,
+                        "url": row.repo.url,
+                        "sdk": row.category,
+                        "baseline": row.baseline,
+                        "latest": row.latest,
+                        "gain": row.gain,
+                        "relative_pct": row.relative_pct,
+                        "complete": row.complete,
+                        "points": [
+                            {"bucket": label, "value": value}
+                            for label, value in (
+                                _indexed_points(
+                                    row, bucketize(row.series, filters.bucket)
+                                )
+                                if filters.scale == "indexed"
+                                else bucketize(row.series, filters.bucket)
+                            )
+                        ],
+                    }
+                    for row in result["rows"]
+                ],
+            }
+            return JSONResponse(payload)
+
+        return _cached_view(request, VIEW_HF, render)
 
     @app.get("/export.csv")
     def export_csv(request: Request) -> Response:

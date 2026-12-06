@@ -4,6 +4,6 @@
 <div class="empty">
   <h1>Something went wrong</h1>
   <p>{{ message }}</p>
-  <p><a class="button" href="/">Back to Discover</a></p>
+  <p><a class="button" href="{{ back_url or '/' }}">{{ back_label or "Back to Discover" }}</a></p>
 </div>
 {% endblock %}

@@ -241,6 +241,84 @@ def test_hf_snapshot_is_refused_offline(tmp_path):
     assert main(["--offline", "hf-snapshot", "--db", db_path]) == 1
 
 
+def test_hf_daily_writes_the_same_rows_and_is_idempotent(tmp_path, capsys, monkeypatch):
+    """Phase 23.0.1: the scheduler wrapper stores exactly what hf-snapshot
+    stores, and a repeated run the same day overwrites rather than duplicates
+    (``save_hf_counters`` upserts the (repo, kind, counter, day) rows)."""
+    from github_tool.hf import HuggingFaceClient
+    from github_tool.db import Database
+    from github_tool.models import HFCounters
+
+    db_path = _seed(tmp_path)
+
+    def fake_detail(self, kind, repo_id):
+        likes = 400 if repo_id == "acme/small" else 60_000
+        return HFCounters(repo_id=repo_id, likes=likes, trending_score=3.5)
+
+    monkeypatch.setattr(HuggingFaceClient, "repo_detail", fake_detail)
+
+    assert main(["hf-daily", "--db", db_path]) == 0
+    first = json.loads(capsys.readouterr().out)
+    db = Database(db_path)
+    rows = db.hf_daily_rows("acme/small", "likes", 3)
+    assert rows[-1].day == utc_today()
+    assert rows[-1].value == 400
+
+    # A second run the same day: the stored rows are unchanged (an upsert, not
+    # a duplicate), and the run still exits 0.
+    assert main(["hf-daily", "--db", db_path]) == 0
+    capsys.readouterr()
+    assert db.hf_daily_rows("acme/small", "likes", 3) == rows
+    assert first["fetched"] == 2
+
+
+def test_hf_daily_quiet_prints_nothing_on_success(tmp_path, capsys, monkeypatch):
+    """--quiet is the scheduler mode: no stdout, exit code only."""
+    from github_tool.hf import HuggingFaceClient
+    from github_tool.models import HFCounters
+
+    db_path = _seed(tmp_path)
+
+    def fake_detail(self, kind, repo_id):
+        return HFCounters(repo_id=repo_id, likes=10)
+
+    monkeypatch.setattr(HuggingFaceClient, "repo_detail", fake_detail)
+
+    assert main(["hf-daily", "--db", db_path, "--quiet"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # Without --quiet the run reports its stats (and any cache clears).
+    assert main(["hf-daily", "--db", db_path]) == 0
+    assert capsys.readouterr().out.strip() != ""
+
+
+def test_hf_daily_quiet_still_reports_a_total_failure_on_stderr(
+    tmp_path, capsys, monkeypatch
+):
+    """A silent failure is the one thing --quiet may not do: a scheduler that
+    only watches stderr must see why the day was skipped."""
+    from github_tool.hf import HuggingFaceClient
+
+    db_path = _seed(tmp_path)
+
+    def broken_detail(self, kind, repo_id):
+        raise RuntimeError("hub down")
+
+    monkeypatch.setattr(HuggingFaceClient, "repo_detail", broken_detail)
+
+    assert main(["hf-daily", "--db", db_path, "--quiet"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""  # quiet stays quiet on stdout
+    assert '"errors"' in captured.err
+    assert '"fetched": 0' in captured.err
+
+
+def test_hf_daily_is_refused_offline(tmp_path):
+    db_path = _seed(tmp_path)
+
+    assert main(["--offline", "hf-daily", "--db", db_path]) == 1
+
+
 def test_hf_fetch_is_refused_offline(tmp_path):
     db_path = _seed(tmp_path)
 
@@ -304,6 +382,7 @@ def test_every_hf_option_has_help_text():
         "hf-trends",
         "hf-boards",
         "hf-links",
+        "hf-daily",
     ):
         sub = commands.choices[name]
         assert any(a.help for a in sub._actions), name

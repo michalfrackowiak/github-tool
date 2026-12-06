@@ -20,10 +20,11 @@ window instead of by window alone.
 
 from __future__ import annotations
 
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
-from .models import HFTrendRow, HFRepo, utc_today
+from .models import HFDay, HFTrendRow, HFRepo, utc_today
 
 
 # Ranking windows, identical to the GitHub trend engine's, so the UI, the CLI,
@@ -526,3 +527,395 @@ def window_label(days: int) -> str:
 def iter_counter_labels(kinds: Iterable[str]) -> dict[str, list[str]]:
     """The counters worth advertising per kind, for the UI and the CLI help."""
     return {kind: list(COUNTERS_BY_KIND.get(kind, ())) for kind in kinds}
+
+
+# ---------------------------------------------------------------------------
+# Phase 23: rising applications. "Applications" are Hugging Face Spaces (the
+# Hub's app kind), the category is the Space's ``sdk`` (gradio/docker/
+# static/streamlit), and the growth question is the relative one: how much did
+# the counter rise over the window, normalized by the value it started from.
+# The honesty rule is the Phase 16 one, applied to a chart instead of a table:
+# the view shows exactly the days ``hf_daily`` holds, labels what is missing,
+# and never draws a line into a day nobody snapshotted.
+# ---------------------------------------------------------------------------
+
+# The chart windows, keyed as the URL spells them. 180d has no equivalent in
+# ``HF_WINDOWS`` (the ranking engine's set) — this engine owns its own
+# vocabulary because a chart wants evenly spread horizons, not the ranking
+# set's today/7d/30d shortcuts.
+RISING_APP_WINDOWS: dict[str, int] = {
+    "7d": 7,
+    "30d": 30,
+    "90d": 90,
+    "180d": 180,
+    "365d": 365,
+}
+
+# Bucket spellings for the chart's x axis. A cumulative counter cannot be
+# summed across days, so a bucket carries the last value observed inside it.
+APP_BUCKETS: tuple[str, ...] = ("daily", "weekly", "monthly")
+
+APP_TOP_OPTIONS: tuple[int, ...] = (10, 25, 100)
+
+# Per-category cap spellings: how many rising spaces one ``sdk`` may
+# contribute to the ranked list. ``all`` is the uncapped ranking.
+APP_CAP_KEYS: tuple[str, ...] = ("all", "top1", "top3", "top10")
+APP_CAP_OPTIONS: dict[str, int | None] = {
+    "all": None,
+    "top1": 1,
+    "top3": 3,
+    "top10": 10,
+}
+
+# Kind this engine is about; "applications" are Spaces and nothing else, so a
+# model's like history can never masquerade as an app's.
+RISING_APP_KIND = "space"
+
+# The two counters a Space actually reports (see ``COUNTERS_BY_KIND``).
+APP_COUNTERS: tuple[str, ...] = COUNTERS_BY_KIND[RISING_APP_KIND]
+
+# Chart y-scale spellings. ``absolute`` plots the counters as stored;
+# ``indexed`` re-expresses every series in percent of its own window-start
+# baseline (start = 100), which is the honest escape hatch for a shared axis
+# whose absolute range is dominated by the biggest app: every line is still
+# computed from stored observations, only re-scaled, and the chart labels it.
+APP_SCALES: tuple[str, ...] = ("absolute", "indexed")
+
+
+@dataclass
+class RisingAppRow:
+    """One ranked Space: its observed rise over the window, plus the series.
+
+    ``series`` is the raw stored daily observations, oldest first — the chart
+    buckets them for display, but the evidence stays daily. ``complete`` is the
+    same bracket rule ``_hf_windows_from_rows`` applies: the stored series
+    reaches the window's start (two-day grace) and reaches today. A partial row
+    keeps its observed rise and is labelled, never hidden.
+    """
+
+    repo: HFRepo
+    category: str
+    baseline: int
+    latest: int
+    gain: int
+    relative_pct: float
+    complete: bool
+    series: list[HFDay]
+
+
+@dataclass(frozen=True)
+class AppTrendFilters:
+    """The parsed /apps/trends filter set — one owner for the page and the
+    JSON endpoint, so the two can never disagree about what was asked for.
+
+    Mirrors ``feeds.TrendFilters``: the values are exactly what the engine
+    accepts, and ``window_key``/``cap_key`` travel next to their resolved
+    values because the URL spells keys, not day counts.
+    """
+
+    window_key: str
+    window: int
+    bucket: str
+    top: int
+    cap_key: str
+    cap: int | None
+    category: str
+    counter: str
+    scale: str = "absolute"
+
+    def query_kwargs(self) -> dict[str, Any]:
+        """Keyword arguments for :func:`rising_apps` — one call owner."""
+        return {
+            "counter": self.counter,
+            "window_days": self.window,
+            "sdk": self.category or None,
+            "top": self.top,
+            "per_category_cap": self.cap,
+        }
+
+    def url_params(self) -> dict[str, str]:
+        """The URL vocabulary: the same names the page's form puts in links."""
+        params = {
+            "window": self.window_key,
+            "bucket": self.bucket,
+            "top": str(self.top),
+            "cap": self.cap_key,
+            "counter": self.counter,
+            "scale": self.scale,
+        }
+        if self.category:
+            params["category"] = self.category
+        return params
+
+
+def parse_app_filters(
+    params: Mapping[str, str],
+    *,
+    valid_categories: Sequence[str],
+) -> tuple[AppTrendFilters | None, str | None]:
+    """Parse the /apps/trends query, refusing every malformed value.
+
+    Returns ``(filters, None)`` or ``(None, message)``. The message is the
+    shared refusal-with-valid-list sentence, so the page and ``series.json``
+    raise it word for word the same way — the caller picks the response shape.
+    An unknown ``category`` is refused against the SDKs the index actually
+    holds: a picker option that would silently rank nothing is a lie, not a
+    filter.
+    """
+
+    def refuse(param: str, unknown: str, valid: Iterable[Any]) -> str:
+        return (
+            f"Unknown apps-trend {param}: {unknown!r}. "
+            f"Valid values: {', '.join(str(v) for v in valid)}."
+        )
+
+    window_key = params.get("window") or "7d"
+    if window_key not in RISING_APP_WINDOWS:
+        return None, refuse("window", window_key, RISING_APP_WINDOWS)
+    bucket = params.get("bucket") or "daily"
+    if bucket not in APP_BUCKETS:
+        return None, refuse("bucket", bucket, APP_BUCKETS)
+    top_raw = params.get("top") or "10"
+    if top_raw not in {str(value) for value in APP_TOP_OPTIONS}:
+        return None, refuse("top", top_raw, APP_TOP_OPTIONS)
+    cap_key = params.get("cap") or "all"
+    if cap_key not in APP_CAP_OPTIONS:
+        return None, refuse("per-category cap", cap_key, APP_CAP_KEYS)
+    counter = params.get("counter") or "likes"
+    if counter not in APP_COUNTERS:
+        return None, refuse("counter", counter, APP_COUNTERS)
+    scale = params.get("scale") or "absolute"
+    if scale not in APP_SCALES:
+        return None, refuse("scale", scale, APP_SCALES)
+    category = (params.get("category") or "").strip()
+    if category and category not in set(valid_categories):
+        return None, refuse("category", category, ("(all)", *valid_categories))
+    filters = AppTrendFilters(
+        window_key=window_key,
+        window=RISING_APP_WINDOWS[window_key],
+        bucket=bucket,
+        top=int(top_raw),
+        cap_key=cap_key,
+        cap=APP_CAP_OPTIONS[cap_key],
+        category=category,
+        counter=counter,
+        scale=scale,
+    )
+    return filters, None
+
+
+def bucket_key(day: date, bucket: str) -> str:
+    """The bucket label one observation day falls into.
+
+    Weekly buckets are ISO weeks (Monday-start, ``2026-W49`` spelling) and
+    monthly buckets are calendar months, so a bucket boundary is a fact of the
+    calendar rather than of when the snapshots happened to run.
+    """
+    if bucket == "weekly":
+        iso = day.isocalendar()
+        return f"{iso[0]:04d}-W{iso[1]:02d}"
+    if bucket == "monthly":
+        return f"{day.year:04d}-{day.month:02d}"
+    return day.isoformat()
+
+
+def bucketize(series: Sequence[HFDay], bucket: str) -> list[tuple[str, int]]:
+    """Aggregate a cumulative daily series into buckets, oldest first.
+
+    ``hf_daily`` holds cumulative counter values, so the honest aggregation is
+    "the value at the end of the bucket" — the last observation inside it —
+    never a sum, which would invent counter mass. The input must be sorted by
+    day, which every read in this module guarantees; a later observation in the
+    same bucket (a re-snapshot the same day, or a later day in the week)
+    overwrites the earlier one.
+    """
+    if bucket not in APP_BUCKETS:
+        raise ValueError(f"bucket must be one of {APP_BUCKETS}, got {bucket!r}")
+    out: list[tuple[str, int]] = []
+    for point in series:
+        key = bucket_key(point.day, bucket)
+        if out and out[-1][0] == key:
+            out[-1] = (key, point.value)
+        else:
+            out.append((key, point.value))
+    return out
+
+
+def cap_per_category(
+    rows: Sequence[RisingAppRow], cap: int | None
+) -> list[RisingAppRow]:
+    """Keep at most ``cap`` rows per category, preserving the ranking order.
+
+    One pass over the already-ranked list — the grouped-ordering shape the
+    roadmap asks for instead of one query per ``sdk``: the candidate pool and
+    the series read happen once, ranking happens once, and the cap is a count
+    per category while walking the ranked rows. Applied before the ``top``
+    truncation, so ``top=10, cap=top1`` shows the leader of each of ten SDKs
+    rather than ten leaders of one SDK.
+    """
+    if cap is None:
+        return list(rows)
+    if cap < 1:
+        raise ValueError("per-category cap must be at least 1")
+    kept: dict[str, int] = {}
+    out: list[RisingAppRow] = []
+    for row in rows:
+        count = kept.get(row.category, 0)
+        if count < cap:
+            kept[row.category] = count + 1
+            out.append(row)
+    return out
+
+
+def _app_window_readings(
+    series: Sequence[HFDay], *, window_days: int, today: date
+) -> tuple[int, int, bool] | None:
+    """(baseline, latest, complete) for one Space's series, or None.
+
+    The requested window is mapped onto the available history, never faked:
+    when a stored observation brackets the window start (two-day grace, the
+    ``_hf_windows_from_rows`` rule) and the latest observation reaches today
+    (same grace), the rise is measured baseline → latest across the full
+    window and is complete — even when the window holds only that one
+    interior point, because the stored pair is exactly a rising measurement
+    (a weekly snapshot cadence covers a 7d window this way). The
+    ``len(in_window) < 2`` rule only applies when no complete bracket exists:
+    fewer than two distinct in-window observations then means no rise is
+    measurable — a single day cannot rise — and the Space is left out rather
+    than shown with a fabricated flat line.
+
+    Documented divergence from ``_hf_windows_from_rows``: when a baseline
+    exists but is staler than the two-day grace, the gain here is measured
+    from that stored baseline (what the user's own history observed), while
+    the Phase 16 helper measures across the in-window span. ``rising_apps``
+    never reaches this shape (its series read starts two days before the
+    window), but the helper is module API, so the difference is stated.
+    """
+    window_start = today - timedelta(days=window_days)
+    in_window = [point for point in series if window_start < point.day <= today]
+    if not in_window:
+        return None
+    latest = in_window[-1]
+    at_or_before = [point for point in series if point.day <= window_start]
+    if at_or_before:
+        baseline = at_or_before[-1]
+        complete = (window_start - baseline.day).days <= 2 and (
+            today - latest.day
+        ).days <= 2
+        if complete:
+            return baseline.value, latest.value, True
+        if len(in_window) < 2:
+            return None
+        return baseline.value, latest.value, False
+    if len(in_window) < 2:
+        return None
+    # No stored baseline before the window: the first in-window day is the
+    # observed start. The rise is real but the window is not covered.
+    baseline = in_window[0]
+    return baseline.value, latest.value, False
+
+
+def rising_apps(
+    db,
+    *,
+    counter: str = "likes",
+    window_days: int = 7,
+    sdk: str | None = None,
+    top: int = 10,
+    per_category_cap: int | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Rank rising Spaces by relative counter growth over the window.
+
+    One candidate pool (``hf_repos`` where ``kind='space'``, optionally narrowed
+    to one ``sdk``), one series read (``bulk_hf_series``) — the Phase 16
+    one-pass rule, kept. Growth is the delta over the window normalized by the
+    starting value (a relative rise, so a 40-like app going +30 outranks a
+    60,000-like app going +30), with the absolute delta as tiebreaker; only
+    positive deltas rank, because "rising" is a direction, not a magnitude.
+    A baseline of zero (a brand-new Space's first snapshot) is normalized by
+    1 — the convention ``max(baseline_value, 1)`` — so 0 → 3 counts as 300%,
+    the same relative treatment every other baseline gets.
+
+    The returned dict carries the honest coverage facts alongside the rows:
+    ``available_days`` is every day this counter holds for Spaces (machine-
+    readable, so a caller can state exactly what history exists), and
+    ``covered_days`` is the part of it inside the requested window. A window
+    with no data at all yields an empty-but-valid result — ``rows: []`` with
+    ``available_days`` telling the truth about why.
+    """
+    if counter not in APP_COUNTERS:
+        raise ValueError(f"counter must be one of {APP_COUNTERS}, got {counter!r}")
+    if window_days not in set(RISING_APP_WINDOWS.values()):
+        raise ValueError(
+            f"window must be one of {sorted(set(RISING_APP_WINDOWS.values()))}, "
+            f"got {window_days!r}"
+        )
+    if top < 1:
+        raise ValueError("top must be at least 1")
+    if per_category_cap is not None and per_category_cap < 1:
+        raise ValueError("per_category_cap must be at least 1")
+    today = _today(today)
+
+    repos = _candidates(db, kind=RISING_APP_KIND, sdk=sdk)
+    available_days = db.hf_daily_days(counter, kind=RISING_APP_KIND, today=today)
+    window_start = today - timedelta(days=window_days)
+    covered_days = [day for day in available_days if window_start < day <= today]
+    result: dict[str, Any] = {
+        "rows": [],
+        "available_days": available_days,
+        "covered_days": covered_days,
+        "window_days": window_days,
+        "counter": counter,
+    }
+    if not repos:
+        return result
+    series_by_id = db.bulk_hf_series(
+        [repo.repo_id for repo in repos],
+        counter,
+        kind=RISING_APP_KIND,
+        since=window_start - timedelta(days=2),
+        until=today,
+    )
+    rows: list[RisingAppRow] = []
+    for repo in repos:
+        readings = _app_window_readings(
+            series_by_id.get(repo.repo_id, []),
+            window_days=window_days,
+            today=today,
+        )
+        if readings is None:
+            continue
+        baseline_value, latest_value, complete = readings
+        gain = latest_value - baseline_value
+        if gain <= 0:
+            # "Rising" is a direction: a flat or falling Space is honestly
+            # absent from a rising-apps ranking rather than ranked at zero.
+            continue
+        rows.append(
+            RisingAppRow(
+                repo=repo,
+                category=repo.sdk or "(none)",
+                baseline=baseline_value,
+                latest=latest_value,
+                gain=gain,
+                relative_pct=round(gain / max(baseline_value, 1) * 100, 2),
+                complete=complete,
+                series=list(series_by_id.get(repo.repo_id, [])),
+            )
+        )
+    # Complete windows first (the Phase 16 invariant — a partial row's rise
+    # is measured over a shorter span, so it must not outrank a complete one
+    # by rate alone), then relative rise, the absolute delta as tiebreaker,
+    # and the repo id last so equal numbers render in a stable order.
+    rows.sort(
+        key=lambda row: (
+            row.complete,
+            row.relative_pct,
+            row.gain,
+            row.repo.repo_id,
+        ),
+        reverse=True,
+    )
+    result["rows"] = cap_per_category(rows, per_category_cap)[:top]
+    return result

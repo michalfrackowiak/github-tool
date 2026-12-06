@@ -598,3 +598,21 @@ write (crawl, hf-snapshot, CLI insert) recomputes on the next click, and the
 crawler clears the table explicitly on completion. Suite after Phase 22:
 **654 tests pass, 0 skipped/xfailed**; `ruff format .`/`ruff check .` clean;
 `python -m mypy` clean.
+
+## Phase 23 — rising-applications trend charts (2026-12-05)
+
+- Suite: **709 passed, 0 skipped/xfailed** (~4 min); ruff format/check clean;
+  mypy clean over six source files (`hf_rankings.py` newly covered).
+- Engine verified against seeded histories: bracket-first window readings
+  (weekly-cadence brackets rank complete), per-category caps in one pass,
+  partial rows demoted, honest empty windows with machine-readable
+  `available_days`/`covered_days`.
+- Live page reviewed in a browser at 1280/728/360 px across 12-day, 1-day,
+  and 0-day seeded databases (UI reviewer round): filters round-trip and are
+  shareable via URL, cached repeat requests ~200 ms, empty/degraded states
+  graceful, no-JS fallback complete.
+- `hf_daily_days` EXPLAIN QUERY PLAN after the new index: index-only scan on
+  `idx_hf_daily_counter_day`, no temp B-tree.
+- History accumulation: `hf-daily` is idempotent (upsert), quiet on success,
+  loud on stderr on failure; scheduled daily runs fill the chart windows
+  (7d usable after ~8 days, 30d after ~32, and so on).

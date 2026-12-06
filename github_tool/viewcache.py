@@ -413,6 +413,8 @@ def prewarm_urls() -> list[str]:
         "/hf",
         "/hf/trends",
         "/hf/boards",
+        "/apps/trends",
+        "/apps/trends/series.json",
         "/",
         "/export.csv?trends=1",
         "/export.md?trends=1",

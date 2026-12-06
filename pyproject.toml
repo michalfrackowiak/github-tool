@@ -37,7 +37,7 @@ filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.mypy]
 # Loose config (Phase 18.4): the four core modules only, no strictness.
-files = ["github_tool/config.py", "github_tool/models.py", "github_tool/trends.py", "github_tool/db.py", "github_tool/viewcache.py"]
+files = ["github_tool/config.py", "github_tool/models.py", "github_tool/trends.py", "github_tool/db.py", "github_tool/viewcache.py", "github_tool/hf_rankings.py"]
 follow_imports = "silent"
 ignore_missing_imports = true
 check_untyped_defs = true

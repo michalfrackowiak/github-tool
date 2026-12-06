@@ -407,3 +407,54 @@ Recommended items also applied: `save_hf_daily`/`save_hf_counters` bump the
 write generation themselves (no ordering dependence on the paired
 `upsert_hf_repo`), and the fingerprint docstring no longer overstates the
 failure path.
+
+## Phase 23 — Rising-applications trend charts: review rounds over the first build
+
+Two parallel reviewer rounds (code + UI, the UI round visiting the live page
+in a browser at 1280/728/360 px against seeded 12-day, 1-day, and 0-day
+databases) verified the core machinery — one-pass category caps, cache keys
+and invalidation, refusal parity, ISO-week bucketing across year ends, no
+fabricated data points, the no-JS fallback, a11y — and found 3 code blockers,
+2 UI blockers, and 13 polish items. All fixed, each behavior change with a
+regression test:
+
+**Code blockers**
+1. A Space whose snapshots exactly bracket the window (e.g. a weekly cron
+   against the 7d view) was silently dropped: the ≥2-in-window-observations
+   rule ran before the baseline-bracket check. Bracket-first now: a complete
+   bracket (both ends within the two-day grace) measures with a single
+   interior point; the ≥2 rule applies only to the unbracketed path.
+2. `hf_daily_days` full-table-scanned on every uncached render (neither
+   existing index serves counter/day-led predicates) — new
+   `idx_hf_daily_counter_day(counter, kind, day)`, EXPLAIN now index-only.
+3. A test asserted the literal "2026-W" year — a deterministic failure from
+   January 1. Now shape-checked by regex, whatever the wall-clock year.
+
+**UI blockers**
+4. `.tablewrap` had no CSS rule, so the ranked table clipped at ≤728 px and
+   the complete/partial honesty column fell out of the viewport. Fixed
+   centrally in `style.css` (three HF templates shared the gap).
+5. The shared y-axis was dominated by the largest absolute app, compressing
+   every other series into the bottom of the plot. New honest escape hatch:
+   a `scale` filter (`absolute` | `indexed`), where indexed re-expresses each
+   series in percent of its own window-start baseline (start = 100), labelled
+   on the chart and in the legend; wired through the parser (refusal parity),
+   the form, the cache keys, and `series.json`.
+
+**Polish** — partial rows demoted below complete ones (Phase 16 invariant);
+the stale-baseline divergence from `_hf_windows_from_rows` documented; the
+new engine module added to mypy's file list (two `refuse()` arg-type errors
+fixed); the test docstring's arithmetic corrected; the zero-baseline
+normalization convention documented; `hf_daily_days` widened to 367 days so
+no baseline day the engine uses goes unlisted in `available_days`; the
+refusal message names the `counter` param; `hf_sdk_values` called once per
+render; empty states name the requested counter ("No trending score
+snapshots stored yet"); the series palette re-hued so adjacent ranks differ
+and extended to 25 colors for top=100, with faint y-gridlines; the refusal
+page links back to the view it was raised on; the "partial" explanation is
+rendered as visible text, not only a hover title; the legend highlight got a
+keyboard focus equivalent; `hf-daily --quiet` prints the stats to stderr
+when the run fails (a silent failure is the one thing quiet mode may not do).
+
+Suite after the Phase 23 rounds: **709 tests pass**; ruff and mypy clean
+(mypy now covering six source files).
