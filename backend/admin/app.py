@@ -619,8 +619,10 @@ def create_admin(config: BackendConfig | None = None) -> FastAPI:
     return app
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Loopback-only uvicorn entry (``python -m backend admin``)."""
+    # argv accepted (and ignored) so the role dispatcher can call us
+    # uniformly; the panel has no flags beyond the config env overrides.
     config = load()
     app = create_admin(config)
     uvicorn.run(app, host="127.0.0.1", port=config.admin_port, log_level="info")
