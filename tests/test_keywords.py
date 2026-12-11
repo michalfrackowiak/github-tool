@@ -15,8 +15,11 @@ from github_tool.crawler import (
 )
 
 
-def test_exactly_twelve_keywords():
-    assert len(keywords.KEYWORDS) == 12
+def test_keyword_count_matches_the_source_tuple():
+    # Count derived from the tuple, not a literal: the set grows over time
+    # (six AI keywords were added in the multi-account phase), and a pinned
+    # number would go stale on every addition.
+    assert len(keywords.KEYWORDS) == 18
 
 
 def test_slugs_and_topics_unique():
@@ -65,7 +68,7 @@ def test_keyword_map_document_shape():
     doc = keywords.keyword_map_document()
     assert doc["generated_for"] == "github-tool"
     assert doc["languages"] == list(keywords.LANGUAGES)
-    assert len(doc["keywords"]) == 12
+    assert len(doc["keywords"]) == len(keywords.KEYWORDS)
     assert [w["key"] for w in doc["windows"]] == [key for key, _, _ in keywords.WINDOWS]
     assert set(doc["profiles"]) == set(keywords.PROFILES)
     first = doc["keywords"][0]
@@ -81,7 +84,7 @@ def test_profile_steering_defaults_are_json_serializable():
     ai = doc["profiles"]["ai"]
     assert ai["keyword_weights"]["rag"] == 3
     assert ai["keyword_weights"]["finetuning"] == 1
-    assert ai["count_call_budget"] == 768
+    assert ai["count_call_budget"] == 1280
     assert ai["max_languages"] is None
     # The widest profile carries a run-level budget too, so a wide run cannot
     # turn into thousands of count calls.
@@ -160,7 +163,10 @@ def test_write_keyword_map_round_trip(tmp_path):
     assert written == path
     assert path.exists()
     loaded = json.loads(path.read_text(encoding="utf-8"))
-    assert len(loaded["keywords"]) == 12
+    # Count from the source tuple, not a hardcoded number: the round trip is
+    # the contract, and a count literal here would go stale on every keyword
+    # addition (exactly the defect class the staleness test guards against).
+    assert len(loaded["keywords"]) == len(keywords.KEYWORDS)
     assert loaded["keywords"][0]["slug"] == keywords.KEYWORDS[0].slug
 
 

@@ -194,6 +194,96 @@
       ]
     },
     {
+      "name": "Diffusion",
+      "slug": "diffusion",
+      "topic": "diffusion-models",
+      "phrases": [
+        "diffusion model",
+        "stable diffusion"
+      ],
+      "description": "Diffusion models and image generation",
+      "variants": [
+        "topic:diffusion-models",
+        "\"diffusion model\"",
+        "\"stable diffusion\""
+      ]
+    },
+    {
+      "name": "Transformers",
+      "slug": "transformers",
+      "topic": "transformers",
+      "phrases": [
+        "transformer model",
+        "attention mechanism"
+      ],
+      "description": "Transformer architectures and training libraries",
+      "variants": [
+        "topic:transformers",
+        "\"transformer model\"",
+        "\"attention mechanism\""
+      ]
+    },
+    {
+      "name": "Vision",
+      "slug": "vision",
+      "topic": "computer-vision",
+      "phrases": [
+        "computer vision",
+        "image classification"
+      ],
+      "description": "Computer vision and multimodal perception",
+      "variants": [
+        "topic:computer-vision",
+        "\"computer vision\"",
+        "\"image classification\""
+      ]
+    },
+    {
+      "name": "LLM Eval",
+      "slug": "llm-eval",
+      "topic": "llm-evaluation",
+      "phrases": [
+        "llm evaluation",
+        "model benchmark"
+      ],
+      "description": "LLM evaluation, benchmarks, and harnesses",
+      "variants": [
+        "topic:llm-evaluation",
+        "\"llm evaluation\"",
+        "\"model benchmark\""
+      ]
+    },
+    {
+      "name": "Speech",
+      "slug": "speech",
+      "topic": "speech-recognition",
+      "phrases": [
+        "speech recognition",
+        "text to speech"
+      ],
+      "description": "Speech recognition and synthesis",
+      "variants": [
+        "topic:speech-recognition",
+        "\"speech recognition\"",
+        "\"text to speech\""
+      ]
+    },
+    {
+      "name": "Prompt Eng",
+      "slug": "prompt-eng",
+      "topic": "prompt-engineering",
+      "phrases": [
+        "prompt engineering",
+        "system prompt"
+      ],
+      "description": "Prompt engineering and prompt management",
+      "variants": [
+        "topic:prompt-engineering",
+        "\"prompt engineering\"",
+        "\"system prompt\""
+      ]
+    },
+    {
       "name": "Self-hosted",
       "slug": "self-hosted",
       "topic": "self-hosted",
@@ -237,6 +327,12 @@
         "inference",
         "embeddings",
         "finetuning",
+        "diffusion",
+        "transformers",
+        "vision",
+        "llm-eval",
+        "speech",
+        "prompt-eng",
         "self-hosted",
         "devtools"
       ],
@@ -267,7 +363,13 @@
         "mcp",
         "inference",
         "embeddings",
-        "finetuning"
+        "finetuning",
+        "diffusion",
+        "transformers",
+        "vision",
+        "llm-eval",
+        "speech",
+        "prompt-eng"
       ],
       "languages": [
         "Python",
@@ -284,12 +386,18 @@
         "agents": 2,
         "vector-db": 2,
         "mcp": 2,
+        "diffusion": 2,
+        "transformers": 2,
+        "vision": 2,
         "inference": 1,
         "embeddings": 1,
-        "finetuning": 1
+        "finetuning": 1,
+        "llm-eval": 1,
+        "speech": 1,
+        "prompt-eng": 1
       },
       "max_languages": null,
-      "count_call_budget": 768
+      "count_call_budget": 1280
     },
     "systems": {
       "keywords": [

@@ -19,7 +19,7 @@ def test_init_db_creates_database(tmp_path, capsys):
     assert "Database ready" in out.out
 
 
-def test_keywords_json_writes_twelve_keywords(tmp_path, capsys):
+def test_keywords_json_writes_the_full_keyword_map(tmp_path, capsys):
     path = tmp_path / "keywords.json"
     code = main(["keywords", "--json", str(path)])
     out = capsys.readouterr()
@@ -27,7 +27,9 @@ def test_keywords_json_writes_twelve_keywords(tmp_path, capsys):
     assert path.exists()
     assert "Wrote" in out.out
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert len(payload["keywords"]) == 12
+    from github_tool import keywords as kw
+
+    assert len(payload["keywords"]) == len(kw.KEYWORDS)
 
 
 def test_links_prints_search_and_trending_urls(capsys):
