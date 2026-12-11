@@ -83,9 +83,11 @@ def _db(settings: Settings) -> Database:
 
 
 def _client(settings: Settings, db: Database) -> GitHubClient:
-    # CLI paths use the settings token only: stored accounts are a crawler
-    # concern (multiplied limits), wired in web/crawl.py's run_crawl_job.
-    return GitHubClient(settings, cache=db)
+    # CLI crawls rotate across the stored accounts exactly like the web worker
+    # (multiplied limits, per-account search throttle). Non-crawl CLI paths
+    # that never hit the API simply carry tokens they never use.
+    tokens = db.list_github_account_tokens()
+    return GitHubClient(settings, cache=db, tokens=tokens if tokens else None)
 
 
 def _clip(value: Any, width: int) -> str:
