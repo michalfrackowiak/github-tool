@@ -113,6 +113,10 @@ class GitHubClient:
         self._sleep = sleep
         self._clock = clock
         self._last_search = 0.0
+        # Per-ACCOUNT search budgets: GitHub's 30 searches/minute is per
+        # account, so the throttle tracks when each token last searched and
+        # spreads requests across the pool (interval/N effective rate).
+        self._token_last_search: dict[str, float] = {}
         self.rate_limits: dict[str, RateLimit] = {}
         self._tokens = self._effective_tokens(settings, tokens)
         self._token_index = 0
@@ -428,13 +432,33 @@ class GitHubClient:
         return data
 
     def _throttle_search(self) -> None:
+        """Space search requests per ACCOUNT, not per client.
+
+        GitHub's 30 searches/minute is a per-account budget, so with N tokens
+        the pool can honestly serve a search every interval/N: pick whichever
+        account's own budget recovers soonest, sleep only until it is ready,
+        and let the throttled request ride that credential (the pool index is
+        set here, and rotation on top of it still works — it advances FROM
+        whatever token was chosen). With a single token — or the anonymous
+        entry, which is one candidate like any other — this is exactly the old
+        global sleep: one candidate, same interval, same token.
+        """
         interval = self.settings.search_min_interval
         if interval <= 0:
             self._last_search = self._clock()
             return
-        elapsed = self._clock() - self._last_search
-        if elapsed < interval:
-            self._sleep(interval - elapsed)
+        now = self._clock()
+        candidates = []
+        for index, token in enumerate(self._tokens):
+            tail = self._token_tail(token)
+            ready_at = self._token_last_search.get(tail, 0.0) + interval
+            candidates.append((max(ready_at - now, 0.0), index))
+        candidates.sort()
+        wait, index = candidates[0]
+        if wait > 0:
+            self._sleep(wait)
+        self._token_last_search[self._token_tail(self._tokens[index])] = self._clock()
+        self._token_index = index
         self._last_search = self._clock()
 
     # ---------------------------------------------------------------- search

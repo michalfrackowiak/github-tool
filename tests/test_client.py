@@ -712,3 +712,80 @@ def test_revoked_single_token_401_raises_immediately(settings):
     assert "token-dead0000" not in str(excinfo.value)
     assert calls == [1]  # a rejected credential is not retried
     assert sleeps == []
+
+
+def test_search_throttle_spreads_across_accounts(settings):
+    """The 30 searches/minute budget is per account, so the throttle must be.
+
+    With two tokens the pool serves alternating searches on each credential:
+    the first two requests go out immediately (one per account), and only when
+    both accounts' budgets are warm does a request sleep — half of what a
+    single account would have waited by the fourth request.
+    """
+    search = load_fixture("search_repositories.json")
+    auths: list[str | None] = []
+    clock = {"now": 1_000.0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    def advancing_sleep(seconds: float) -> None:
+        clock["now"] += seconds  # a real sleep lets the budget recover
+
+    sleeps: list[float] = []
+    tuned = replace(settings, search_min_interval=2.0)
+    client = GitHubClient(
+        tuned,
+        transport=httpx.MockTransport(handler),
+        sleep=lambda seconds: (sleeps.append(seconds), advancing_sleep(seconds)),
+        clock=lambda: clock["now"],
+        tokens=["token-bbbb2222"],
+    )
+    try:
+        for _ in range(4):
+            client.search_repositories("rag")
+    finally:
+        client.close()
+
+    # The settings token and the stored account alternate — the pool spreads
+    # the load instead of stacking every request on one credential.
+    assert auths == [
+        "Bearer test-token",
+        "Bearer token-bbbb2222",
+        "Bearer test-token",
+        "Bearer token-bbbb2222",
+    ]
+    # Third call: both budgets warm, the soonest-ready account is 2s away.
+    # Fourth call: the other account's budget recovered during that sleep.
+    assert sleeps == [2.0]
+    # Per-account bookkeeping, not a single global stamp.
+    assert client._token_last_search == {"oken": 1002.0, "2222": 1002.0}
+
+
+def test_search_throttle_single_token_matches_legacy_behaviour(settings):
+    """One account: the throttle is the old global sleep, exactly."""
+    search = load_fixture("search_repositories.json")
+    clock = {"now": 1_000.0}
+    auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    sleeps: list[float] = []
+    tuned = replace(settings, search_min_interval=2.0)
+    client = GitHubClient(
+        tuned,
+        transport=httpx.MockTransport(handler),
+        sleep=lambda seconds: (sleeps.append(seconds), clock.__setitem__("now", clock["now"] + seconds)),
+        clock=lambda: clock["now"],
+    )
+    try:
+        client.search_repositories("rag")
+        client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert auths == ["Bearer test-token", "Bearer test-token"]
+    assert sleeps == [2.0]  # first request free, second waits the interval
