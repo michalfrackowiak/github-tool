@@ -154,6 +154,11 @@ button.danger { color: var(--danger); border-color: #4b2222; background: #1a1111
 .badge.completed { color: var(--gain); }
 .badge.paused, .badge.running { color: var(--warn); }
 .badge.failed { color: var(--danger); }
+/* Account tokens reuse the badge vocabulary with their own three states:
+   verified-ok, rejected, and not-yet-checked. */
+.badge.ok { color: var(--gain); }
+.badge.invalid { color: var(--danger); }
+.badge.unverified { color: var(--muted); }
 .banner {
   margin: 14px 0; padding: 10px 14px; border-radius: 9px;
   background: #2a2113; border: 1px solid #4b3a1f; color: #fbd38d;

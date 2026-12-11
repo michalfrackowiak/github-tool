@@ -1002,6 +1002,233 @@ def test_crawl_runner_exception_marks_job_failed(web, db):
     assert db.active_crawl_job() is None
 
 
+class RefreshClient(FakeClient):
+    """FakeClient plus the ``refresh_rate_limits`` rows the accounts route reads."""
+
+    def __init__(self, rows: list[dict]):
+        super().__init__()
+        self.rows = rows
+
+    def refresh_rate_limits(self) -> list[dict]:
+        return list(self.rows)
+
+
+def _rate_row(tail: str, *, ok: bool = True, error: str | None = None) -> dict:
+    """One ``refresh_rate_limits`` row shaped like the real client's output."""
+    return {
+        "token_tail": tail,
+        "ok": ok,
+        "error": error,
+        "core_remaining": 4999 if ok else None,
+        "core_limit": 5000 if ok else None,
+        "core_reset": "2026-11-24T18:00:00Z" if ok else None,
+        "search_remaining": 28 if ok else None,
+        "search_limit": 30 if ok else None,
+        "search_reset": "2026-11-24T17:00:00Z" if ok else None,
+    }
+
+
+def test_add_account_round_trip_hides_the_raw_token(web, db):
+    client = web(client=FakeClient())
+    response = client.post(
+        "/crawl/accounts/add",
+        data={"label": "work", "token": "ghp_secret_1234abcd"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/crawl#accounts"
+
+    page = client.get("/crawl")
+    assert page.status_code == 200
+    assert "work" in page.text
+    assert "••••abcd" in page.text
+    # The raw token must never reach the page, the DB listing, or the HTML.
+    assert "ghp_secret_1234abcd" not in page.text
+    assert all(
+        "ghp_secret_1234abcd" not in str(account) for account in db.list_github_accounts()
+    )
+
+
+def test_add_account_refuses_empty_and_oversized_fields(web, db):
+    client = web(client=FakeClient())
+    for data in (
+        {"label": "", "token": "ghp_x"},
+        {"label": "work", "token": ""},
+        {"label": "x" * 65, "token": "ghp_x"},
+        {"label": "work", "token": "x" * 256},
+    ):
+        response = client.post("/crawl/accounts/add", data=data, follow_redirects=False)
+        assert response.status_code == 400, data
+    assert db.list_github_accounts() == []
+
+
+def test_add_account_duplicate_label_is_a_conflict(web, db):
+    client = web(client=FakeClient())
+    first = client.post(
+        "/crawl/accounts/add",
+        data={"label": "work", "token": "ghp_one"},
+        follow_redirects=False,
+    )
+    assert first.status_code == 303
+    second = client.post(
+        "/crawl/accounts/add",
+        data={"label": "work", "token": "ghp_two"},
+        follow_redirects=False,
+    )
+    assert second.status_code == 409
+    assert "could not add account" in second.text.lower()
+    assert len(db.list_github_accounts()) == 1
+
+
+def test_delete_account_removes_the_row_and_404s_unknown(web, db):
+    client = web(client=FakeClient())
+    db.add_github_account("work", "ghp_secret_1234abcd")
+    account_id = db.list_github_accounts()[0]["id"]
+
+    response = client.post(
+        "/crawl/accounts/delete",
+        data={"account_id": str(account_id)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert db.list_github_accounts() == []
+
+    gone = client.post(
+        "/crawl/accounts/delete",
+        data={"account_id": str(account_id)},
+        follow_redirects=False,
+    )
+    assert gone.status_code == 404
+    garbage = client.post(
+        "/crawl/accounts/delete", data={"account_id": "abc"}, follow_redirects=False
+    )
+    assert garbage.status_code == 404
+
+
+def test_refresh_persists_rate_limits_per_account(web, db):
+    db.add_github_account("good", "ghp_1111good")
+    db.add_github_account("bad", "ghp_2222bad")
+    rows = [
+        _rate_row("good"),
+        _rate_row("2bad", ok=False, error="Bad credentials"),
+        # The env token also shows up in the client's rows but has no DB row.
+        _rate_row("envz"),
+    ]
+    client = web(client=RefreshClient(rows))
+
+    response = client.post("/crawl/accounts/refresh", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/crawl#accounts"
+
+    by_label = {a["label"]: a for a in db.list_github_accounts()}
+    good, bad = by_label["good"], by_label["bad"]
+    assert good["status"] == "ok"
+    assert good["error"] is None
+    assert good["core_remaining"] == 4999
+    assert good["core_limit"] == 5000
+    assert good["search_remaining"] == 28
+    assert good["checked_at"]
+    assert bad["status"] == "invalid"
+    assert bad["error"] == "Bad credentials"
+    assert bad["core_limit"] is None
+
+
+def test_refresh_offline_is_refused(web, db):
+    client = web(offline=True, client=FakeClient())
+    response = client.post("/crawl/accounts/refresh", follow_redirects=False)
+    assert response.status_code == 503
+    assert "offline" in response.text.lower()
+
+
+def test_refresh_network_failure_shows_a_friendly_error(web, db):
+    class FailingRefreshClient(FakeClient):
+        def refresh_rate_limits(self):
+            raise GitHubError("rate limit check unavailable")
+
+    db.add_github_account("work", "ghp_secret_1234abcd")
+    client = web(client=FailingRefreshClient())
+    response = client.post("/crawl/accounts/refresh", follow_redirects=False)
+    assert response.status_code == 502
+    assert "Could not check rate limits" in response.text
+    assert "Traceback" not in response.text
+    # The stored account is untouched: no check, no state change.
+    assert db.list_github_accounts()[0]["status"] == "unverified"
+
+
+def test_run_crawl_job_passes_stored_tokens_to_the_client(db, settings, monkeypatch):
+    """The default client path feeds every stored token into GitHubClient."""
+    import github_tool.web.crawl as crawl_mod
+    from github_tool.crawler import CrawlSummary
+
+    class FakeCrawler:
+        def __init__(self, settings, database, client):
+            pass
+
+        def run(self, **kwargs):
+            return CrawlSummary(
+                run_id="run-id",
+                profile="ai",
+                status="completed",
+                slices_total=1,
+                slices_done=1,
+                repos_seen=0,
+                repos_inserted=0,
+            )
+
+    captured: dict = {}
+
+    def recording_client(settings, cache=None, tokens=None):
+        captured["tokens"] = tokens
+
+        class _Client:
+            def close(self):
+                pass
+
+        return _Client()
+
+    monkeypatch.setattr(crawl_mod, "GitHubClient", recording_client)
+    db.add_github_account("one", "ghp_1111one")
+    db.add_github_account("two", "ghp_2222two")
+    run_crawl_job(settings, "job-tokens", {"profile": "ai"}, db, crawler_factory=FakeCrawler)
+    assert captured["tokens"] == ["ghp_1111one", "ghp_2222two"]
+
+
+def test_run_crawl_job_without_accounts_passes_no_tokens(db, settings, monkeypatch):
+    """A fresh install keeps the env-token-only path: tokens is None."""
+    import github_tool.web.crawl as crawl_mod
+    from github_tool.crawler import CrawlSummary
+
+    class FakeCrawler:
+        def __init__(self, settings, database, client):
+            pass
+
+        def run(self, **kwargs):
+            return CrawlSummary(
+                run_id="run-id",
+                profile="ai",
+                status="completed",
+                slices_total=1,
+                slices_done=1,
+                repos_seen=0,
+                repos_inserted=0,
+            )
+
+    captured: dict = {}
+
+    def recording_client(settings, cache=None, tokens=None):
+        captured["tokens"] = tokens
+
+        class _Client:
+            def close(self):
+                pass
+
+        return _Client()
+
+    monkeypatch.setattr(crawl_mod, "GitHubClient", recording_client)
+    run_crawl_job(settings, "job-no-tokens", {"profile": "ai"}, db, crawler_factory=FakeCrawler)
+    assert captured["tokens"] is None
+
+
 def test_crawl_auto_refresh_is_in_document_head(web):
     client = web(client=FakeClient())
     client.app.state.crawl_runner = lambda job_id, params: None
@@ -3597,3 +3824,55 @@ def test_home_page_has_feed_autodiscovery(web):
     assert "keyword=rag" in feed_href
     assert "language=Python" in feed_href
     assert "window=30d" in feed_href
+
+
+def test_run_crawl_job_excludes_invalid_accounts(db, settings, monkeypatch):
+    """A token the probe marked invalid must not reach the crawler pool."""
+    import github_tool.web.crawl as crawl_mod
+    from github_tool.crawler import CrawlSummary
+
+    class FakeCrawler:
+        def __init__(self, settings, database, client):
+            pass
+
+        def run(self, **kwargs):
+            return CrawlSummary(
+                run_id="run-id",
+                profile="ai",
+                status="completed",
+                slices_total=1,
+                slices_done=1,
+                repos_seen=0,
+                repos_inserted=0,
+            )
+
+    captured: dict = {}
+
+    def recording_client(settings, cache=None, tokens=None):
+        captured["tokens"] = tokens
+
+        class _Client:
+            def close(self):
+                pass
+
+        return _Client()
+
+    monkeypatch.setattr(crawl_mod, "GitHubClient", recording_client)
+    db.add_github_account("healthy", "ghp_1111one")
+    revoked = db.add_github_account("revoked", "ghp_2222two")
+    db.update_github_account_status(revoked["id"], status="invalid", error="401")
+    run_crawl_job(settings, "job-skip-invalid", {"profile": "ai"}, db, crawler_factory=FakeCrawler)
+    assert captured["tokens"] == ["ghp_1111one"]
+
+
+def test_check_limits_button_works_from_an_empty_form(web, db):
+    """The refresh button lives inside the required-field add form; without
+    formnovalidate the browser blocks the submit when the form is empty —
+    the primary first-run scenario — so the attribute must be present."""
+    html = web(client=FakeClient()).get("/crawl").text
+    assert "formnovalidate" in html
+    # And the button's alternate formaction must still point at the refresh
+    # route even though the surrounding form posts to /crawl/accounts/add.
+    assert html.index('formaction="/crawl/accounts/refresh"') < html.index(
+        'formmethod="post"'
+    )

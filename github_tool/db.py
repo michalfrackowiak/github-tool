@@ -30,6 +30,15 @@ def _parse_date(value: str | None) -> date | None:
 
 SCHEMA_VERSION = 3
 
+# Sentinel for ``update_github_account_status``: a plain ``None`` keyword means
+# "not provided — leave the column alone", while passing ``UNSET`` explicitly
+# means "clear this nullable column to NULL" (e.g. wiping a stale error after a
+# successful probe). ``None`` cannot carry both meanings, and the probe caller
+# needs both — hence a module-level sentinel object instead of a magic string.
+# Public (no underscore): callers outside this module — the web refresh route
+# and tests — legitimately need to import it.
+UNSET: Any = object()
+
 # Repo columns needed to rank and list repositories. Excludes the README text,
 # which listing/ranking paths never read, so those queries stay cheap.
 _REPO_SUMMARY_SELECT = (
@@ -157,6 +166,32 @@ CREATE TABLE IF NOT EXISTS search_history (
     params TEXT NOT NULL,
     source TEXT NOT NULL,
     result_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+-- Phase 24: multi-account token rotation. One row per GitHub PAT the user
+-- registers. Tokens live in the local SQLite store (the same place the rest of
+-- the crawl state lives), never in the repo; every read path that leaves this
+-- class MUST go through ``list_github_accounts`` (which projects the token to
+-- its last four characters) so no UI or export can ever print a full token.
+-- ``status`` is one of 'ok' | 'invalid' | 'unverified' and is only ever written
+-- by the explicit /rate_limit probe (``GitHubClient.refresh_rate_limits``), so a
+-- row added but never checked stays 'unverified' — the UI shows the truth
+-- instead of guessing. The core_*/search_* columns mirror the /rate_limit
+-- payload for the account, refreshed with each probe.
+CREATE TABLE IF NOT EXISTS github_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL UNIQUE,
+    token TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'unverified',
+    error TEXT,
+    core_remaining INTEGER,
+    core_limit INTEGER,
+    core_reset TEXT,
+    search_remaining INTEGER,
+    search_limit INTEGER,
+    search_reset TEXT,
+    checked_at TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -1916,6 +1951,210 @@ class Database:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM saved_searches WHERE name=?", (name,))
             return cur.rowcount > 0
+
+    # -------------------------------------------------------- github accounts
+    # The one rule for this section: the raw token never leaves the store. Rows
+    # are projected through ``_row_to_account`` which replaces the token with
+    # its last four characters, and the only raw-token read is
+    # ``list_github_account_tokens`` — used solely to feed the crawler client,
+    # never a UI, log, or export.
+
+    @staticmethod
+    def _row_to_account(row: sqlite3.Row) -> dict[str, Any]:
+        """Project a github_accounts row for display: token -> token_tail.
+
+        The full token is dropped here, at the single mapping point, rather than
+        trusting every caller to omit it. ``token_tail`` is enough for a human to
+        recognise which credential a row is (and enough for the client to key its
+        per-token rate-limit bookkeeping) while being useless as a credential.
+        """
+        token = row["token"]
+        return {
+            "id": int(row["id"]),
+            "label": row["label"],
+            "token_tail": token[-4:],
+            "status": row["status"],
+            "error": row["error"],
+            "core_remaining": row["core_remaining"],
+            "core_limit": row["core_limit"],
+            "core_reset": row["core_reset"],
+            "search_remaining": row["search_remaining"],
+            "search_limit": row["search_limit"],
+            "search_reset": row["search_reset"],
+            "checked_at": row["checked_at"],
+            "created_at": row["created_at"],
+        }
+
+    def add_github_account(self, label: str, token: str) -> dict[str, Any]:
+        """Register one GitHub PAT; returns the projected row (no raw token).
+
+        Refused, never coerced: whitespace around a pasted label or token is
+        trimmed (a form paste routinely ends with a newline) but an empty label
+        or token is a ValueError, not something stored and patched later.
+        Duplicate labels and duplicate tokens raise ValueError with messages
+        meant for the UI: they name which of the two constraints fired and, for
+        a duplicate token, show only the existing row's tail, never its token.
+        The UNIQUE constraints in the schema are the backstop; the explicit
+        checks exist so the error message can say *which* duplicate it was —
+        an IntegrityError from SQLite cannot distinguish label from token.
+        """
+        label = (label or "").strip()
+        token = (token or "").strip()
+        if not label:
+            raise ValueError("Account label must not be empty.")
+        if not token:
+            raise ValueError("Account token must not be empty.")
+        with self.connect() as conn:
+            if conn.execute(
+                "SELECT 1 FROM github_accounts WHERE label=?", (label,)
+            ).fetchone():
+                raise ValueError(
+                    f"An account labeled {label!r} already exists. "
+                    "Choose a different label."
+                )
+            if conn.execute(
+                "SELECT 1 FROM github_accounts WHERE token=?", (token,)
+            ).fetchone():
+                raise ValueError(
+                    f"This token (…{token[-4:]}) is already registered "
+                    "under a different label."
+                )
+            try:
+                conn.execute(
+                    "INSERT INTO github_accounts(label, token, created_at) "
+                    "VALUES(?, ?, ?)",
+                    (label, token, _iso_now()),
+                )
+            except sqlite3.IntegrityError as exc:
+                # Two concurrent adds can both pass the SELECT guards above and
+                # then race on INSERT; the UNIQUE constraints are the real
+                # backstop. Surface it as the same ValueError the pre-checks
+                # use so the web route's 409 path handles it (the raw sqlite
+                # message names the table, never a token value).
+                raise ValueError(
+                    f"Account {label!r} or its token (…{token[-4:]}) was "
+                    "already registered by a concurrent add."
+                ) from exc
+            row = conn.execute(
+                "SELECT * FROM github_accounts WHERE label=?", (label,)
+            ).fetchone()
+        return self._row_to_account(row)
+
+    def delete_github_account(self, account_id: int) -> bool:
+        """Remove one account by id; True when a row actually went away."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM github_accounts WHERE id=?", (int(account_id),)
+            )
+            return cur.rowcount > 0
+
+    def list_github_accounts(self) -> list[dict[str, Any]]:
+        """All accounts, oldest first, with tokens reduced to their tails.
+
+        This is the only listing path any caller should use; see the section
+        comment. Id order is the registration order, which is also the rotation
+        order the crawler client uses, so the UI and the crawler always agree on
+        what "first account" means.
+        """
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM github_accounts ORDER BY id"
+            ).fetchall()
+        return [self._row_to_account(row) for row in rows]
+
+    def list_github_account_tokens(
+        self, *, include_invalid: bool = False
+    ) -> list[str]:
+        """Raw tokens in registration order, for the crawler client only.
+
+        The single sanctioned raw-token read. The crawler rotates through these
+        to multiply rate limits; nothing that renders, exports, or logs may
+        call this.
+
+        Accounts a limit-probe has rejected (``status='invalid'`` — GitHub
+        answered 401) are excluded by default: feeding a known-dead token to
+        the crawler would only wedge requests on it. The probe route passes
+        ``include_invalid=True`` because re-checking a rejected account is how
+        it recovers (a token that works again flips the status back to ``ok``).
+        """
+        query = "SELECT token FROM github_accounts"
+        if not include_invalid:
+            query += " WHERE status != 'invalid'"
+        with self.connect() as conn:
+            rows = conn.execute(query + " ORDER BY id").fetchall()
+        return [row["token"] for row in rows]
+
+    def update_github_account_status(
+        self,
+        account_id: int,
+        *,
+        status: str | None = None,
+        error: str | None | object = None,
+        core_remaining: int | None = None,
+        core_limit: int | None = None,
+        core_reset: str | None | object = None,
+        search_remaining: int | None = None,
+        search_limit: int | None = None,
+        search_reset: str | None | object = None,
+        checked_at: str | None = None,
+    ) -> None:
+        """Patch the probe columns of one account; only provided fields move.
+
+        The sentinel protocol: every keyword defaults to ``None``, which means
+        "not provided — do not touch this column". To *clear* a nullable column
+        (the module-level ``UNSET`` sentinel is exported for this), pass it
+        explicitly: ``error=UNSET`` writes NULL, while ``error=None`` writes
+        nothing. This is what lets the probe wipe a stale error after a success
+        without a second UPDATE, and keeps a partial update from erasing fields
+        another caller (the crawler's live tracking) wrote meanwhile.
+
+        ``status`` is validated against the three stored values — refused, never
+        coerced: an unknown status is a ValueError, not something mapped to
+        "unverified" on the caller's behalf. An unknown account id raises
+        ValueError too, so a UI racing a delete fails loudly instead of
+        silently updating nothing.
+        """
+        if status is UNSET:
+            # Refused, never coerced: status is NOT NULL in the schema, so a
+            # "clear" request would crash at the UPDATE instead — say so here.
+            raise ValueError("status cannot be cleared; pass a status value.")
+        if status is not None and status not in {"ok", "invalid", "unverified"}:
+            raise ValueError(
+                f"Unknown account status {status!r}; "
+                "expected 'ok', 'invalid' or 'unverified'."
+            )
+        columns: dict[str, Any] = {
+            "status": status,
+            "error": error,
+            "core_remaining": core_remaining,
+            "core_limit": core_limit,
+            "core_reset": core_reset,
+            "search_remaining": search_remaining,
+            "search_limit": search_limit,
+            "search_reset": search_reset,
+            "checked_at": checked_at,
+        }
+        sets: list[str] = []
+        params: list[Any] = []
+        for name, value in columns.items():
+            if value is None:
+                continue  # not provided: leave the stored value alone
+            if value is UNSET:
+                sets.append(f"{name} = NULL")  # explicit clear
+            else:
+                sets.append(f"{name} = ?")
+                params.append(value)
+        if not sets:
+            return  # nothing provided: a no-op, not an UPDATE that rewrites NULLs
+        with self.connect() as conn:
+            if conn.execute(
+                "SELECT 1 FROM github_accounts WHERE id=?", (int(account_id),)
+            ).fetchone() is None:
+                raise ValueError(f"No account with id {account_id}.")
+            params.append(int(account_id))
+            conn.execute(
+                f"UPDATE github_accounts SET {', '.join(sets)} WHERE id=?", params
+            )
 
     # -------------------------------------------------------------- watchlist
     def add_watch(self, repo_id: int, note: str | None = None) -> bool:

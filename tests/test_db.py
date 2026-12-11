@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from github_tool.db import Database, SCHEMA_VERSION
+import pytest
+
+from github_tool.db import UNSET, Database, SCHEMA_VERSION
 from github_tool.models import Repo, StarDay
 
 
@@ -551,3 +553,166 @@ def test_watchlist_state_roundtrip(db):
     # Reset clears both rows rather than writing empty strings.
     db.set_watchlist_state(baseline=None)
     assert db.watchlist_state() == {"baseline": None, "last_digest": None}
+
+
+# ---------------------------------------------------------- github accounts
+def test_add_and_list_github_accounts_never_leak_the_token(db):
+    db.add_github_account("main", "ghp_aaaa1111")
+    db.add_github_account("backup", "ghp_bbbb2222")
+    accounts = db.list_github_accounts()
+    assert [a["label"] for a in accounts] == ["main", "backup"]
+    assert [a["token_tail"] for a in accounts] == ["1111", "2222"]
+    assert [a["status"] for a in accounts] == ["unverified", "unverified"]
+    # The projection drops the raw token at the single mapping point; assert
+    # that no full token string appears anywhere in the list output.
+    dumped = repr(accounts)
+    assert "ghp_" not in dumped
+    assert "aaaa1111" not in dumped and "bbbb2222" not in dumped
+    assert "token" not in accounts[0]
+
+
+def test_add_github_account_rejects_duplicates_with_ui_friendly_errors(db):
+    db.add_github_account("main", "ghp_aaaa1111")
+    with pytest.raises(ValueError) as label_error:
+        db.add_github_account("main", "ghp_bbbb2222")
+    assert "label" in str(label_error.value)
+    with pytest.raises(ValueError) as token_error:
+        db.add_github_account("spare", "ghp_aaaa1111")
+    # The duplicate-token message identifies the token only by its tail.
+    assert "1111" in str(token_error.value)
+    assert "ghp_" not in str(token_error.value)
+    with pytest.raises(ValueError):
+        db.add_github_account("", "ghp_cccc3333")
+    with pytest.raises(ValueError):
+        db.add_github_account("empty", "  ")
+    assert db.list_github_accounts() == [
+        {
+            "id": 1,
+            "label": "main",
+            "token_tail": "1111",
+            "status": "unverified",
+            "error": None,
+            "core_remaining": None,
+            "core_limit": None,
+            "core_reset": None,
+            "search_remaining": None,
+            "search_limit": None,
+            "search_reset": None,
+            "checked_at": None,
+            "created_at": db.list_github_accounts()[0]["created_at"],
+        }
+    ]
+
+
+def test_delete_github_account_returns_whether_a_row_went_away(db):
+    db.add_github_account("main", "ghp_aaaa1111")
+    db.add_github_account("backup", "ghp_bbbb2222")
+    assert db.delete_github_account(2) is True
+    assert db.delete_github_account(2) is False
+    assert [a["label"] for a in db.list_github_accounts()] == ["main"]
+
+
+def test_github_account_tokens_are_ordered_by_registration(db):
+    db.add_github_account("second", "ghp_bbbb2222")
+    db.add_github_account("first", "ghp_aaaa1111")
+    db.add_github_account("third", "ghp_cccc3333")
+    # id order, not label order: this is the rotation order the client uses.
+    assert db.list_github_account_tokens() == [
+        "ghp_bbbb2222",
+        "ghp_aaaa1111",
+        "ghp_cccc3333",
+    ]
+    assert db.delete_github_account(2)
+    assert db.list_github_account_tokens() == ["ghp_bbbb2222", "ghp_cccc3333"]
+
+
+def test_update_github_account_status_sets_only_provided_fields(db):
+    account = db.add_github_account("main", "ghp_aaaa1111")
+    db.update_github_account_status(
+        account["id"],
+        status="ok",
+        core_remaining=4999,
+        core_limit=5000,
+        core_reset="2026-11-24T12:00:00Z",
+        checked_at="2026-11-24T11:00:00Z",
+    )
+    row = db.list_github_accounts()[0]
+    assert row["status"] == "ok"
+    assert row["core_remaining"] == 4999
+    assert row["core_limit"] == 5000
+    assert row["core_reset"] == "2026-11-24T12:00:00Z"
+    assert row["checked_at"] == "2026-11-24T11:00:00Z"
+    # Fields the probe did not report stay untouched (search_* are still None).
+    assert row["search_remaining"] is None and row["search_limit"] is None
+    assert row["error"] is None
+
+    # A second, narrower update must not erase what the first wrote.
+    db.update_github_account_status(account["id"], search_limit=30)
+    row = db.list_github_accounts()[0]
+    assert row["core_remaining"] == 4999 and row["search_limit"] == 30
+
+
+def test_update_github_account_status_clears_error_with_unset_sentinel(db):
+    account = db.add_github_account("main", "ghp_aaaa1111")
+    db.update_github_account_status(account["id"], status="invalid", error="401 bad credentials")
+    assert db.list_github_accounts()[0]["error"] == "401 bad credentials"
+
+    # error=None means "not provided": the stale error must survive.
+    db.update_github_account_status(account["id"], status="ok")
+    assert db.list_github_accounts()[0]["error"] == "401 bad credentials"
+
+    # error=UNSET means "clear to NULL": the probe-success wipe.
+    db.update_github_account_status(account["id"], error=UNSET, search_reset=None)
+    row = db.list_github_accounts()[0]
+    assert row["error"] is None and row["status"] == "ok"
+    # A None kwarg for search_reset was "not provided", not a clear.
+    assert row["search_reset"] is None  # was never set in the first place
+    db.update_github_account_status(account["id"], search_reset="2026-11-24T12:00:00Z")
+    db.update_github_account_status(account["id"], search_reset=UNSET)
+    assert db.list_github_accounts()[0]["search_reset"] is None
+
+
+def test_update_github_account_status_refuses_unknown_status_and_id(db):
+    account = db.add_github_account("main", "ghp_aaaa1111")
+    with pytest.raises(ValueError):
+        db.update_github_account_status(account["id"], status="maybe")
+    with pytest.raises(ValueError):
+        db.update_github_account_status(account["id"], status=UNSET)
+    with pytest.raises(ValueError):
+        db.update_github_account_status(999, status="ok")
+    assert db.list_github_accounts()[0]["status"] == "unverified"
+
+
+def test_github_accounts_table_survives_an_old_database(tmp_path):
+    """A database created before the accounts table gains it on initialize()."""
+    path = tmp_path / "old-accounts.db"
+    database = Database(path)
+    database.initialize()
+    with database.connect() as conn:
+        conn.execute("DROP TABLE github_accounts")
+    database.initialize()  # additive: the table is recreated, nothing else moves
+    database.add_github_account("main", "ghp_aaaa1111")
+    assert [a["token_tail"] for a in database.list_github_accounts()] == ["1111"]
+
+
+def test_invalid_accounts_are_excluded_from_crawler_tokens(db):
+    """A token a probe rejected (401) must not reach the crawler pool — but
+    the probe route itself still reads it so a recovered token can come back."""
+    healthy = db.add_github_account("healthy", "ghp_aaaa1111")
+    db.add_github_account("revoked", "ghp_bbbb2222")
+    db.update_github_account_status(
+        db.list_github_accounts()[1]["id"], status="invalid", error="401"
+    )
+    assert db.list_github_account_tokens() == ["ghp_aaaa1111"]
+    # The probe path opts back in to every raw token, invalid or not.
+    assert db.list_github_account_tokens(include_invalid=True) == [
+        "ghp_aaaa1111",
+        "ghp_bbbb2222",
+    ]
+    # Flipping the status back to ok restores the crawler pool: recovery works.
+    db.update_github_account_status(healthy["id"], status="invalid", error="401")
+    assert db.list_github_account_tokens() == []
+    db.update_github_account_status(
+        healthy["id"], status="ok", error=UNSET
+    )
+    assert db.list_github_account_tokens() == ["ghp_aaaa1111"]

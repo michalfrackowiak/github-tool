@@ -30,7 +30,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from ..config import Settings
-from ..db import Database
+from ..db import Database, UNSET
 from ..export import (
     KEYWORD_COLUMNS,
     REPO_COLUMNS,
@@ -396,6 +396,8 @@ def _client(app: FastAPI) -> Iterator[GitHubClient | None]:
     if injected is not None:
         yield injected
         return
+    # Page reads use the settings token only: stored accounts are a crawler
+    # concern (multiplied limits), wired in web/crawl.py's run_crawl_job.
     client = GitHubClient(app.state.settings, cache=app.state.db)
     try:
         yield client
@@ -3177,6 +3179,10 @@ def create_app(
                 max_pages=WEB_CRAWL_MAX_PAGES,
                 slice_orders=SLICE_ORDERS,
                 license_keys=LICENSE_KEYS,
+                # Multi-account support: the page owns add/remove/refresh for
+                # stored tokens, so it renders the rows (never raw tokens —
+                # list_github_accounts only exposes token_tail).
+                accounts=database.list_github_accounts(),
             ),
         )
 
@@ -3259,6 +3265,136 @@ def create_app(
                 daemon=True,
             ).start()
         return RedirectResponse(f"/crawl?job={job['id']}", status_code=303)
+
+    # ----------------------------------------------------------------------
+    # Multi-account management: stored tokens multiply the crawler's rate
+    # limits (each authenticated account gets its own 5,000 core requests per
+    # hour and 30 searches per minute). The raw token is never echoed back —
+    # the DB layer only exposes token_tail, and these routes keep it that way.
+    # ----------------------------------------------------------------------
+
+    @app.post("/crawl/accounts/add")
+    def add_account(request: Request, label: str = Form(""), token: str = Form("")):
+        label = (label or "").strip()
+        token = (token or "").strip()
+        # Refused, never coerced: an empty or oversized field is the user's
+        # typo, so it comes back as a 400 instead of being silently trimmed.
+        if not label or not token or len(label) > 64 or len(token) > 255:
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(
+                    request,
+                    message=(
+                        "Could not add account: a label (1-64 characters) and a "
+                        "token (1-255 characters) are both required."
+                    ),
+                ),
+                status_code=400,
+            )
+        try:
+            database.add_github_account(label, token)
+        except ValueError as exc:
+            # Duplicate label or token: 409, with the DB layer's own sentence
+            # (it never repeats the token back, only its tail).
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(request, message=f"Could not add account: {exc}"),
+                status_code=409,
+            )
+        return RedirectResponse("/crawl#accounts", status_code=303)
+
+    @app.post("/crawl/accounts/delete")
+    def delete_account(request: Request, account_id: str = Form("")):
+        try:
+            parsed = int(account_id)
+        except (TypeError, ValueError):
+            parsed = None
+        # Unknown id (or a non-numeric one) is a 404: the row is gone either
+        # way, and a friendly error page beats a traceback for a stale tab.
+        if parsed is None or not database.delete_github_account(parsed):
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(request, message="No such account to remove."),
+                status_code=404,
+            )
+        return RedirectResponse("/crawl#accounts", status_code=303)
+
+    @app.post("/crawl/accounts/refresh")
+    def refresh_accounts(request: Request):
+        if settings.offline:
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(
+                    request,
+                    message="Rate-limit checks are disabled in offline mode.",
+                ),
+                status_code=503,
+            )
+        # Same seam as the other routes: an injected client (tests, embedding
+        # hosts) wins; otherwise a short-lived client carrying every stored
+        # token — it also adds the env token itself, and its /rate_limit rows
+        # come back keyed by token_tail.
+        injected = getattr(app.state, "client", None)
+        try:
+            if injected is not None:
+                rows = injected.refresh_rate_limits()
+            else:
+                tokens = database.list_github_account_tokens(include_invalid=True)
+                client = GitHubClient(
+                    settings, cache=database, tokens=tokens if tokens else None
+                )
+                try:
+                    rows = client.refresh_rate_limits()
+                finally:
+                    client.close()
+        except Exception as exc:  # noqa: BLE001 - network failures get a page
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                _context(
+                    request,
+                    message=(
+                        "Could not check rate limits with GitHub: "
+                        f"{exc}. Try again later."
+                    ),
+                ),
+                status_code=502,
+            )
+        # Persist one row per account, matched by token_tail. An env-only
+        # token has no DB row and is skipped; a collision of two identical
+        # 4-char tails is not distinguishable from the API response and would
+        # update both — acceptable for a local single-user tool.
+        by_tail = {
+            account["token_tail"]: account["id"]
+            for account in database.list_github_accounts()
+        }
+        for row in rows:
+            account_id = by_tail.get(row.get("token_tail"))
+            if account_id is None:
+                continue
+            ok = bool(row.get("ok"))
+            # The DB layer's sentinel protocol: None means "leave the stored
+            # value alone", UNSET means "write NULL". A good check clears the
+            # stale error; a 401 clears the stale counters (a rejected token
+            # has no meaningful remaining/limit numbers) and keeps GitHub's
+            # own error message.
+            database.update_github_account_status(
+                account_id,
+                status="ok" if ok else "invalid",
+                error=UNSET if ok else (row.get("error") or "Token rejected by GitHub."),
+                core_remaining=row.get("core_remaining") if ok else UNSET,
+                core_limit=row.get("core_limit") if ok else UNSET,
+                core_reset=row.get("core_reset") if ok else UNSET,
+                search_remaining=row.get("search_remaining") if ok else UNSET,
+                search_limit=row.get("search_limit") if ok else UNSET,
+                search_reset=row.get("search_reset") if ok else UNSET,
+                checked_at=utc_now(),
+            )
+        return RedirectResponse("/crawl#accounts", status_code=303)
 
     @app.get("/crawl/status/{job_id}")
     def crawl_status(job_id: str) -> JSONResponse:

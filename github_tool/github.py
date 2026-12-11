@@ -37,6 +37,18 @@ class OfflineError(GitHubError):
     pass
 
 
+def _epoch_to_iso_z(value: Any) -> str | None:
+    """A /rate_limit epoch reset to the ``...Z`` ISO string the accounts UI
+    stores; None passes through so a missing field stays missing."""
+    if value is None:
+        return None
+    try:
+        when = datetime.fromtimestamp(int(value), tz=timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _retry_after_seconds(value: str, now: float) -> float:
     """Retry-After is either delta-seconds or an HTTP-date (RFC 9110)."""
     try:
@@ -94,6 +106,7 @@ class GitHubClient:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.time,
         cache: Any | None = None,
+        tokens: Sequence[str] | None = None,
     ):
         self.settings = settings
         self.cache = cache
@@ -101,11 +114,120 @@ class GitHubClient:
         self._clock = clock
         self._last_search = 0.0
         self.rate_limits: dict[str, RateLimit] = {}
+        self._tokens = self._effective_tokens(settings, tokens)
+        self._token_index = 0
+        # Per-token, per-resource limit bookkeeping, keyed by token tail (the
+        # token's last four characters, "anon" for the no-token entry). This is
+        # what rotation reads to know which accounts still have quota; keys can
+        # collide in principle (two tokens sharing a 4-char tail) but the tails
+        # are the shared identity with the accounts UI, so they win over an
+        # opaque per-instance key. ``rate_limits`` above stays the untracked,
+        # whatever-token-was-current view for backward compatibility.
+        self.account_rate_limits: dict[str, dict[str, RateLimit]] = {}
+        # Tokens GitHub has rejected outright (401 Bad credentials — revoked
+        # or deleted), keyed by the full token string: two accounts can share
+        # a four-character tail, and keying by tail would then block a healthy
+        # token too. The keys never leave the process or enter a message.
+        self._revoked: set[str] = set()
         self._client = httpx.Client(
             transport=transport,
             timeout=settings.request_timeout,
             follow_redirects=True,
         )
+
+    @staticmethod
+    def _effective_tokens(
+        settings: Settings, tokens: Sequence[str] | None
+    ) -> tuple[str | None, ...]:
+        """The rotation pool: settings.token first, then the extra tokens.
+
+        Deduplication preserves order (a dict, not a set) so the first — the
+        settings token — stays first and the UI's registration order is kept.
+        An empty pool collapses to a single anonymous entry (``None``): exactly
+        today's unauthenticated behaviour, down to the absent Authorization
+        header, so every existing caller and test holds.
+        """
+        ordered: list[str | None] = []
+        if settings.token:
+            ordered.append(settings.token)
+        for token in tokens or ():
+            token = (token or "").strip()
+            if token and token not in ordered:
+                ordered.append(token)
+        if not ordered:
+            ordered.append(None)  # the anonymous entry; never rotates past itself
+        return tuple(ordered)
+
+    @staticmethod
+    def _token_tail(token: str | None) -> str:
+        """The identity used everywhere a token must be named without leaking:
+        its last four characters, or "anon" for the no-token entry."""
+        return "anon" if token is None else token[-4:]
+
+    @property
+    def _current_token(self) -> str | None:
+        """The token the next request will authenticate with."""
+        return self._tokens[self._token_index]
+
+    def token_tails(self) -> list[str]:
+        """Identity of every effective token, no secrets — the rotation pool
+        as the accounts UI can safely show it."""
+        return [self._token_tail(token) for token in self._tokens]
+
+    def _token_has_quota(self, token: str | None, resource: str) -> bool:
+        """Whether the tracked limit says this token can still make progress.
+
+        Unknown counts as having quota: a token we have never seen a rate-limit
+        header from is worth a try before any wait. Only a *tracked* exhausted
+        pool (remaining is exactly 0) counts as spent.
+        """
+        if token in self._revoked:
+            return False  # rejected by GitHub: dead for this client's lifetime
+        limits = self.account_rate_limits.get(self._token_tail(token))
+        if not limits:
+            return True
+        rl = limits.get(resource) or limits.get("core")
+        if rl is None or rl.remaining is None:
+            return True
+        return rl.remaining > 0
+
+    def _rotate_token(self, resource: str) -> bool:
+        """Advance the pool cursor to the next token that still has quota.
+
+        Walks forward once around the pool, skipping spent tokens. Returns False
+        (cursor untouched) when there is nowhere to go: a single-entry pool, or
+        every other token tracked as exhausted — the caller then falls back to
+        the ordinary Retry-After / reset-wait logic on the current token.
+        Unknown quota counts as quota, so a fresh account is always rotated to.
+        """
+        if len(self._tokens) <= 1:
+            return False
+        original = self._token_index
+        for _ in range(len(self._tokens) - 1):
+            self._token_index = (self._token_index + 1) % len(self._tokens)
+            if self._token_has_quota(self._tokens[self._token_index], resource):
+                return True
+        self._token_index = original  # all spent: stay put and wait it out
+        return False
+
+    def _is_secondary_limit(self, response: httpx.Response) -> bool:
+        """Detect GitHub's *secondary* rate limits (abuse detection).
+
+        These ride on 403/429 with quota visibly remaining, always carry a
+        Retry-After, and their body names the limit. A 403 that is merely
+        "forbidden" (missing scope, SAML enforcement, read-only token) has none
+        of these signatures and must not trigger rotation — rotating to another
+        token would fail the same way and silently burn the pool.
+        """
+        if "secondary rate limit" in response.text[:500].lower():
+            return True
+        if response.headers.get("Retry-After"):
+            rl = RateLimit.from_headers(response.headers)
+            # remaining == 0 is the primary limit (handled elsewhere); a
+            # Retry-After with quota remaining — or with the header absent
+            # entirely — is GitHub throttling for a non-quota reason.
+            return rl.remaining != 0
+        return False
 
     # -------------------------------------------------------------- plumbing
     def close(self) -> None:
@@ -127,16 +249,23 @@ class GitHubClient:
             "X-GitHub-Api-Version": self.settings.api_version,
             "User-Agent": self.settings.user_agent,
         }
-        if self.settings.token:
-            headers["Authorization"] = f"Bearer {self.settings.token}"
+        # The CURRENT token authenticates the request — the pool cursor, not
+        # the settings token, because rotation may have moved on mid-crawl.
+        if self._current_token is not None:
+            headers["Authorization"] = f"Bearer {self._current_token}"
         if extra:
             headers.update(extra)
         return headers
 
     def _track_rate_limit(self, response: httpx.Response) -> RateLimit:
+        """Record the response's limit twice: globally (as before) and per
+        token, which is the copy rotation consults."""
         rl = RateLimit.from_headers(response.headers)
         resource = rl.resource or "core"
         self.rate_limits[resource] = rl
+        self.account_rate_limits.setdefault(self._token_tail(self._current_token), {})[
+            resource
+        ] = rl
         return rl
 
     def _raw_request(
@@ -157,9 +286,18 @@ class GitHubClient:
             raise OfflineError(str(exc)) from exc
         attempt = 0
         while True:
+            # The caller's headers were built by ``_headers`` for whichever
+            # token was current then; re-stamp Authorization every iteration so
+            # a rotation mid-request switches credential without leaking the
+            # previous one. Copy the dict: never mutate the caller's headers.
+            send_headers = dict(headers or {})
+            if self._current_token is not None:
+                send_headers["Authorization"] = f"Bearer {self._current_token}"
+            else:
+                send_headers.pop("Authorization", None)  # anonymous entry
             try:
                 response = self._client.request(
-                    method, url, params=params, headers=headers, json=json_body
+                    method, url, params=params, headers=send_headers, json=json_body
                 )
             except httpx.TransportError as exc:
                 # A dropped connection or a read timeout is a transport
@@ -181,19 +319,57 @@ class GitHubClient:
                 return response
             if 200 <= response.status_code < 300:
                 return response
-            attempt += 1
-            if attempt > self.settings.max_retries:
+            if response.status_code == 401 and self._current_token is not None:
+                # 401 Bad credentials means the token itself is revoked or
+                # deleted — unlike an exhausted quota this never recovers, so
+                # the only useful move is to drop this token from the pool and
+                # continue on the next credential. Gated on the message body
+                # so a plain 401 (e.g. an anonymous endpoint that needs auth)
+                # behaves exactly as it did before multi-account support.
+                if "bad credentials" in response.text[:200].lower():
+                    self._revoked.add(self._current_token)
+                    if self._rotate_token("core"):
+                        continue  # immediate retry on the next token, no sleep
+                # No healthy token to fall back to (single-token pool, or the
+                # rest already revoked): raise, as a 401 always did.
                 raise GitHubError(
-                    f"GitHub request failed with {response.status_code}",
-                    status=response.status_code,
+                    f"GitHub rejected the current credentials (401): token …{self._token_tail(self._current_token)} is invalid.",
+                    status=401,
                     url=str(response.request.url),
                 )
             if response.status_code in (403, 429):
+                # Rate-limit rotation runs BEFORE the retry budget is touched:
+                # rotating to the next token is not a "retry" of a failed call,
+                # it is the same call succeeding on a different credential. A
+                # single-token (or anonymous) pool never rotates, so existing
+                # behaviour — including the injected-sleep tests — is exact.
+                resource = rl.resource or "core"
+                exhausted = rl.remaining == 0 or self._is_secondary_limit(response)
+                if exhausted and self._rotate_token(resource):
+                    continue  # immediate retry on the next token, no sleep
+                attempt += 1
+                if attempt > self.settings.max_retries:
+                    raise GitHubError(
+                        f"GitHub request failed with {response.status_code}",
+                        status=response.status_code,
+                        url=str(response.request.url),
+                    )
+                # The whole pool is spent (or the 403 is not rate-limit
+                # related): the pre-multi-account wait logic, unchanged. With
+                # several accounts the reset to wait for is the SOONEST known
+                # across the pool, not this response's token — any account
+                # recovering first unblocks the crawl.
+                resets = [
+                    limits[resource].reset
+                    for tail, limits in self.account_rate_limits.items()
+                    if resource in limits and limits[resource].reset is not None
+                ]
+                soonest_reset = min(resets) if resets else rl.reset
                 retry_after = response.headers.get("Retry-After")
                 if retry_after:
                     wait = _retry_after_seconds(retry_after, self._clock())
-                elif rl.remaining == 0 and rl.reset:
-                    wait = max(rl.reset - self._clock() + 1, 1)
+                elif rl.remaining == 0 and soonest_reset:
+                    wait = max(soonest_reset - self._clock() + 1, 1)
                     if wait > max_wait:
                         raise GitHubError(
                             f"GitHub rate limit resets in {int(wait)}s; retry later",
@@ -204,6 +380,13 @@ class GitHubClient:
                     wait = 2.0**attempt
                 self._sleep(min(wait, max_wait))
                 continue
+            attempt += 1
+            if attempt > self.settings.max_retries:
+                raise GitHubError(
+                    f"GitHub request failed with {response.status_code}",
+                    status=response.status_code,
+                    url=str(response.request.url),
+                )
             if response.status_code >= 500:
                 self._sleep(min(2.0**attempt, 30.0))
                 continue
@@ -543,3 +726,87 @@ class GitHubClient:
 
     def rate_limit(self) -> dict[str, Any]:
         return self._get_json(f"{self.settings.api_url}/rate_limit")
+
+    def refresh_rate_limits(self) -> list[dict[str, Any]]:
+        """Probe /rate_limit once per effective token; return one row each.
+
+        Deliberately NOT built on ``_raw_request``: a probe that rotated or
+        slept would measure the wrong token and take minutes. Each row is one
+        unconditional GET with exactly that token's Authorization header (or
+        none, for the anonymous entry), so the result is attributable and fast.
+        The rows feed ``Database.update_github_account_status`` — keyed by
+        ``token_tail``, the same identity the accounts table shows — and a 401
+        is reported as ``ok=False`` with the reason spelled out, which the
+        caller persists as status='invalid' (the client itself never writes to
+        the database).
+
+        A transport error or unparseable body is a per-token failure row, not an
+        exception: one dead account must not hide the state of the others.
+        """
+        try:
+            self.settings.require_online()  # same gate every network path uses
+        except RuntimeError as exc:
+            raise OfflineError(str(exc)) from exc
+        rows: list[dict[str, Any]] = []
+        for token in self._tokens:
+            tail = self._token_tail(token)
+            headers = {
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": self.settings.api_version,
+                "User-Agent": self.settings.user_agent,
+            }
+            if token is not None:
+                headers["Authorization"] = f"Bearer {token}"
+            row: dict[str, Any] = {
+                "token_tail": tail,
+                "ok": False,
+                "error": None,
+                "core_remaining": None,
+                "core_limit": None,
+                "core_reset": None,
+                "search_remaining": None,
+                "search_limit": None,
+                "search_reset": None,
+            }
+            try:
+                response = self._client.get(
+                    f"{self.settings.api_url}/rate_limit", headers=headers
+                )
+            except httpx.TransportError as exc:
+                row["error"] = f"transport error: {exc}"
+                rows.append(row)
+                continue
+            if response.status_code == 401:
+                row["error"] = (
+                    "Token rejected by GitHub (401): bad credentials or revoked."
+                )
+                rows.append(row)
+                continue
+            if not 200 <= response.status_code < 300:
+                row["error"] = (
+                    f"GitHub returned {response.status_code} for /rate_limit."
+                )
+                rows.append(row)
+                continue
+            try:
+                payload = response.json()
+            except ValueError:
+                row["error"] = "GitHub returned a non-JSON /rate_limit body."
+                rows.append(row)
+                continue
+            resources = payload.get("resources") or {}
+            core = resources.get("core") or {}
+            search = resources.get("search") or {}
+            row.update(
+                {
+                    "ok": True,
+                    "core_remaining": core.get("remaining"),
+                    "core_limit": core.get("limit"),
+                    "core_reset": _epoch_to_iso_z(core.get("reset")),
+                    "search_remaining": search.get("remaining"),
+                    "search_limit": search.get("limit"),
+                    "search_reset": _epoch_to_iso_z(search.get("reset")),
+                }
+            )
+            rows.append(row)
+        return rows

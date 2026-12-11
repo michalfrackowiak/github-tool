@@ -83,6 +83,8 @@ def _db(settings: Settings) -> Database:
 
 
 def _client(settings: Settings, db: Database) -> GitHubClient:
+    # CLI paths use the settings token only: stored accounts are a crawler
+    # concern (multiplied limits), wired in web/crawl.py's run_crawl_job.
     return GitHubClient(settings, cache=db)
 
 

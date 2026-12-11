@@ -413,3 +413,302 @@ def test_search_omits_sort_when_the_caller_has_no_preference(settings):
     assert "per_page=100" in seen[0]
     assert "sort=stars&order=desc" in seen[1]
     assert "sort=updated&order=desc" in seen[2]
+
+
+# ------------------------------------------------------- multi-account pool
+def build_token_client(settings: Settings, handler, tokens):
+    """Like build_client, but with an explicit extra-token rotation pool."""
+    sleeps: list[float] = []
+    client = GitHubClient(
+        settings,
+        transport=httpx.MockTransport(handler),
+        sleep=lambda seconds: sleeps.append(seconds),
+        clock=lambda: 1_000.0,
+        tokens=tokens,
+    )
+    return client, sleeps
+
+
+def test_token_rotation_switches_to_next_token_without_sleep(settings):
+    """First token exhausted -> the second one serves the request immediately.
+
+    The whole point of the pool: a spent account must not cost a crawl its
+    reset window. Rotation is not a retry, so it neither sleeps nor charges the
+    retry budget.
+    """
+    search = load_fixture("search_repositories.json")
+    auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        if len(auths) == 1:
+            return httpx.Response(
+                403,
+                headers={
+                    "X-RateLimit-Limit": "30",
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "1234567890",
+                    "X-RateLimit-Resource": "search",
+                },
+                text="API rate limit exceeded",
+            )
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    tuned = replace(settings, token="token-aaaa1111")
+    client, sleeps = build_token_client(tuned, handler, tokens=["token-bbbb2222"])
+    try:
+        page = client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert page.total_count == 2
+    assert sleeps == []  # no long sleep: the second token had quota
+    assert auths[0] == "Bearer token-aaaa1111"
+    assert auths[1] == "Bearer token-bbbb2222"
+    # Per-token bookkeeping is separate from the backward-compatible global one.
+    assert client.account_rate_limits["1111"]["search"].remaining == 0
+    assert client.account_rate_limits["2222"]["search"].remaining == 29
+    assert client.rate_limits["search"].remaining == 29
+    assert client.token_tails() == ["1111", "2222"]
+
+
+def test_secondary_rate_limit_rotates_too(settings):
+    """A secondary-limit 403 (Retry-After with quota remaining) also rotates."""
+    search = load_fixture("search_repositories.json")
+    auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        if len(auths) == 1:
+            return httpx.Response(
+                403,
+                headers={
+                    **RATE_HEADERS,
+                    "Retry-After": "60",
+                },
+                text="You have exceeded a secondary rate limit",
+            )
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    tuned = replace(settings, token="token-aaaa1111")
+    client, sleeps = build_token_client(tuned, handler, tokens=["token-bbbb2222"])
+    try:
+        page = client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert page.total_count == 2
+    assert sleeps == []
+    assert auths[0] == "Bearer token-aaaa1111"
+    assert auths[1] == "Bearer token-bbbb2222"
+
+
+def test_all_tokens_spent_falls_back_to_soonest_reset_wait(settings):
+    """Every token spent -> the pool waits out the SOONEST known reset.
+
+    The wait is keyed to the account that recovers first, not to whichever
+    token happened to trip the limit; after the wait the request is retried on
+    the token the cursor stopped at.
+    """
+    search = load_fixture("search_repositories.json")
+    auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        if len(auths) <= 2:
+            reset = "1234567890" if len(auths) == 1 else "1050"
+            return httpx.Response(
+                403,
+                headers={
+                    "X-RateLimit-Limit": "30",
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": reset,
+                    "X-RateLimit-Resource": "search",
+                },
+                text="API rate limit exceeded",
+            )
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    tuned = replace(settings, token="token-aaaa1111")
+    client, sleeps = build_token_client(tuned, handler, tokens=["token-bbbb2222"])
+    try:
+        page = client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert page.total_count == 2
+    # Clock is fixed at 1000.0; the soonest reset (1050) means a 51s wait —
+    # NOT the first token's year-2009 reset, and NOT the 60s Retry-After of a
+    # secondary limit.
+    assert sleeps == [51.0]
+    assert auths == [
+        "Bearer token-aaaa1111",
+        "Bearer token-bbbb2222",
+        "Bearer token-bbbb2222",
+    ]
+
+
+def test_plain_forbidden_403_never_rotates(settings):
+    """A 403 that is not about rate limits must not burn through the pool.
+
+    A missing scope or a read-only token fails identically on every account;
+    rotating would just fail five times as fast and look like progress.
+    """
+    auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        return httpx.Response(
+            403, headers=RATE_HEADERS, text="Resource not accessible by integration"
+        )
+
+    tuned = replace(settings, token="token-aaaa1111")
+    client, sleeps = build_token_client(tuned, handler, tokens=["token-bbbb2222"])
+    try:
+        with pytest.raises(GitHubError) as excinfo:
+            client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert excinfo.value.status == 403
+    assert len(auths) == settings.max_retries + 1
+    assert set(auths) == {"Bearer token-aaaa1111"}
+    assert sleeps == [2.0, 4.0, 8.0]  # ordinary bounded backoff, no rotation
+
+
+def test_token_pool_is_deduplicated_preserving_order_and_anon_has_no_auth(settings):
+    """settings.token wins the head slot; duplicates are dropped; an empty
+    pool degrades to exactly today's anonymous behaviour."""
+    tuned = replace(settings, token="test-token")
+    client, _ = build_token_client(
+        tuned, lambda request: httpx.Response(200), tokens=["ghp_bbbb2222", "test-token"]
+    )
+    try:
+        assert client.token_tails() == ["oken", "2222"]
+    finally:
+        client.close()
+
+    anonymous = replace(settings, token=None)
+    anon_auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        anon_auths.append(request.headers.get("Authorization"))
+        return httpx.Response(
+            200, json={"total_count": 0, "items": []}, headers=RATE_HEADERS
+        )
+
+    anon_client, _ = build_client(anonymous, handler)
+    try:
+        anon_client.search_repositories("rag")
+    finally:
+        anon_client.close()
+    assert anon_client.token_tails() == ["anon"]
+    assert anon_auths == [None]
+
+
+def test_refresh_rate_limits_probes_each_token_and_flags_401(settings):
+    """One /rate_limit GET per token, each attributable, 401 -> ok=False."""
+    payloads: dict[str | None, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("Authorization")
+        if auth == "Bearer token-bbbb2222":
+            return httpx.Response(401, json={"message": "Bad credentials"})
+        payloads[auth] = True
+        return httpx.Response(
+            200,
+            json={
+                "resources": {
+                    "core": {"limit": 5000, "remaining": 4999, "reset": 1234567890},
+                    "search": {"limit": 30, "remaining": 29, "reset": 1234567890},
+                }
+            },
+        )
+
+    tuned = replace(settings, token="token-aaaa1111")
+    client, _ = build_token_client(tuned, handler, tokens=["token-bbbb2222"])
+    try:
+        rows = client.refresh_rate_limits()
+    finally:
+        client.close()
+
+    assert len(rows) == 2
+    good, bad = rows
+    assert good == {
+        "token_tail": "1111",
+        "ok": True,
+        "error": None,
+        "core_remaining": 4999,
+        "core_limit": 5000,
+        # 1234567890 epoch, as the accounts table stores it.
+        "core_reset": "2009-02-13T23:31:30Z",
+        "search_remaining": 29,
+        "search_limit": 30,
+        "search_reset": "2009-02-13T23:31:30Z",
+    }
+    assert bad["token_tail"] == "2222"
+    assert bad["ok"] is False
+    assert "401" in bad["error"]
+    assert bad["core_remaining"] is None and bad["core_reset"] is None
+    # No token ever appeared outside an Authorization header.
+    assert not any("token-" in json.dumps(row) for row in rows)
+    assert payloads == {"Bearer token-aaaa1111": True}
+
+
+def test_revoked_401_rotates_to_next_token_and_stays_dead(settings):
+    """A revoked token (401 Bad credentials) leaves the pool permanently.
+
+    Unlike an exhausted quota a revocation never recovers, so the client must
+    not wedge every request on it: the first call rotates to the healthy
+    token, and later calls start there without ever touching the dead one.
+    """
+    search = load_fixture("search_repositories.json")
+    auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auths.append(request.headers.get("Authorization"))
+        if auths[-1] == "Bearer token-dead0000":
+            return httpx.Response(401, json={"message": "Bad credentials"})
+        return httpx.Response(200, json=search, headers=RATE_HEADERS)
+
+    tuned = replace(settings, token="token-dead0000")
+    client, sleeps = build_token_client(tuned, handler, tokens=["token-good1234"])
+    try:
+        first = client.search_repositories("rag")
+        second = client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert first.total_count == 2 and second.total_count == 2
+    assert sleeps == []  # rotation on revocation is immediate, like exhaustion
+    # Call 1 hits the dead token then succeeds on the good one; call 2 starts
+    # (and stays) on the good token — the dead one is out of the pool.
+    assert auths == [
+        "Bearer token-dead0000",
+        "Bearer token-good1234",
+        "Bearer token-good1234",
+    ]
+
+
+def test_revoked_single_token_401_raises_immediately(settings):
+    """No fallback token: a 401 raises at once instead of retrying a token
+    GitHub has rejected — retrying a revocation is never useful."""
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(401, json={"message": "Bad credentials"})
+
+    tuned = replace(settings, token="token-dead0000")
+    client, sleeps = build_token_client(tuned, handler, tokens=[])
+    try:
+        with pytest.raises(GitHubError) as excinfo:
+            client.search_repositories("rag")
+    finally:
+        client.close()
+
+    assert excinfo.value.status == 401
+    assert "0000" in str(excinfo.value)  # tail only, never the full token
+    assert "token-dead0000" not in str(excinfo.value)
+    assert calls == [1]  # a rejected credential is not retried
+    assert sleeps == []

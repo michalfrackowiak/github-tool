@@ -287,11 +287,18 @@ def run_crawl_job(
     current_phase = "planning"
     try:
         database.initialize()
-        client = (
-            GitHubClient(settings, cache=database)
-            if client_factory is None
-            else client_factory(settings, database)
-        )
+        if client_factory is not None:
+            client = client_factory(settings, database)
+        else:
+            # Multi-account rotation: every stored account contributes its own
+            # rate limits, so the default factory hands all stored tokens to
+            # the client (which still adds the env token itself and rotates
+            # across the union). Only passed when non-empty, so a fresh install
+            # with no accounts behaves exactly as before.
+            tokens = database.list_github_account_tokens()
+            client = GitHubClient(
+                settings, cache=database, tokens=tokens if tokens else None
+            )
         crawler = (crawler_factory or Crawler)(settings, database, client)
         database.update_crawl_job(job_id, status="running", phase=current_phase)
 
