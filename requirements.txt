@@ -1,2 +1,8 @@
 # Runtime package plus the pinned development tools declared in pyproject.toml.
 -e ".[dev]"
+
+# Crawler backend (backend/, see docs/backend-architecture.md):
+pika>=1.3
+redis>=5.0
+# Test-only (tests/test_backend_core.py uses fakeredis instead of a live Redis):
+fakeredis  # dev-only

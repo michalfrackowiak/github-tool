@@ -373,7 +373,9 @@ def test_initialize_upgrades_schema_version_and_adds_phase11_tables(tmp_path):
             "SELECT value FROM schema_meta WHERE key='version'"
         ).fetchone()[0]
     assert {"search_history", "crawl_jobs"} <= tables
-    assert int(version) == SCHEMA_VERSION == 3
+    # Version 4 adds the custom_keywords table (crawler backend admin panel;
+    # purely additive, no data migration needed).
+    assert int(version) == SCHEMA_VERSION == 4
     # Phase 16 rides along in the same additive upgrade.
     assert {"hf_repos", "hf_repo_keywords", "hf_daily"} <= tables
 

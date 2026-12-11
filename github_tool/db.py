@@ -28,7 +28,10 @@ def _parse_date(value: str | None) -> date | None:
         return None
 
 
-SCHEMA_VERSION = 3
+# 4: adds the custom_keywords table (standalone crawler backend). Purely
+# additive — CREATE TABLE IF NOT EXISTS in SCHEMA covers databases created by
+# older builds on their next initialize(), so no data migration is needed.
+SCHEMA_VERSION = 4
 
 # Sentinel for ``update_github_account_status``: a plain ``None`` keyword means
 # "not provided — leave the column alone", while passing ``UNSET`` explicitly
@@ -364,6 +367,18 @@ CREATE TABLE IF NOT EXISTS hf_daily (
 );
 CREATE INDEX IF NOT EXISTS idx_hf_daily_series ON hf_daily(repo_id, counter, day DESC);
 CREATE INDEX IF NOT EXISTS idx_hf_daily_counter_day ON hf_daily(counter, kind, day);
+
+-- Crawler backend custom keywords (docs/backend-architecture.md). Rows the
+-- admin panel manages and the producer merges with github_tool.keywords.KEYWORDS
+-- when planning a run. ``phrases`` is a JSON list of literal query phrases;
+-- label is the unique human handle. Additive, standalone-crawler-scoped: the
+-- web app never reads this table.
+CREATE TABLE IF NOT EXISTS custom_keywords (
+    label TEXT PRIMARY KEY,
+    topic TEXT NOT NULL,
+    phrases TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -2155,6 +2170,87 @@ class Database:
             conn.execute(
                 f"UPDATE github_accounts SET {', '.join(sets)} WHERE id=?", params
             )
+
+    # -------------------------------------------------------- custom keywords
+    # The standalone crawler backend's extra planning keywords. Unlike
+    # github_accounts there is no secret here: rows are plain label/topic/
+    # phrases triples, so no projection layer is needed — but the same
+    # "refused, never coerced" validation discipline applies at the store
+    # boundary so a bad row can never reach the producer's planner.
+
+    def add_custom_keyword(self, label: str, topic: str, phrases: list[str]) -> dict[str, Any]:
+        """Add one custom crawl keyword; returns the stored row.
+
+        Refused, never coerced: an empty or (after strip) whitespace-only
+        label, an empty topic, or a phrases list with no non-empty phrase is a
+        ValueError, not something trimmed into validity. A duplicate label is
+        a ValueError too, with a message meant for the admin UI. ``phrases`` is
+        stored as a JSON list (the schema's TEXT column) and echoed back as a
+        Python list.
+        """
+        label = (label or "").strip()
+        topic = (topic or "").strip()
+        cleaned = [str(p).strip() for p in (phrases or [])]
+        cleaned = [p for p in cleaned if p]
+        if not label:
+            raise ValueError("Keyword label must not be empty.")
+        if not topic:
+            raise ValueError("Keyword topic must not be empty.")
+        if not cleaned:
+            raise ValueError("At least one non-empty phrase is required.")
+        with self.connect() as conn:
+            if conn.execute(
+                "SELECT 1 FROM custom_keywords WHERE label=?", (label,)
+            ).fetchone():
+                raise ValueError(
+                    f"A keyword labeled {label!r} already exists. "
+                    "Choose a different label."
+                )
+            created_at = _iso_now()
+            conn.execute(
+                "INSERT INTO custom_keywords(label, topic, phrases, created_at) "
+                "VALUES(?, ?, ?, ?)",
+                (label, topic, json.dumps(cleaned), created_at),
+            )
+        return {
+            "label": label,
+            "topic": topic,
+            "phrases": cleaned,
+            "created_at": created_at,
+        }
+
+    def delete_custom_keyword(self, label: str) -> bool:
+        """Remove one custom keyword by label; True when a row went away."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM custom_keywords WHERE label=?", ((label or "").strip(),)
+            )
+            return cur.rowcount > 0
+
+    def list_custom_keywords(self) -> list[dict[str, Any]]:
+        """All custom keywords, registration order, phrases decoded to a list."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT label, topic, phrases, created_at FROM custom_keywords "
+                "ORDER BY created_at, label"
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                phrases = json.loads(row["phrases"])
+            except ValueError:
+                # A hand-edited DB row is not the UI's problem to crash on;
+                # show the truth (an unparseable list) as an empty one.
+                phrases = []
+            out.append(
+                {
+                    "label": row["label"],
+                    "topic": row["topic"],
+                    "phrases": phrases if isinstance(phrases, list) else [],
+                    "created_at": row["created_at"],
+                }
+            )
+        return out
 
     # -------------------------------------------------------------- watchlist
     def add_watch(self, repo_id: int, note: str | None = None) -> bool:

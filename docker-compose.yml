@@ -1,0 +1,29 @@
+# Crawler backend infrastructure: RabbitMQ (task queues) + Redis (fast local
+# results store, account leasing, live stats). The backend's own processes
+# (producer, workers, exporter, admin panel) run as plain Python on the host.
+# Start with: docker compose up -d
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: crawler-rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"  # AMQP -- loopback ONLY: the queue topology
+                               # coordinates tokens and crawl payloads
+      - "127.0.0.1:15672:15672"  # management UI (guest/guest)
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: crawler-redis
+    command: redis-server --appendonly yes --maxmemory 2gb --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  rabbitmq-data:
+  redis-data:

@@ -8,6 +8,15 @@ build/
 *.db
 *.db-wal
 *.db-shm
+
+# The crawler backend's data folder is the DELIBERATE exception: the exporter
+# commits db/github-tool.db into the repo so a fresh clone carries every
+# already-collected repo. The negations must come AFTER the *.db ignore (a
+# later !-rule wins), and only the live WAL/SHM sidecars stay ignored.
+!db/
+!db/github-tool.db
+db/*.db-wal
+db/*.db-shm
 .env
 data/
 exports/

@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block title %}Crawler admin · dashboard{% endblock %}
+{% block head %}
+{% if auto_refresh %}
+{# Same idea as the web app's crawl page: poll only while work exists, so an
+   idle backend is a static page and a busy one keeps itself current. #}
+<meta http-equiv="refresh" content="10">
+{% endif %}
+{% endblock %}
+{% block content %}
+<h1>Crawler admin</h1>
+<p class="muted small">Standalone crawler backend · bound to loopback · contract in docs/backend-architecture.md</p>
+
+{% if offline %}
+<div class="banner error">
+  Some services are unreachable{% if offline | length > 1 %} ({{ offline | join(', ') }}){% else %} ({{ offline[0] }}){% endif %}.
+  Start them with <code>docker compose up -d</code>; the sections below show only what could be reached.
+</div>
+{% endif %}
+
+<section class="card" id="queues">
+  <h2>Queues</h2>
+  <dl class="stats">
+    <div><dt>crawl.plan</dt><dd class="num">{{ queue_plan }}</dd></div>
+    <div><dt>crawl.pages</dt><dd class="num">{{ queue_pages }}</dd></div>
+    <div><dt>dead letters · plan</dt><dd class="num">{{ dl_plan }}</dd></div>
+    <div><dt>dead letters · pages</dt><dd class="num">{{ dl_pages }}</dd></div>
+  </dl>
+  {% if auto_refresh %}
+  <p class="muted small">Auto-refreshing every 10 seconds while queues hold work or a run is active.</p>
+  {% endif %}
+</section>
+
+<section class="card" id="runs">
+  <h2>Runs</h2>
+  {% if runs %}
+  <table class="compact">
+    <thead><tr><th>Run</th><th>Profile</th><th>Cells</th><th>Pages (done/total)</th><th>Started</th></tr></thead>
+    <tbody>
+    {% for run in runs %}
+      <tr>
+        <td class="mono">{{ run.run_id[:12] }}</td>
+        <td>{{ run.profile }}</td>
+        <td class="num">{{ run.planned_cells or "—" }}</td>
+        <td class="num">{{ run.pages_done }}/{{ run.pages_total }} <span class="badge {{ 'ok' if not run.active else 'warn' }}">{{ 'active' if run.active else 'done' }}</span></td>
+        <td>{% if run.created_at %}<span title="{{ run.created_at }}">{{ run.created_at | relativetime }}</span>{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No runs recorded yet — enqueue one with <code>python -m backend producer --profile ai</code>.</p>
+  {% endif %}
+</section>
+
+<section class="card" id="workers">
+  <h2>Workers</h2>
+  {% if workers %}
+  <table class="compact">
+    <thead><tr><th>Worker</th><th>PID</th><th>Current task</th><th>Accounts held</th><th>Heartbeat</th></tr></thead>
+    <tbody>
+    {% for worker in workers %}
+      <tr>
+        <td class="mono">{{ worker.worker_id }}</td>
+        <td class="num">{{ worker.pid }}</td>
+        <td>{{ worker.current or "—" }}</td>
+        <td class="mono">{{ worker.accounts or "—" }}</td>
+        <td>{% if worker.ttl is not none and worker.ttl > 0 %}expires in {{ worker.ttl }}s{% elif worker.ttl == -1 %}no expiry{% else %}expired{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No live worker heartbeats (worker:* keys). Workers are idle or not running.</p>
+  {% endif %}
+</section>
+
+<section class="card" id="accounts">
+  <h2>Accounts</h2>
+  {% for account in accounts %}{% if account.status == 'invalid' and account.error %}
+  <div class="banner error">{{ account.label }}: {{ account.error }}</div>
+  {% endif %}{% endfor %}
+  {% if accounts %}
+  <table class="compact">
+    <thead><tr><th>Label</th><th>Token</th><th>Status</th><th>Core (remaining/limit)</th><th>Search (remaining/limit)</th><th>Lease</th><th>Checked</th><th></th></tr></thead>
+    <tbody>
+    {% for account in accounts %}
+      <tr>
+        <td>{{ account.label }}</td>
+        <td class="mono">••••{{ account.token_tail }}</td>
+        <td><span class="badge {{ account.mirror_status or account.status }}">{{ account.mirror_status or account.status }}</span></td>
+        <td class="num">{% if account.core_limit %}{{ account.core_remaining }}/{{ account.core_limit }}{% elif account.mirror_core_limit %}{{ account.mirror_core_remaining }}/{{ account.mirror_core_limit }}{% else %}—{% endif %}</td>
+        <td class="num">{% if account.search_limit %}{{ account.search_remaining }}/{{ account.search_limit }}{% elif account.mirror_search_limit %}{{ account.mirror_search_remaining }}/{{ account.mirror_search_limit }}{% else %}—{% endif %}</td>
+        <td>{% if account.held_by %}<span class="mono">{{ account.held_by }}</span> ({{ account.lease_ttl }}s left){% else %}—{% endif %}</td>
+        <td>{% if account.checked_at %}{{ account.checked_at | relativetime }}{% else %}never{% endif %}</td>
+        <td>
+          <form method="post" action="/accounts/delete" onsubmit="return confirm('Remove this account?')">
+            <input type="hidden" name="account_id" value="{{ account.id }}">
+            <button type="submit" class="small">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No accounts yet — add one below to multiply the crawler's limits.</p>
+  {% endif %}
+  <form method="post" action="/accounts/add">
+    <fieldset>
+      <legend>Add an account <span class="muted small">— a fine-grained token with repo read access</span></legend>
+      <label>Label
+        <input type="text" name="label" maxlength="64" required placeholder="e.g. work-laptop">
+      </label>
+      <label>Personal access token
+        <input type="password" name="token" maxlength="255" required autocomplete="off" placeholder="github_pat_… or ghp_…">
+      </label>
+      <button type="submit">Add account</button>
+      <button type="submit" class="small" formaction="/accounts/refresh" formmethod="post" formnovalidate>Check limits now</button>
+    </fieldset>
+  </form>
+  <p class="muted small">Tokens are stored only in the local database and never shown in full on this page — only their last four characters.</p>
+</section>
+
+<section class="card" id="keywords">
+  <h2>Keywords</h2>
+  <p class="muted small">The producer plans every run from the built-in keyword map plus these custom rows (marked <span class="badge custom">custom</span>). Custom rows are stored in the local database's <code>custom_keywords</code> table.</p>
+  <table class="compact">
+    <thead><tr><th>Label</th><th>Topic</th><th>Source</th><th></th></tr></thead>
+    <tbody>
+    {% for keyword in builtin_keywords %}
+      <tr><td>{{ keyword.label }}</td><td class="mono">{{ keyword.topic or "—" }}</td><td><span class="badge">built-in</span></td><td></td></tr>
+    {% endfor %}
+    {% for keyword in custom_keywords %}
+      <tr>
+        <td>{{ keyword.label }}</td>
+        <td class="mono">{{ keyword.topic }}</td>
+        <td><span class="badge custom">custom</span></td>
+        <td>
+          <form method="post" action="/keywords/delete" onsubmit="return confirm('Remove this keyword?')">
+            <input type="hidden" name="label" value="{{ keyword.label }}">
+            <button type="submit" class="small">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/keywords/add">
+    <fieldset>
+      <legend>Add a custom keyword <span class="muted small">— planned on the next run</span></legend>
+      <label>Label
+        <input type="text" name="label" maxlength="64" required placeholder="e.g. RAG pipelines">
+      </label>
+      <label>Topic qualifier
+        <input type="text" name="topic" maxlength="64" required placeholder="e.g. rag">
+      </label>
+      <label>Phrases (one per line)
+        <textarea name="phrases" rows="3" required placeholder="retrieval augmented generation&#10;rag pipeline"></textarea>
+      </label>
+      <button type="submit">Add keyword</button>
+    </fieldset>
+  </form>
+</section>
+
+<section class="card" id="stats">
+  <h2>Throughput</h2>
+  <dl class="stats">
+    <div><dt>Repos seen (lifetime)</dt><dd class="num">{{ "{:,}".format(throughput.repos_seen) }}</dd></div>
+    <div><dt>Repos new (lifetime)</dt><dd class="num">{{ "{:,}".format(throughput.repos_new) }}</dd></div>
+  </dl>
+  {% if throughput.hours %}
+  <p class="muted small">Pages fetched per hour (last {{ throughput.hours | length }} recorded hours):</p>
+  <table class="compact">
+    <thead><tr><th>Hour (UTC)</th><th>Pages</th></tr></thead>
+    <tbody>
+    {% for hour in throughput.hours | reverse %}
+      <tr><td class="mono">{{ hour.hour }}</td><td class="num">{{ hour.pages }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No hourly page counts recorded yet.</p>
+  {% endif %}
+</section>
+
+<section class="card" id="export">
+  <h2>Export</h2>
+  {% if export.requested %}
+  <div class="banner">An export is requested (Redis key <code>export:requested</code> is set). It is consumed by the exporter on its next loop — if no exporter process is running (<code>python -m backend exporter</code>), nothing will happen until you start one.</div>
+  {% endif %}
+  <p class="button-row">
+    <form method="post" action="/export/trigger">
+      <button type="submit">Trigger export</button>
+    </form>
+  </p>
+  {% if export.last_commit %}
+  <p class="muted small">Last commit touching db/: <span class="mono">{{ export.last_commit }}</span></p>
+  {% endif %}
+</section>
+{% endblock %}

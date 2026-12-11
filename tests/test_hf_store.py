@@ -25,8 +25,8 @@ def make_hf_repo(repo_id="acme/widget", kind="model", **kwargs) -> HFRepo:
     return HFRepo(repo_id=repo_id, kind=kind, **defaults)
 
 
-# ------------------------------------------------------------------- schema v3
-def test_schema_version_is_three_and_hf_tables_exist(db):
+# ------------------------------------------------------------------- schema v4
+def test_schema_version_is_current_and_hf_tables_exist(db):
     with db.connect() as conn:
         tables = {
             row[0]
@@ -41,8 +41,9 @@ def test_schema_version_is_three_and_hf_tables_exist(db):
                 "SELECT name FROM sqlite_master WHERE type='trigger'"
             )
         }
-    assert SCHEMA_VERSION == 3
-    assert int(version) == 3
+    # v4 adds the crawler backend's custom_keywords table (purely additive).
+    assert SCHEMA_VERSION == 4
+    assert int(version) == 4
     assert {"hf_repos", "hf_repo_keywords", "hf_daily", "hf_fts"} <= tables
     # The FTS table is kept in sync by triggers, exactly like repos_fts.
     assert {"hf_ai", "hf_ad", "hf_au"} <= triggers

@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2", "pytest-cov>=7", "ruff==0.17.6", "pip-audit>=2.10", "mypy>=2.4"]
+dev = ["pytest>=9.2", "pytest-cov>=7", "ruff==0.17.6", "pip-audit>=2.10", "mypy>=2.4", "fakeredis>=2.41", "redis>=5.0"]
 browser = ["playwright>=1.65.3"]
 exe = ["pyinstaller>=6.22"]
 
